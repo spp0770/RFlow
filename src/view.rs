@@ -407,6 +407,11 @@ impl View<'_> {
             "Simulation uses sample temperatures. No fan settings are changed."
         };
         c.text([28., 699., 646., 38.], msg, 14., DIM, false, LEFT);
+        #[cfg(windows)]
+        if a.startup.guard.is_some() && !a.active() {
+            self.button([810., 699., 202., 38.], "Cancel startup", Disconnect, EDGE);
+            return;
+        }
         if let Some(l) = &a.link
             && !l.armed
         {

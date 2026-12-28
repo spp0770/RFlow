@@ -96,6 +96,16 @@ pub struct Scan {
 }
 impl Scan {
     pub fn spawn(path: PathBuf) -> Result<Self, String> {
+        Self::start(path, "--discover")
+    }
+    #[cfg(windows)]
+    pub fn cpu_only() -> Result<Self, String> {
+        Self::start(
+            std::env::current_exe().map_err(|e| e.to_string())?,
+            "--discover-cpu",
+        )
+    }
+    fn start(path: PathBuf, mode: &str) -> Result<Self, String> {
         let mut cmd = Command::new(&path);
         #[cfg(windows)]
         {
@@ -110,7 +120,7 @@ impl Scan {
         }
         let mut child = cmd
             .current_dir(path.parent().unwrap())
-            .arg("--discover")
+            .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

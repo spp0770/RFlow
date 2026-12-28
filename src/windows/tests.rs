@@ -120,6 +120,7 @@ fn dashboard_navigation_and_replay() {
             assert!(!a.active());
             if tab == Tab::Curves {
                 assert_eq!(a.hit([900., 90.]), Action::Connect);
+                assert_eq!(a.hit([520., 90.]), Action::Startup);
             }
         }
         if output.is_some() {

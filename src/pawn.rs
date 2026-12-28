@@ -244,6 +244,11 @@ impl Hardware for Inventory {
         if gaming && self.gpus.is_empty() {
             return Err("GPU unavailable".into());
         }
+        if self.io.as_ref().is_some_and(|io| io.cpu_only)
+            && (gaming || self.fans[index].name != crate::startup::FAN || !self.x870)
+        {
+            return Err("Only the verified CPU_FAN is allowed".into());
+        }
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
@@ -267,7 +272,17 @@ impl Hardware for Inventory {
                 .io
                 .as_ref()
                 .ok_or("Controller lost")?
-                .transaction(|io| channel.rpm(io))?;
+                .transaction(|io| {
+                    if io.cpu_only {
+                        let manual = self.fans[index]
+                            .control
+                            .as_ref()
+                            .is_ok_and(|out| out.touched());
+                        checked_pair(io, *channel, manual)
+                    } else {
+                        channel.rpm(io)
+                    }
+                })?;
         }
         if let Source::Auxiliary(channel) = source {
             rpm = self
@@ -297,6 +312,12 @@ impl Hardware for Inventory {
             .as_ref()
             .ok_or("Controller lost")?
             .transaction(|io| {
+                if io.cpu_only {
+                    checked_pair(io, channel, output.touched())?;
+                    if duty < 42 {
+                        return Err("Below startup duty floor".into());
+                    }
+                }
                 if !(150..=10000).contains(&channel.rpm(io)?) {
                     return Err("Fan stalled".into());
                 }
@@ -323,4 +344,62 @@ impl Hardware for Inventory {
 }
 pub fn run(list: bool) -> Result<()> {
     worker::run(Inventory::discover(), list)
+}
+
+fn valid_pair(fan: u32, opt: u32, manual: bool) -> bool {
+    if manual {
+        (400..=2310).contains(&fan) && (2200..=3450).contains(&opt)
+    } else {
+        (450..=2300).contains(&fan) && (2350..=3400).contains(&opt)
+    }
+}
+fn checked_pair(io: &Lpc, ch: Channel, manual: bool) -> Result<u32> {
+    if ch.index != 0 || ch.chip != lpc::Chip::Ite(0x8696) || io.chip != ch.chip || io.slot != 0 {
+        return Err("CPU_FAN mapping changed".into());
+    }
+    let fan = ch.rpm(io)?;
+    let opt = Channel {
+        chip: ch.chip,
+        index: 4,
+    }
+    .rpm(io)?;
+    if !valid_pair(fan, opt, manual) {
+        return Err("CPU_FAN or CPU_OPT speed outside expected range".into());
+    }
+    Ok(fan)
+}
+#[test]
+fn guarded_signature_rejects_reversed_missing_or_stalled_pump() {
+    for (fan, opt) in [(0, 2900), (900, 0), (2800, 900), (1700, 1800), (810, 4000)] {
+        assert!(!valid_pair(fan, opt, false));
+        assert!(!valid_pair(fan, opt, true));
+    }
+    assert!(valid_pair(950, 2800, false));
+    assert!(valid_pair(2103, 3170, true));
+    assert!(!valid_pair(900, 2300, false));
+}
+
+pub fn run_cpu() -> Result<()> {
+    worker::run(
+        (|| {
+            let mut inv = Inventory::discover()?;
+            if !inv.x870 || !crate::startup::supported(&crate::machine()) {
+                return Err("Unexpected CPU or board".into());
+            }
+            let io = inv.io.as_mut().ok_or("Missing controller")?;
+            io.cpu_only = true;
+            if io.chip != lpc::Chip::Ite(0x8696) || io.slot != 0 {
+                return Err("Controller changed".into());
+            }
+            for fan in &mut inv.fans {
+                if fan.name != crate::startup::FAN
+                    || !matches!(fan.source, Source::Board(Channel { index: 0, .. }))
+                {
+                    fan.control = Err("Protected at startup".into());
+                }
+            }
+            Ok(inv)
+        })(),
+        false,
+    )
 }

@@ -39,6 +39,8 @@ pub enum Action {
     Monitor,
     Driver,
     Record,
+    #[cfg(windows)]
+    Startup,
     MarkBurst,
     Go(crate::hub::Nav),
     Disconnect,
@@ -71,6 +73,8 @@ impl Machine {
 }
 
 pub struct App {
+    #[cfg(windows)]
+    pub startup: crate::startup::State,
     pub profiles: Profiles,
     saved: Profiles,
     pub message: String,
@@ -107,6 +111,8 @@ impl App {
         };
         let saved = saved.unwrap_or_default();
         let mut a = Self {
+            #[cfg(windows)]
+            startup: Default::default(),
             saved,
             profiles: saved,
             message: msg.into(),
@@ -202,6 +208,8 @@ impl App {
         self.push(r);
     }
     pub fn tick(&mut self) {
+        #[cfg(windows)]
+        crate::startup::poll(self);
         self.update_curve();
         self.hub.poll(
             self.ctl.reading.filtered,
@@ -235,6 +243,10 @@ impl App {
         let curve = self.curve();
         let link = self.link.as_mut().unwrap();
         let Some(s) = link.poll()? else { return Ok(()) };
+        #[cfg(windows)]
+        if let Some(guard) = &mut self.startup.guard {
+            guard.update(link, &s, curve, &mut self.ctl)?;
+        }
         let dt = if link.reads == 1 {
             0.5
         } else {
@@ -258,6 +270,12 @@ impl App {
         self.message.clear();
         let was_active = link.armed;
         let result = link.stop();
+        #[cfg(windows)]
+        if let Some(guard) = self.startup.guard.take() {
+            guard.note(&format!(
+                "CPU_FAN stopped. Firmware restore result {result:?}"
+            ));
+        }
         self.restart();
         if let Err(e) = result {
             self.error(e)
@@ -265,7 +283,7 @@ impl App {
             self.message = "Original fan setting restored.".into()
         }
     }
-    fn error(&mut self, e: String) {
+    pub(crate) fn error(&mut self, e: String) {
         self.message = e;
         self.modal = Modal::Error;
     }
@@ -273,7 +291,24 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
+        #[cfg(windows)]
+        if self.startup.guard.is_some() && !self.active() {
+            match act {
+                Cancel | Disconnect => {
+                    self.stop();
+                    return;
+                }
+                Go(_) | Record | MarkBurst => {}
+                _ => return,
+            }
+        }
         match act {
+            #[cfg(windows)]
+            Startup if self.modal == Modal::None => {
+                if let Err(e) = crate::startup::toggle(self) {
+                    self.message = e;
+                }
+            }
             Go(crate::hub::Nav::Rescan) if self.link.is_some() => {}
             Go(nav) if self.modal == Modal::None => {
                 self.drag = Nothing;
@@ -416,6 +451,10 @@ impl App {
         self.message.clear();
     }
     pub fn adjust(&mut self, dx: i8, dy: i8) {
+        #[cfg(windows)]
+        if self.startup.guard.is_some() {
+            return;
+        }
         if self.active() || !self.editing() {
             return;
         }

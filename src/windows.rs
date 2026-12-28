@@ -183,15 +183,21 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 paint(hwnd, dc);
                 EndPaint(hwnd, &ps);
             }
+            WM_TIMER if wp == 2 => {
+                if APP.with_borrow(|a| a.startup.job.is_none()) {
+                    KillTimer(hwnd, 2);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
             WM_TIMER => {
                 let hidden = IsWindowVisible(hwnd) == 0;
                 let (error, idle) = APP.with_borrow_mut(|a| {
-                    if !hidden || a.link.is_some() || a.hub.live.busy() {
+                    if !hidden || a.link.is_some() || a.hub.live.busy() || a.startup.job.is_some() {
                         a.tick();
                     }
                     (
                         a.modal == Modal::Error,
-                        a.link.is_none() && !a.hub.live.busy(),
+                        a.link.is_none() && !a.hub.live.busy() && a.startup.job.is_none(),
                     )
                 });
                 if hidden {
@@ -320,7 +326,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 if tray(hwnd, NIM_ADD) {
                     ShowWindow(hwnd, SW_HIDE);
                     APP.with_borrow(|a| a.hub.live.pause(true));
-                    if APP.with_borrow(|a| a.link.is_none() && !a.hub.live.busy()) {
+                    if APP.with_borrow(|a| {
+                        a.link.is_none() && !a.hub.live.busy() && a.startup.job.is_none()
+                    }) {
                         KillTimer(hwnd, 1);
                     }
                 } else {
@@ -365,6 +373,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 return 1;
             }
             WM_CLOSE => {
+                if APP.with_borrow(|a| a.startup.job.is_some()) {
+                    SetTimer(hwnd, 2, 200, None);
+                    return 0;
+                }
                 KillTimer(hwnd, 1);
                 stop(hwnd, true);
                 APP.with_borrow_mut(|a| a.hub.live.shutdown());
@@ -439,9 +451,27 @@ pub fn run() {
             null(),
         );
         if !hwnd.is_null() {
-            APP.with_borrow_mut(App::initialize);
+            let resume = std::env::args_os()
+                .nth(1)
+                .is_some_and(|s| s == "--resume-cpu");
+            let tray_start = resume || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
+            let minimize = APP.with_borrow_mut(|a| {
+                a.initialize();
+                if let Err(e) = crate::startup::initialize(a, resume) {
+                    a.error(e);
+                    return false;
+                }
+                tray_start
+            });
             DragAcceptFiles(hwnd, 1);
-            ShowWindow(hwnd, SW_SHOWNORMAL);
+            if minimize && tray(hwnd, NIM_ADD) {
+                APP.with_borrow(|a| a.hub.live.pause(true));
+            } else {
+                ShowWindow(hwnd, SW_SHOWNORMAL);
+                if IsWindowVisible(hwnd) == 0 {
+                    ShowWindow(hwnd, SW_SHOWNORMAL);
+                }
+            }
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

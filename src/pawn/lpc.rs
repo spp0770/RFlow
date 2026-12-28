@@ -52,6 +52,7 @@ pub trait Registers {
 }
 
 pub struct Lpc {
+    pub cpu_only: bool,
     dev: Driver,
     lock: Lock,
     pub chip: Chip,
@@ -151,6 +152,7 @@ impl Lpc {
         for &(slot, ite) in candidates {
             if let Some((chip, base)) = lock.with(|| probe(&dev, slot, ite))? {
                 let io = Self {
+                    cpu_only: false,
                     dev,
                     lock,
                     chip,
@@ -177,6 +179,7 @@ impl Lpc {
             return Err("Duplicate monitor address".into());
         }
         let aux = Self {
+            cpu_only: false,
             dev,
             lock,
             chip,
@@ -236,11 +239,28 @@ impl Registers for Lpc {
         Ok(byte)
     }
     fn write(&self, reg: u16, value: u8) -> Result<()> {
+        if self.cpu_only && !cpu_register(self.chip, self.slot, reg) {
+            return Err("Startup is restricted to primary CPU_FAN".into());
+        }
         if self.chip == Chip::Ite(0x8695) {
             return Err("Auxiliary monitor is read-only".into());
         }
         self.select(reg)?;
         port_out(&self.dev, self.base + 6, value)
+    }
+}
+fn cpu_register(chip: Chip, slot: u8, reg: u16) -> bool {
+    chip == Chip::Ite(0x8696) && slot == 0 && matches!(reg, 0x15 | 0x63)
+}
+#[test]
+fn startup_cannot_write_adjacent_headers() {
+    for r in 0..=u16::MAX {
+        assert_eq!(
+            cpu_register(Chip::Ite(0x8696), 0, r),
+            matches!(r, 0x15 | 0x63)
+        );
+        assert!(!cpu_register(Chip::Ite(0x8695), 1, r));
+        assert!(!cpu_register(Chip::Ite(0x8696), 1, r));
     }
 }
 

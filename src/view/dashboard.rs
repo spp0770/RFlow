@@ -104,11 +104,53 @@ impl View<'_> {
 
     pub(super) fn profile_bar(&mut self) {
         let (c, a) = (self.c, self.a);
+        #[cfg(windows)]
+        {
+            use crate::startup::Mode;
+            let b = [490., 74., 320., 33.];
+            let checked = a.startup.mode != Mode::Off;
+            let waiting = a.startup.guard.is_some() && !a.active();
+            let busy = a.startup.job.is_some();
+            let cpu = a.startup.mode == Mode::Cpu || (!checked && a.active());
+            let title = if busy {
+                "Updating Windows startup…"
+            } else if waiting {
+                "Checking CPU_FAN and CPU_OPT…"
+            } else if cpu {
+                "Start minimized with Windows · CPU_FAN"
+            } else {
+                "Start minimized with Windows · Monitor"
+            };
+            if a.hover == Startup {
+                c.rect(b, 6., PANEL);
+            }
+            c.rect(
+                [497., 82., 17., 17.],
+                4.,
+                if checked { MINT } else { FAINT },
+            );
+            if checked {
+                c.line(&[[501., 90.], [505., 94.], [511., 86.]], 2., BG)
+            } else {
+                c.rect([498.5, 83.5, 14., 14.], 3., BG)
+            }
+            c.text(
+                [520., 74., 290., 33.],
+                title,
+                13.,
+                if checked { MINT } else { DIM },
+                true,
+                LEFT,
+            );
+            if !waiting && !busy {
+                self.zones.push((b, Startup));
+            }
+        }
         if a.link.is_none() {
             self.button([28., 74., 176., 33.], a.header(), Pick, EDGE);
             c.line(&[[178., 88.], [183., 93.], [188., 88.]], 1.5, DIM);
             c.text(
-                [222., 74., 540., 33.],
+                [222., 74., 260., 33.],
                 "Simulation   /   Sample temperatures",
                 14.,
                 GOLD,
@@ -117,9 +159,9 @@ impl View<'_> {
             );
             self.button([826., 74., 186., 33.], "Connect hardware", Connect, DEEP);
         } else {
-            c.text([28., 74., 550., 33.], a.header(), 16., FG, true, LEFT);
+            c.text([28., 74., 305., 33.], a.header(), 16., FG, true, LEFT);
             c.text(
-                [580., 74., 231., 33.],
+                [335., 74., 137., 33.],
                 if a.active() {
                     "Control active"
                 } else {

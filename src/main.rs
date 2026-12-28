@@ -7,6 +7,8 @@ mod live;
 mod logs;
 mod profile;
 mod record;
+#[cfg(windows)]
+mod startup;
 mod view;
 mod worker;
 
@@ -45,13 +47,22 @@ fn main() {
         Some("--discover") => {
             let _ = pawn::run(false);
         }
+        Some("--discover-cpu") => {
+            let _ = pawn::run_cpu();
+        }
+        Some("--enable-cpu-startup") => {
+            if let Err(e) = startup::install_and_run() {
+                println!("ERROR {e}");
+                std::process::exit(1)
+            }
+        }
         Some("--list") => {
             if pawn::run(true).is_err() {
                 std::process::exit(1);
             }
         }
         Some("--list-gpus") => pawn::list_gpus(),
-        Some("--legacy") | None => windows::run(),
+        Some("--legacy" | "--resume-cpu" | "--tray") | None => windows::run(),
         _ => std::process::exit(2),
     }
 }

@@ -1,6 +1,6 @@
 # RFlow
 
-A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds, tune a curve, record a gaming session and compare it with a baseline. RFlow starts read-only.
+A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds, tune a curve, record a gaming session and compare it with a baseline. Normal launches start read-only.
 
 [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
@@ -13,6 +13,16 @@ A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds
 3. Save all four curve slots with **Ctrl+S**. Revert discards unsaved edits. Version 0.1 profiles retain their order. The four former CPU_FAN and SYS_FAN slots are now Profile 1 through Profile 4. They never bind to physical headers automatically.
 4. After the platform setup below, choose **Connect hardware → Scan hardware**. Select a fan and **Monitor selection**. The first connection is read-only. You can compare the current temperature, smoothed reading, target and speed with a game running.
 5. For a case fan, try **Gaming** when available. It uses the maximum of the selected CPU and GPU temperature readings. CPU protection remains active. GPU fans are monitor-only. If the graphics driver exposes no supported temperature, the app offers CPU-only operation.
+
+## Start minimized with Windows
+
+The checkbox on **Curves** is off by default. In **Monitor** mode it opens RFlow in the notification area at sign-in without requesting elevation or applying a profile. Clear the checkbox to remove that startup entry before switching modes.
+
+**CPU_FAN** mode is a separate opt-in for a previously tested curve. Save the profile, verify the CPU-only connection and enable control before checking the box. This first automatic control path is limited to the Ryzen 7 7800X3D, Gigabyte X870 AORUS ELITE WIFI7 or ICE, primary IT8696E CPU_FAN and a separate fast CPU_OPT signal. The curve must have a minimum duty of at least 42%. Other machines can use minimized monitoring and the regular manual controls.
+
+RFlow registers a [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) for the current account with administrator access to PawnIO. It stores a protected executable and the approved curve under Program Files. The task starts 15 seconds after sign-in. Firmware retains control until the CPU, motherboard, selected profile, controller, automatic fan mode, two RPM signals and idle conditions match. The startup worker waits for at least 32 fresh samples, then checks the response to an initial full-speed command. Expect a brief ramp. A mismatch prevents takeover or triggers a restore attempt. **CPU_OPT and all other channels stay read-only during this session.** Never rely on tachometer speeds alone to prove wiring. Disable startup before changing cooling hardware.
+
+Click the tray icon to reopen RFlow. Unchecking the box removes the sign-in entry and leaves the current session alone. **Restore & stop** releases the current fan. To replace a startup curve or update the protected copy, uncheck the box, exit, then enable it again from the desired build after verifying the new profile. An edited profile or a different selected slot prevents automatic control.
 
 ## Record a fan burst
 
@@ -119,7 +129,7 @@ Raw heat overrides acoustic settings. These are fixed RFlow defaults, not hardwa
 | 80°C to under 83°C | 90% |
 | 83°C and above | 100%, held until below 76°C, then normal release rules |
 
-Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow/profiles.json` (default `~/.config/rflow/profiles.json`). Control permission is never saved.
+Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow/profiles.json` (default `~/.config/rflow/profiles.json`). Saving a profile alone never grants control. The optional Windows CPU_FAN sign-in binding is stored separately.
 
 ## Build and test
 
