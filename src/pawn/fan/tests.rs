@@ -227,3 +227,26 @@ fn ite_8689_and_nuvoton_reject_manual_modes_and_recover_auto() {
     }
     assert!(io.writes.borrow().is_empty());
 }
+
+#[test]
+fn secondary_and_opt_names_do_not_grant_control() {
+    let io = ite();
+    for (index, label) in ["FAN5_PUMP", "FAN6_PUMP", "SYS_FAN4"]
+        .into_iter()
+        .enumerate()
+    {
+        let ch = Channel {
+            chip: Chip::Ite(0x8695),
+            index,
+        };
+        assert_eq!(ch.protected_name(true), Some(label));
+        assert_eq!(ch.protected_name(false), None);
+        assert!(ch.header(Vendor::Gigabyte, X870, 1).is_none());
+        assert!(ch.output(&io, Some(label), 900, false).is_err());
+    }
+    let opt = Channel { index: 4, ..CPU };
+    assert_eq!(opt.protected_name(true), Some("CPU_OPT"));
+    assert!(opt.header(Vendor::Gigabyte, X870, 0).is_none());
+    assert!(opt.output(&io, Some("CPU_OPT"), 2800, false).is_err());
+    assert!(io.writes.borrow().is_empty());
+}

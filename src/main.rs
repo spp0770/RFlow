@@ -2,6 +2,7 @@
 mod app;
 mod link;
 mod profile;
+mod record;
 mod view;
 mod worker;
 
@@ -31,6 +32,12 @@ fn main() {
         .as_deref()
         .and_then(|v| v.to_str())
     {
+        Some("--record" | "--record-gpus" | "--sensors") => {
+            if let Err(e) = record::run(std::env::args_os().skip(1).collect()) {
+                println!("ERROR {e}");
+                std::process::exit(1);
+            }
+        }
         Some("--discover") => {
             let _ = pawn::run(false);
         }
@@ -48,10 +55,11 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
+        Some("--record" | "--sensors") => record::run(std::env::args_os().skip(1).collect()),
         Some("--discover") => hwmon::run(false),
         Some("--list") => hwmon::run(true),
         Some("--smoke-test") => linux::run(true),
-        Some(_) => Err("Usage: rflow [--list]".into()),
+        Some(_) => Err("Usage: rflow [--list | --sensors | --record SECONDS NEW_FILE.csv]".into()),
         None => linux::run(false),
     }
 }

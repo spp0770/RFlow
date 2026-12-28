@@ -4,6 +4,10 @@ mod driver;
 mod fan;
 mod gpu;
 mod lpc;
+mod nvidia;
+mod radeon;
+mod trace;
+pub use trace::sensors;
 
 use crate::worker::{self, Hardware, Result};
 use cpu::Cpu;
@@ -20,13 +24,39 @@ pub fn list_gpus() {
                 format!("{rpm} RPM")
             };
             println!("{}  {:.1} C  {fan}", gpu.name, temp as f32 / 1000.);
+            if let Some(soc) = gpu.radeon().and_then(|amd| amd.soc()) {
+                println!("AMD SoC  {soc:.1} C");
+            }
+            if let Some(nv) = &gpu.nvidia {
+                for (label, value) in ["Hot spot", "Memory junction"]
+                    .into_iter()
+                    .zip(nv.temperatures())
+                {
+                    if let Some(t) = value {
+                        println!("{label}  {t:.1} C");
+                    }
+                }
+                if let Some(busy) = nv.load() {
+                    println!("GPU busy  {busy}%");
+                }
+                if let Some(readings) = nv.readings() {
+                    for (n, id) in readings.ids().into_iter().enumerate() {
+                        if let Some((rpm, _)) = readings.get(id) {
+                            println!("Fan {}  {rpm} RPM", n + 1);
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
+#[derive(Clone, Copy)]
 enum Source {
     Board(Channel),
+    Auxiliary(Channel),
     Gpu(usize),
+    Nvidia(usize, u32),
     None,
 }
 struct Fan {
@@ -39,6 +69,8 @@ struct Inventory {
     cpu: Cpu,
     gpus: Vec<Gpu>,
     io: Option<Lpc>,
+    aux: Option<Lpc>,
+    x870: bool,
     fans: Vec<Fan>,
 }
 
@@ -48,6 +80,11 @@ impl Inventory {
         cpu.read()?;
         let vendor = Vendor::from_name(&crate::windows::board_vendor());
         let board = crate::machine().board.to_ascii_uppercase();
+        let x870 = vendor == Vendor::Gigabyte
+            && matches!(
+                board.as_str(),
+                "X870 AORUS ELITE WIFI7 ICE" | "X870 AORUS ELITE WIFI7"
+            );
         let mut fans = vec![];
         let controller = Lpc::discover(vendor == Vendor::Gigabyte);
         let scan = match &controller {
@@ -60,10 +97,11 @@ impl Inventory {
                     };
                     let header = channel.header(vendor, &board, io.slot);
                     let rpm = channel.rpm(io)?;
-                    if rpm == 0 && header.is_none() {
+                    let display = header.or_else(|| channel.protected_name(x870));
+                    if rpm == 0 && display.is_none() {
                         continue;
                     }
-                    let label = header
+                    let label = display
                         .map(String::from)
                         .unwrap_or_else(|| format!("Fan {} (unmapped)", index + 1));
                     found.push(Fan {
@@ -88,8 +126,64 @@ impl Inventory {
                     .unwrap_or_else(|| "No readable tachometers. Monitoring only.".into())),
             }),
         }
+        let aux = if x870 {
+            controller.as_ref().ok().and_then(|io| io.secondary().ok())
+        } else {
+            None
+        };
+        if let Some(io) = &aux {
+            let extra = io.transaction(|io| {
+                let mut found = vec![];
+                for index in 0..io.chip.count() {
+                    let channel = Channel {
+                        chip: io.chip,
+                        index,
+                    };
+                    let header = channel
+                        .protected_name(x870)
+                        .ok_or("Unknown auxiliary channel")?;
+                    found.push(Fan {
+                        name: format!("{} / {header}", io.chip.label()),
+                        initial: channel.rpm(io)?,
+                        source: Source::Auxiliary(channel),
+                        control: Err("Secondary controller. Monitoring only.".into()),
+                    });
+                }
+                Ok(found)
+            });
+            if let Ok(extra) = extra {
+                fans.extend(extra);
+            }
+        }
+        let gpus = Self::graphics(&mut fans);
+        Ok(Self {
+            cpu,
+            gpus,
+            io: controller.ok(),
+            aux,
+            x870,
+            fans,
+        })
+    }
+    fn graphics(fans: &mut Vec<Fan>) -> Vec<Gpu> {
         let gpus = Gpu::discover();
         for (i, gpu) in gpus.iter().enumerate() {
+            if let Some(status) = gpu.nvidia.as_ref().and_then(|nv| nv.readings()) {
+                let before = fans.len();
+                for (n, id) in status.ids().into_iter().enumerate() {
+                    if let Some((rpm, _)) = status.get(id) {
+                        fans.push(Fan {
+                            name: format!("{} / fan {}", gpu.name, n + 1),
+                            initial: rpm,
+                            source: Source::Nvidia(i, id),
+                            control: Err("GPU fans are monitor only.".into()),
+                        });
+                    }
+                }
+                if fans.len() > before {
+                    continue;
+                }
+            }
             if let Ok((_, rpm @ 1..)) = gpu.sample() {
                 fans.push(Fan {
                     name: format!("{} / fan", gpu.name),
@@ -99,12 +193,7 @@ impl Inventory {
                 });
             }
         }
-        Ok(Self {
-            cpu,
-            gpus,
-            io: controller.ok(),
-            fans,
-        })
+        gpus
     }
 }
 impl Hardware for Inventory {
@@ -160,6 +249,22 @@ impl Hardware for Inventory {
                 .as_ref()
                 .ok_or("Controller lost")?
                 .transaction(|io| channel.rpm(io))?;
+        }
+        if let Source::Auxiliary(channel) = source {
+            rpm = self
+                .aux
+                .as_ref()
+                .ok_or("Auxiliary controller lost")?
+                .transaction(|io| channel.rpm(io))?;
+        }
+        if let Source::Nvidia(i, id) = source {
+            rpm = self.gpus[*i]
+                .nvidia
+                .as_ref()
+                .and_then(|nv| nv.readings())
+                .and_then(|r| r.get(*id))
+                .ok_or("GPU fan unavailable")?
+                .0;
         }
         Ok((temp, rpm))
     }

@@ -42,6 +42,35 @@ impl Cpu {
             Self::Intel(..) => "Intel package",
         }
     }
+    pub fn ccd_registers(&self) -> Vec<(String, u64)> {
+        #[cfg(target_arch = "x86_64")]
+        if let Self::Amd(..) = self {
+            let sig = __cpuid(1).eax;
+            let family = ((sig >> 8) & 15) + ((sig >> 20) & 255);
+            let model = ((sig >> 12) & 0xf0) | ((sig >> 4) & 15);
+            // Family/model offsets and valid bit as documented by Linux k10temp.
+            let (base, count) = match (family, model) {
+                (0x17, 0x31 | 0x47 | 0x60 | 0x68 | 0x71)
+                | (0x19, 0x00 | 0x01 | 0x08 | 0x21 | 0x50..=0x5f) => (0x59954, 8),
+                (0x19, 0x60..=0x7f) | (0x1a, 0x40..=0x4f) => (0x59b08, 8),
+                (0x19, 0x40..=0x4f) | (0x17, 0xa0..=0xaf) => (0x59b00, 8),
+                _ => return vec![],
+            };
+            return (0..count)
+                .filter_map(|i| {
+                    let reg = base + i * 4;
+                    self.ccd(reg).map(|_| (format!("CPU_CCD{}_C", i + 1), reg))
+                })
+                .collect();
+        }
+        vec![]
+    }
+    pub fn ccd(&self, reg: u64) -> Option<f64> {
+        let Self::Amd(dev, lock) = self else {
+            return None;
+        };
+        decode_ccd(lock.with(|| dev.read("ioctl_read_smn", reg)).ok()? as u32)
+    }
     pub fn low_limit(&self) -> bool {
         matches!(self, Self::Intel(_, temp) if *temp < 89)
     }
@@ -53,6 +82,10 @@ impl Cpu {
     }
 }
 
+fn decode_ccd(raw: u32) -> Option<f64> {
+    let c = f64::from(raw & 0x7ff) * 0.125 - 49.;
+    (raw & 0x800 != 0 && (1.0..=125.).contains(&c)).then_some(c)
+}
 fn checked(temp: i32) -> Result<u32> {
     if !(10000..=115000).contains(&temp) {
         return Err("CPU temperature out of range".into());
@@ -76,6 +109,9 @@ mod tests {
     use super::*;
     #[test]
     fn thermal_registers() {
+        assert_eq!(decode_ccd(0x800 | 868), Some(59.5));
+        assert_eq!(decode_ccd(868), None);
+        assert_eq!(decode_ccd(u32::MAX), None);
         assert_eq!(amd(501 << 21), Ok(62625));
         assert_eq!(amd((893 << 21) | (1 << 19)), Ok(62625));
         assert!(amd(0).is_err());

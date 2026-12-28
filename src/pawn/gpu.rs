@@ -1,10 +1,13 @@
-//! Vendor-independent read-only WDDM telemetry through Gdi32. No vendor DLL search.
+//! Read-only WDDM telemetry. Match optional driver extensions by PCI bus.
+use super::nvidia::Nvidia;
 use crate::worker::Result;
 use windows_sys::Wdk::Graphics::Direct3D::*;
 
 pub struct Gpu {
     handle: u32,
     pub name: String,
+    pub nvidia: Option<Nvidia>,
+    pub bus: Option<u32>,
 }
 
 impl Drop for Gpu {
@@ -32,6 +35,8 @@ impl Gpu {
             let mut gpu = Self {
                 handle: item.hAdapter,
                 name: String::new(),
+                nvidia: None,
+                bus: None,
             };
             if gpu.sample().is_err() {
                 continue;
@@ -57,9 +62,30 @@ impl Gpu {
             if gpu.name.is_empty() {
                 gpu.name = format!("WDDM GPU {}", gpus.len() + 1);
             }
+            let mut address = D3DKMT_ADAPTERADDRESS::default();
+            let mut query = D3DKMT_QUERYADAPTERINFO {
+                hAdapter: gpu.handle,
+                Type: KMTQAITYPE_ADAPTERADDRESS,
+                pPrivateDriverData: (&raw mut address).cast(),
+                PrivateDriverDataSize: size_of_val(&address) as u32,
+            };
+            if unsafe { D3DKMTQueryAdapterInfo(&mut query) } >= 0 {
+                gpu.bus = Some(address.BusNumber);
+                if gpu.name.to_ascii_uppercase().contains("NVIDIA") {
+                    gpu.nvidia = Nvidia::open(address.BusNumber, &gpu.name);
+                }
+            }
             gpus.push(gpu);
         }
         gpus
+    }
+
+    pub fn radeon(&self) -> Option<super::radeon::Radeon> {
+        if self.name.to_ascii_uppercase().contains("RADEON") {
+            super::radeon::Radeon::open(self.bus?)
+        } else {
+            None
+        }
     }
 
     pub fn sample(&self) -> Result<(u32, u32)> {

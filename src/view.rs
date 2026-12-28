@@ -23,6 +23,12 @@ pub fn draw(app: &mut App, c: &Canvas) {
         a: app,
     };
     v.zones.clear();
+    if app.modal == Modal::Recorder {
+        c.rect([0., 0., WIDTH, HEIGHT], 0., BG);
+        v.recorder();
+        app.zones = v.zones;
+        return;
+    }
     v.header();
     v.metrics();
     v.curve();
@@ -629,6 +635,144 @@ impl View<'_> {
         );
     }
 
+    fn recorder(&mut self) {
+        let (a, c) = (self.a, self.c);
+        let Some(log) = a.recording.as_ref() else {
+            return;
+        };
+        self.panel([52., 30., 936., 694.]);
+        let done = log.done;
+        let stopping = log.stopping;
+        let status = if done {
+            "Recording saved"
+        } else if stopping {
+            "Finishing…"
+        } else if log.names.is_empty() {
+            "Reading sensors…"
+        } else {
+            "Recording sensors"
+        };
+        c.dot([88., 68.], 5., if done { MINT } else { GOLD });
+        c.text([104., 47., 595., 42.], status, 23., FG, true, LEFT);
+        c.text(
+            [716., 47., 240., 42.],
+            &format!("{:02}:{:02}  /  05:00", log.elapsed / 60, log.elapsed % 60),
+            17.,
+            MINT,
+            true,
+            RIGHT,
+        );
+        c.text(
+            [82., 87., 892., 30.],
+            "Read only   ·   One row every 250 ms   ·   Fan settings unchanged",
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        c.rect([82., 127., 874., 3.], 1., EDGE);
+        let progress = if done {
+            1.
+        } else {
+            (log.elapsed as f32 / 300.).clamp(0.001, 1.)
+        };
+        c.rect([82., 127., 874. * progress, 3.], 1., MINT);
+        let pages = log.names.len().div_ceil(28);
+        for (i, (name, value)) in log
+            .names
+            .iter()
+            .zip(&log.values)
+            .skip(a.page * 28)
+            .take(28)
+            .enumerate()
+        {
+            let x = 82. + (i / 14) as f32 * 449.;
+            let y = 143. + (i % 14) as f32 * 32.;
+            let (suffix, unit, precision, color) =
+                if name.ends_with("_RPM") || name.ends_with(" RPM") {
+                    (4, " RPM", 0, MINT)
+                } else if name.ends_with("_pct") {
+                    (4, "%", 0, DIM)
+                } else {
+                    (2, "°C", 1, BLUE)
+                };
+            let key = name
+                .get(..name.len().saturating_sub(suffix))
+                .unwrap_or(name)
+                .replace('_', " ");
+            let val = value.map_or_else(|| "—".into(), |v| format!("{v:.precision$}{unit}"));
+            c.text([x, y, 328., 30.], &key, 13., FG, false, LEFT);
+            c.text([x + 330., y, 94., 30.], &val, 14., color, true, RIGHT);
+            c.rect([x, y + 31., 424., 1.], 0., LINE);
+        }
+        let folder = if cfg!(windows) {
+            r"%LOCALAPPDATA%\RFlow\logs"
+        } else {
+            "RFlow config folder / logs"
+        };
+        c.text(
+            [82., 598., 870., 28.],
+            &format!("{folder}   ·   {}", log.name),
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        if pages > 1 {
+            self.button(
+                [82., 651., 98., 39.],
+                "Previous",
+                if a.page > 0 {
+                    Page(a.page - 1)
+                } else {
+                    Nothing
+                },
+                EDGE,
+            );
+            self.button(
+                [193., 651., 82., 39.],
+                "Next",
+                if a.page + 1 < pages {
+                    Page(a.page + 1)
+                } else {
+                    Nothing
+                },
+                EDGE,
+            );
+            c.text(
+                [288., 651., 132., 39.],
+                &format!("{} / {pages}", a.page + 1),
+                14.,
+                DIM,
+                false,
+                LEFT,
+            );
+        }
+        if !done && !stopping && !log.names.is_empty() {
+            self.button([571., 651., 188., 39.], "Mark burst", MarkBurst, DEEP);
+        }
+        if log.marks > 0 {
+            c.text(
+                [403., 651., 149., 39.],
+                &format!("{} marked", log.marks),
+                14.,
+                GOLD,
+                true,
+                RIGHT,
+            );
+        }
+        self.button(
+            [775., 651., 181., 39.],
+            if done { "Close" } else { "Stop and save" },
+            if stopping && !done {
+                Nothing
+            } else {
+                EndRecord
+            },
+            MINT,
+        );
+    }
+
     fn overlay(&mut self) {
         let (a, c) = (self.a, self.c);
         self.zones.push(([0., 0., WIDTH, HEIGHT], Cancel));
@@ -731,6 +875,18 @@ impl View<'_> {
                         "Close other fan controllers. Verify the header before taking control."
                     };
                     line(481., hint, GOLD);
+                }
+                if !crate::link::legacy() && (m.ready() || cfg!(windows)) {
+                    self.button(
+                        [379., 523., 190., 39.],
+                        if m.ready() {
+                            "Record 5 minutes"
+                        } else {
+                            "Record GPUs only"
+                        },
+                        Record,
+                        DEEP,
+                    );
                 }
                 if m.ready() {
                     self.button([611., 523., 182., 39.], "Scan hardware", Scan, MINT);

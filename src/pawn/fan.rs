@@ -75,6 +75,19 @@ impl Channel {
         }
     }
 
+    // These display names never enter the writable channel allowlist.
+    pub fn protected_name(self, x870: bool) -> Option<&'static str> {
+        if !x870 {
+            return None;
+        }
+        match (self.chip, self.index) {
+            (Chip::Ite(0x8696), 4) => Some("CPU_OPT"),
+            (Chip::Ite(0x8695), 0) => Some("FAN5_PUMP"),
+            (Chip::Ite(0x8695), 1) => Some("FAN6_PUMP"),
+            (Chip::Ite(0x8695), 2) => Some("SYS_FAN4"),
+            _ => None,
+        }
+    }
     pub fn rpm(self, io: &impl Registers) -> Result<u32> {
         let i = self.index;
         match self.chip {
@@ -113,7 +126,7 @@ impl Channel {
         rpm: u32,
         low_limit: bool,
     ) -> Result<Output> {
-        if header.is_none() || self.index >= 4 {
+        if header.is_none() || self.index >= 4 || self.chip == Chip::Ite(0x8695) {
             return Err("Reserved or unmapped header. Monitoring only.".into());
         }
         if low_limit {

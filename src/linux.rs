@@ -178,7 +178,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            if !hidden || app.link.is_some() || app.scan.is_some() {
+            if !hidden || app.link.is_some() || app.scan.is_some() || app.recording.is_some() {
                 app.tick();
                 redraw = true;
             }

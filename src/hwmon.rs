@@ -385,5 +385,56 @@ impl Hardware for Inventory {
 pub fn run(list: bool) -> Result<()> {
     worker::run(Inventory::discover(Path::new("/sys/class/hwmon")), list)
 }
+struct Inputs(Vec<(String, File, bool)>);
+impl crate::record::Sensors for Inputs {
+    fn columns(&self) -> Vec<String> {
+        self.0.iter().map(|(name, _, _)| name.clone()).collect()
+    }
+    fn read(&mut self, values: &mut Vec<Option<f64>>) {
+        for (_, file, temp) in &mut self.0 {
+            let mut s = String::new();
+            let raw = file
+                .rewind()
+                .and_then(|()| file.read_to_string(&mut s))
+                .ok()
+                .and_then(|_| s.trim().parse::<i64>().ok());
+            values.push(match (temp, raw) {
+                (true, Some(t @ -50000..=150000)) => Some(t as f64 / 1000.),
+                (false, Some(rpm @ 0..=100000)) => Some(rpm as f64),
+                _ => None,
+            });
+        }
+    }
+}
+// The recorder opens only input attributes, including channels ineligible for control.
+pub fn sensors(root: &Path) -> Result<impl crate::record::Sensors> {
+    let mut dirs: Vec<_> = fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("hwmon"))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    let mut sources = vec![];
+    for dir in dirs {
+        let chip = text(&dir.join("name"));
+        let device = dir.file_name().unwrap().to_string_lossy();
+        for (key, unit) in [("temp", "C"), ("fan", "RPM")] {
+            for id in indices(&dir, key) {
+                let attr = format!("{key}{id}");
+                let label = text(&dir.join(format!("{attr}_label")));
+                if let Ok(file) = File::open(dir.join(format!("{attr}_input"))) {
+                    sources.push((
+                        format!("{device} {chip} {attr} {label} {unit}"),
+                        file,
+                        key == "temp",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(Inputs(sources))
+}
+
 #[cfg(test)]
 mod tests;

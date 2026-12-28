@@ -243,3 +243,27 @@ fn invalid_command_or_lost_reply_restores_after_takeover() {
         assert_eq!(lab.state(), ("5".into(), "255".into()));
     }
 }
+
+#[test]
+fn recording_includes_extra_temperatures_and_preserves_zero_rpm() {
+    use crate::record::Sensors;
+    let lab = Lab::new();
+    lab.put("hwmon4/temp2_input", "58625");
+    lab.put("hwmon4/temp2_label", "Tccd1");
+    lab.put("hwmon13/fan6_input", "0");
+    lab.put("hwmon13/fan6_label", "CPU_OPT");
+    let before = lab.state();
+    let mut trace = sensors(&lab.0).unwrap();
+    let names = trace.columns();
+    let mut values = vec![];
+    trace.read(&mut values);
+    let at = |tag: &str| names.iter().position(|v| v.contains(tag)).unwrap();
+    assert_eq!(values[at("Tccd1")], Some(58.625));
+    assert_eq!(values[at("CPU_OPT")], Some(0.));
+    lab.put("hwmon13/fan6_input", "error");
+    values.clear();
+    trace.read(&mut values);
+    assert_eq!(values[at("CPU_OPT")], None);
+    assert_eq!(names.len(), values.len());
+    assert_eq!(before, lab.state());
+}

@@ -38,6 +38,9 @@ pub enum Action {
     Page(usize),
     Monitor,
     Driver,
+    Record,
+    MarkBurst,
+    EndRecord,
     Disconnect,
     Confirm,
     Arm,
@@ -49,6 +52,7 @@ pub enum Modal {
     Headers,
     Setup,
     Devices,
+    Recorder,
     Arm,
     Error,
 }
@@ -72,6 +76,7 @@ pub struct App {
     saved: Profiles,
     pub message: String,
     pub machine: Machine,
+    pub recording: Option<crate::record::Session>,
     pub ctl: Controller,
     pub history: VecDeque<Reading>,
     pub modal: Modal,
@@ -107,6 +112,7 @@ impl App {
             profiles: saved,
             message: msg.into(),
             machine: Machine::default(),
+            recording: None,
             ctl: Controller::default(),
             history: VecDeque::with_capacity(SAMPLES),
             modal: Modal::None,
@@ -189,6 +195,13 @@ impl App {
         self.push(r);
     }
     pub fn tick(&mut self) {
+        if let Some(session) = &mut self.recording {
+            if let Err(e) = session.poll() {
+                self.recording = None;
+                self.error(format!("Recording failed. {e}"));
+            }
+            return;
+        }
         if let Some(scan) = self.scan.as_mut() {
             if let Err(e) = scan.poll() {
                 self.scan = None;
@@ -227,6 +240,10 @@ impl App {
         Ok(())
     }
     pub fn stop(&mut self) {
+        if let Some(mut log) = self.recording.take() {
+            log.finish();
+            self.modal = Modal::None;
+        }
         if self.scan.take().is_some() {
             self.modal = Modal::None;
         }
@@ -250,7 +267,36 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
+        if let Some(log) = &mut self.recording {
+            match act {
+                EndRecord | Cancel if log.done => {
+                    self.recording = None;
+                    self.modal = Modal::None;
+                }
+                EndRecord | Cancel => log.finish(),
+                MarkBurst => log.mark(),
+                Page(n) if n < log.names.len().div_ceil(28) => self.page = n,
+                _ => {}
+            }
+            return;
+        }
         match act {
+            Record
+                if self.modal == Modal::Setup
+                    && (self.machine.ready() || cfg!(windows))
+                    && self.link.is_none()
+                    && self.scan.is_none()
+                    && !link::legacy() =>
+            {
+                match crate::record::Session::start(!self.machine.ready()) {
+                    Ok(session) => {
+                        self.recording = Some(session);
+                        self.modal = Modal::Recorder;
+                        self.page = 0;
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
             Cancel => {
                 self.scan = None;
                 self.modal = Modal::None;

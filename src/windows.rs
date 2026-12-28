@@ -89,7 +89,9 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         ..Default::default()
     };
     let tip = APP.with_borrow(|a| {
-        if a.active() {
+        if a.recording.is_some() {
+            "RFlow   Sensor log".into()
+        } else if a.active() {
             format!(
                 "RFlow   {}   {:.0}°C   {}%   {} RPM",
                 a.header(),
@@ -181,10 +183,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_TIMER => {
                 let hidden = IsWindowVisible(hwnd) == 0;
                 let (error, idle) = APP.with_borrow_mut(|a| {
-                    if !hidden || a.link.is_some() {
+                    if !hidden || a.link.is_some() || a.recording.is_some() {
                         a.tick();
                     }
-                    (a.modal == Modal::Error, a.link.is_none())
+                    (
+                        a.modal == Modal::Error,
+                        a.link.is_none() && a.recording.as_ref().is_none_or(|log| log.done),
+                    )
                 });
                 if hidden {
                     if error {
@@ -210,6 +215,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 });
                 if matches!(act, Action::Point(_) | Action::Slider(_)) {
                     SetCapture(hwnd);
+                }
+                if act == Action::Record {
+                    SetTimer(hwnd, 1, 500, None);
                 }
                 if act == Action::Driver {
                     ShellExecuteW(
@@ -284,7 +292,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_SYSCOMMAND if wp as u32 & 0xfff0 == SC_MINIMIZE => {
                 if tray(hwnd, NIM_ADD) {
                     ShowWindow(hwnd, SW_HIDE);
-                    if APP.with_borrow(|a| a.link.is_none()) {
+                    if APP.with_borrow(|a| a.link.is_none() && a.recording.is_none()) {
                         KillTimer(hwnd, 1);
                     }
                 } else {

@@ -6,13 +6,13 @@ use std::{
 };
 
 #[cfg(windows)]
-fn path() -> io::Result<PathBuf> {
+pub(crate) fn path() -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|dir| PathBuf::from(dir).join("RFlow").join("profiles.json"))
         .ok_or_else(|| io::Error::other("Local app data unavailable"))
 }
 #[cfg(target_os = "linux")]
-fn path() -> io::Result<PathBuf> {
+pub(crate) fn path() -> io::Result<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

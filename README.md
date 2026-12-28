@@ -14,6 +14,30 @@ A lightweight fan-curve editor for Windows and Linux. Smooth short CPU spikes, r
 4. After the platform setup below, choose **Connect hardware → Scan hardware**. Select a fan and **Monitor selection**. The first connection is read-only. You can compare the current temperature, smoothed reading, target and speed with a game running.
 5. For a case fan, try **Gaming** when available. It uses the maximum of the selected CPU and GPU temperature readings. CPU protection remains active. GPU fans are monitor-only. If the graphics driver exposes no supported temperature, the app offers CPU-only operation.
 
+## Record a fan burst
+
+Choose **Connect hardware → Record 5 minutes**. You can minimize RFlow, reproduce the sound and select **Stop and save** at any time. The recorder samples available channels together, with no profile applied or fan settings changed. Files stay local in `%LOCALAPPDATA%\RFlow\logs` or `$XDG_CONFIG_HOME/rflow/logs` (default `~/.config/rflow/logs`). On Windows, full recording requires PawnIO and an administrator session. **Record GPUs only** also works without either and includes total CPU usage.
+
+For a custom duration, use a fresh filename and an existing directory. Redirect Windows output through the PowerShell pipeline to wait for the GUI executable and see any errors.
+
+```powershell
+.\RFlow.exe --sensors | Out-Host
+.\RFlow.exe --record 300 .\session.csv | Out-Host
+.\RFlow.exe --record-gpus 120 .\graphics.csv | Out-Host
+```
+
+```sh
+./rflow --sensors
+./rflow --record 300 ./session.csv
+```
+
+- **Timing**. Each row begins with Unix time in milliseconds, monotonic elapsed milliseconds and the time spent reading that row in milliseconds. RFlow aims for one scan every 250 ms. Devices can update more slowly. A blank means unavailable. Zero RPM can mean a stopped fan, a disabled tachometer or an empty header. The first CPU usage value needs a second sample.
+- **Windows**. RFlow checks CPU package temperature, supported [AMD CCDs](https://github.com/torvalds/linux/blob/master/drivers/hwmon/k10temp.c), board RPM and graphics telemetry. On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
+- **Graphics**. RFlow queries the installed drivers for Radeon SoC temperature and NVIDIA utilization, individual fan RPM and percentages. [Extended NVIDIA temperature queries](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Gpu/NvidiaGpu.cs) are best effort on selected RTX families. Hot spot and memory junction are diagnostic readings only.
+- **Linux**. The recorder reads accessible hwmon temperature and fan inputs, including chips without PWM controls. No graphical session is needed for either command.
+
+When you hear the noise, click **Mark burst** or note the time. The desktop recorder counts clicks in the next row’s `burst_marker` field. Look for an RPM increase around that time, then compare temperatures in the preceding seconds. Check whether the pattern repeats. A temperature peak alone cannot identify the source of a sound.
+
 ## Compatibility
 
 **Physical control is experimental.** The app discovers devices on each PC. Driver access, sensor names, firmware and wiring determine which fans can be controlled. It can monitor temperatures even when no fan tachometer is exposed. Control requires a supported CPU sensor, a verified cooling fan, matching output and healthy RPM. Only one selected fan is controlled at a time.
@@ -27,7 +51,7 @@ A lightweight fan-curve editor for Windows and Linux. Smooth short CPU spikes, r
 
 ### Windows
 
-On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. No .NET runtime, PowerShell setup, monitoring application, service installation or external hardware DLL is required by the default build. The preview executable is unsigned.
+On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. The default build uses the installed drivers directly. It needs no .NET runtime, PowerShell setup, extra monitoring application or background RFlow service. The preview executable is unsigned.
 
 1. Extract the ZIP into a trusted folder. Run RFlow normally to test the curves in simulation.
 2. For CPU and motherboard access, install the official **signed** [PawnIO driver](https://pawnio.eu/) once. RFlow embeds the [signed hardware modules](vendor/pawnio) and leaves driver installation to you.

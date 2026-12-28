@@ -31,6 +31,7 @@ impl Chip {
     }
     pub fn count(self) -> usize {
         match self {
+            Self::Ite(0x8695) => 3,
             Self::Nct(0xc560..=0xc56f) | Self::Ite(0x8620) => 5,
             Self::Nct(0xd451 | 0xd42b | 0xd802 | 0xd806) => 7,
             _ => 6,
@@ -38,6 +39,7 @@ impl Chip {
     }
     pub fn label(self) -> String {
         match self {
+            Self::Ite(0x8695) => "IT87952E".into(),
             Self::Ite(id) => format!("IT{id:04X}E"),
             Self::Nct(id) => format!("Nuvoton {id:04X}"),
         }
@@ -69,7 +71,16 @@ fn port_in(dev: &Driver, port: u16) -> Result<u8> {
 fn probe(dev: &Driver, slot: u8, ite: bool) -> Result<Option<(Chip, u16)>> {
     dev.send("ioctl_select_slot", &[slot.into()])?;
     let port = if slot == 0 { 0x2e } else { 0x4e };
-    let keys: &[u8] = if ite {
+    // The Gigabyte secondary chip may already be in configuration mode.
+    // Re-entering it in this state can return a spurious ID. Never reset its EC.
+    let secondary = ite && slot == 1;
+    let keys: &[u8] = if secondary {
+        match dev.read("ioctl_superio_inw", 0x20)? {
+            0xffff => &[0x87, 0x01, 0x55, 0xaa],
+            0x8695 => &[],
+            _ => return Ok(None),
+        }
+    } else if ite {
         &[0x87, 0x01, 0x55, 0x55]
     } else {
         &[0x87, 0x87]
@@ -79,7 +90,12 @@ fn probe(dev: &Driver, slot: u8, ite: bool) -> Result<Option<(Chip, u16)>> {
             port_out(dev, port, byte)?;
         }
         let id = dev.read("ioctl_superio_inw", 0x20)? as u16;
-        let Some(chip) = Chip::identify(ite, id) else {
+        let detected = if secondary {
+            (id == 0x8695).then_some(Chip::Ite(id))
+        } else {
+            Chip::identify(ite, id)
+        };
+        let Some(chip) = detected else {
             return Ok(None);
         };
         if dev.read("ioctl_superio_inw", 0x20)? != id as u64 {
@@ -111,6 +127,9 @@ fn probe(dev: &Driver, slot: u8, ite: bool) -> Result<Option<(Chip, u16)>> {
         dev.send("ioctl_superio_outb", &[7, previous])?;
         check
     })();
+    if secondary {
+        return result;
+    }
     if ite {
         dev.send("ioctl_superio_outb", &[2, 2])?;
     } else {
@@ -123,7 +142,7 @@ impl Lpc {
     pub fn discover(gigabyte: bool) -> Result<Self> {
         let dev = Driver::load(Module::Lpc)?;
         let lock = Lock::new(Bus::Isa)?;
-        // Never probe the auxiliary Gigabyte controller at 4E (pump/EC).
+        // This selects only the primary controller.
         let candidates: &[(u8, bool)] = if gigabyte {
             &[(0, true), (0, false)]
         } else {
@@ -143,6 +162,29 @@ impl Lpc {
             }
         }
         Err("No supported motherboard controller detected".into())
+    }
+
+    pub fn secondary(&self) -> Result<Self> {
+        if self.chip != Chip::Ite(0x8696) || self.slot != 0 {
+            return Err("Unexpected primary controller".into());
+        }
+        let dev = Driver::load(Module::Lpc)?;
+        let lock = Lock::new(Bus::Isa)?;
+        let (chip, base) = lock
+            .with(|| probe(&dev, 1, true))?
+            .ok_or("IT87952E unavailable")?;
+        if base == self.base {
+            return Err("Duplicate monitor address".into());
+        }
+        let aux = Self {
+            dev,
+            lock,
+            chip,
+            base,
+            slot: 1,
+        };
+        aux.transaction(|_| Ok(()))?;
+        Ok(aux)
     }
 
     fn select(&self, reg: u16) -> Result<()> {
@@ -194,6 +236,9 @@ impl Registers for Lpc {
         Ok(byte)
     }
     fn write(&self, reg: u16, value: u8) -> Result<()> {
+        if self.chip == Chip::Ite(0x8695) {
+            return Err("Auxiliary monitor is read-only".into());
+        }
         self.select(reg)?;
         port_out(&self.dev, self.base + 6, value)
     }
