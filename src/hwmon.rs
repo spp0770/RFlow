@@ -411,7 +411,10 @@ fn busy(line: &str, last: &mut Option<(u64, u64)>) -> Option<f64> {
     let (t, i) = last.replace((total, idle))?;
     let dt = total.checked_sub(t)?;
     let used = dt.checked_sub(idle.checked_sub(i)?)?;
-    (dt > 0).then(|| 100. * used as f64 / dt as f64)
+    if dt == 0 {
+        return None;
+    }
+    Some(100. * used as f64 / dt as f64)
 }
 struct Inputs(Vec<(String, File, InputKind)>);
 impl crate::record::Sensors for Inputs {

@@ -21,6 +21,9 @@ fn platform_inputs_work_without_pwm_or_hwmon() {
     v.clear();
     trace.read(&mut v);
     assert_eq!(v, [None, Some(92.), Some(25.)]);
+    v.clear();
+    trace.read(&mut v);
+    assert_eq!(v[2], None);
 }
 
 struct Lab(PathBuf);
