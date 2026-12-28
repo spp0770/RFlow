@@ -1,7 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod hub;
 mod identify;
 mod link;
+mod live;
+mod logs;
 mod profile;
 mod record;
 mod view;

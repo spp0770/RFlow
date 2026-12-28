@@ -13,9 +13,6 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
     if gpu_only {
         let mut fans = vec![];
         let gpus = Inventory::graphics(&mut fans);
-        if gpus.is_empty() {
-            return Err("GPU sensors unavailable".into());
-        }
         let amd = gpus.iter().map(|g| g.radeon()).collect();
         return Ok(Trace {
             cpu: None,
@@ -29,15 +26,21 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
             last_cpu: None,
         });
     }
-    let inv = Inventory::discover()?;
-    let ccd = inv.cpu.ccd_registers();
+    let inv = Inventory::detect(
+        super::Cpu::open().ok().filter(|cpu| cpu.read().is_ok()),
+        true,
+    );
+    let ccd = inv
+        .cpu
+        .as_ref()
+        .map_or_else(Vec::new, |cpu| cpu.ccd_registers());
     let amd = inv.gpus.iter().map(|gpu| gpu.radeon()).collect();
     let mut boards = vec![];
     for (io, aux) in [(inv.io.as_ref(), false), (inv.aux.as_ref(), true)] {
         let Some(io) = io else {
             continue;
         };
-        let temps = if inv.x870 { temp_table(io.chip) } else { &[] };
+        let temps = temp_table(io.chip, inv.x870);
         let mut channels = vec![];
         for fan in &inv.fans {
             let channel = match (fan.source, aux) {
@@ -57,7 +60,7 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
         });
     }
     Ok(Trace {
-        cpu: Some(inv.cpu),
+        cpu: inv.cpu,
         io: inv.io,
         aux: inv.aux,
         gpus: inv.gpus,
@@ -69,17 +72,25 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
     })
 }
 
-fn temp_table(chip: Chip) -> &'static [(&'static str, u16)] {
+fn temp_table(chip: Chip, x870: bool) -> &'static [(&'static str, u16)] {
     match chip {
-        Chip::Ite(0x8696) => &[
+        Chip::Ite(0x8696) if x870 => &[
             ("System_1_C", 0x29),
             ("PCH_C", 0x2a),
             ("Board_CPU_C", 0x2b),
             ("PCIe_x16_C", 0x2c),
             ("VRM_MOS_C", 0x2d),
         ],
-        Chip::Ite(0x8695) => &[("PCIe_x4_C", 0x29), ("System_2_C", 0x2b)],
-        _ => &[],
+        Chip::Ite(0x8695) if x870 => &[("PCIe_x4_C", 0x29), ("System_2_C", 0x2b)],
+        // Common whole-degree inputs documented in Linux it87.c and
+        // nct6775-core.c. Their actual wiring depends on the motherboard.
+        // Never feed these unlabelled readings to the control worker.
+        Chip::Ite(_) => &[
+            ("ITE input 1_C", 0x29),
+            ("ITE input 2_C", 0x2a),
+            ("ITE input 3_C", 0x2b),
+        ],
+        Chip::Nct(_) => &[("Nuvoton input 1_C", 0x27), ("Nuvoton input 2_C", 0x150)],
     }
 }
 struct Board {
@@ -143,7 +154,7 @@ fn x870_acquisition_keeps_failed_channels_and_never_writes() {
         let channel = Channel { chip, index };
         Board {
             aux: index == 2,
-            temps: temp_table(chip),
+            temps: temp_table(chip, true),
             channels: vec![(channel.protected_name(true).unwrap().into(), channel)],
         }
         .read_inputs(&Monitor, &mut row);

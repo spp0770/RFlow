@@ -1,6 +1,27 @@
 use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[test]
+fn platform_inputs_work_without_pwm_or_hwmon() {
+    use crate::record::Sensors;
+    let lab = Lab::new();
+    fs::create_dir_all(lab.0.join("thermal/thermal_zone0")).unwrap();
+    fs::create_dir_all(lab.0.join("drm/card1/device")).unwrap();
+    lab.put("thermal/thermal_zone0/temp", "53250");
+    lab.put("thermal/thermal_zone0/type", "soc");
+    lab.put("drm/card1/device/gpu_busy_percent", "92");
+    lab.put("stat", "cpu 100 0 0 100 0 0 0 0");
+    let mut trace = Inputs(vec![]);
+    append_platform_inputs(&lab.0, &lab.0.join("stat"), &mut trace.0);
+    let mut v = vec![];
+    trace.read(&mut v);
+    assert_eq!(v, [Some(53.25), Some(92.), None]);
+    lab.put("stat", "cpu 110 0 0 130 0 0 0 0");
+    lab.put("thermal/thermal_zone0/temp", "err");
+    v.clear();
+    trace.read(&mut v);
+    assert_eq!(v, [None, Some(92.), Some(25.)]);
+}
 
 struct Lab(PathBuf);
 impl Lab {

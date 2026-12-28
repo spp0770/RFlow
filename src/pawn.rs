@@ -66,7 +66,7 @@ struct Fan {
     control: Result<Output>,
 }
 struct Inventory {
-    cpu: Cpu,
+    cpu: Option<Cpu>,
     gpus: Vec<Gpu>,
     io: Option<Lpc>,
     aux: Option<Lpc>,
@@ -78,6 +78,10 @@ impl Inventory {
     fn discover() -> Result<Self> {
         let cpu = Cpu::open()?;
         cpu.read()?;
+        Ok(Self::detect(Some(cpu), false))
+    }
+    // Monitoring can still use board and video sensors if the CPU is unsupported.
+    fn detect(cpu: Option<Cpu>, telemetry_only: bool) -> Self {
         let vendor = Vendor::from_name(&crate::windows::board_vendor());
         let board = crate::machine().board.to_ascii_uppercase();
         let x870 = vendor == Vendor::Gigabyte
@@ -96,7 +100,13 @@ impl Inventory {
                         index,
                     };
                     let header = channel.header(vendor, &board, io.slot);
-                    let rpm = channel.rpm(io)?;
+                    // A temporarily unreadable tachometer must not hide the rest
+                    // of a monitor. Control discovery still fails closed.
+                    let rpm = if telemetry_only {
+                        channel.rpm(io).unwrap_or_default()
+                    } else {
+                        channel.rpm(io)?
+                    };
                     let display = header.or_else(|| channel.protected_name(x870));
                     if rpm == 0 && display.is_none() {
                         continue;
@@ -108,7 +118,13 @@ impl Inventory {
                         name: format!("{} / {label}", io.chip.label()),
                         initial: rpm,
                         source: Source::Board(channel),
-                        control: channel.output(io, header, rpm, cpu.low_limit()),
+                        control: if telemetry_only {
+                            Err("Sensor only".into())
+                        } else {
+                            cpu.as_ref()
+                                .ok_or_else(|| "No CPU sensor".to_string())
+                                .and_then(|cpu| channel.output(io, header, rpm, cpu.low_limit()))
+                        },
                     });
                 }
                 Ok(found)
@@ -144,7 +160,7 @@ impl Inventory {
                         .ok_or("Unknown auxiliary channel")?;
                     found.push(Fan {
                         name: format!("{} / {header}", io.chip.label()),
-                        initial: channel.rpm(io)?,
+                        initial: if telemetry_only { 0 } else { channel.rpm(io)? },
                         source: Source::Auxiliary(channel),
                         control: Err("Secondary controller. Monitoring only.".into()),
                     });
@@ -156,14 +172,14 @@ impl Inventory {
             }
         }
         let gpus = Self::graphics(&mut fans);
-        Ok(Self {
+        Self {
             cpu,
             gpus,
             io: controller.ok(),
             aux,
             x870,
             fans,
-        })
+        }
     }
     fn graphics(fans: &mut Vec<Fan>) -> Vec<Gpu> {
         let gpus = Gpu::discover();
@@ -207,7 +223,10 @@ impl Hardware for Inventory {
                 .collect::<Vec<_>>()
                 .join(" + ")
         };
-        let mut lines = format!("T\t{}\t{gpu}\n", self.cpu.label());
+        let mut lines = format!(
+            "T\t{}\t{gpu}\n",
+            self.cpu.as_ref().map_or("-", |c| c.label())
+        );
         for (i, fan) in self.fans.iter().enumerate() {
             let reason = fan.control.as_ref().err().map_or("-", String::as_str);
             lines.push_str(&format!(
@@ -228,7 +247,7 @@ impl Hardware for Inventory {
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
-        let mut temp = self.cpu.read()?;
+        let mut temp = self.cpu.as_ref().ok_or("Missing CPU sensor")?.read()?;
         let mut rpm = 0;
         let source = &self.fans[index].source;
         for (i, gpu) in self.gpus.iter().enumerate() {

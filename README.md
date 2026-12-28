@@ -1,6 +1,6 @@
 # RFlow
 
-A lightweight fan-curve editor for Windows and Linux. Smooth short CPU spikes, respond to sustained heat and compare your target with live RPM while gaming.
+A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds, tune a curve, record a gaming session and compare it with a baseline. RFlow starts read-only.
 
 [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
@@ -8,15 +8,17 @@ A lightweight fan-curve editor for Windows and Linux. Smooth short CPU spikes, r
 
 ## Start here
 
-1. Extract the archive and run **RFlow.exe** on Windows or **./rflow** on Linux. Simulation needs no device access or network. A dash in the RPM field means there is no speed reading.
-2. Select a profile and try **Quiet**, **Balanced** or **Cool**. Drag the green points or press Tab and use the arrow keys. Use **Test spike**, **Test load** and **Test heat** to compare how the curve reacts. These buttons only change sample data.
+1. Extract the archive and run **RFlow.exe** on Windows or **./rflow** on Linux. **Live** discovers available sensors at launch. Click a row for recent history, minimum, mean and maximum. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the curve preview. Passive monitoring pauses while minimized unless recording.
+2. In **Curves**, select a profile and try **Quiet**, **Balanced** or **Cool**. Drag the green points or press Tab and use the arrow keys. Use **Test spike**, **Test load** and **Test heat** to compare how the curve reacts. The simulation uses sample data. **Live** always uses device readings.
 3. Save all four curve slots with **Ctrl+S**. Revert discards unsaved edits. Version 0.1 profiles retain their order. The four former CPU_FAN and SYS_FAN slots are now Profile 1 through Profile 4. They never bind to physical headers automatically.
 4. After the platform setup below, choose **Connect hardware → Scan hardware**. Select a fan and **Monitor selection**. The first connection is read-only. You can compare the current temperature, smoothed reading, target and speed with a game running.
 5. For a case fan, try **Gaming** when available. It uses the maximum of the selected CPU and GPU temperature readings. CPU protection remains active. GPU fans are monitor-only. If the graphics driver exposes no supported temperature, the app offers CPU-only operation.
 
 ## Record a fan burst
 
-Choose **Connect hardware → Record 5 minutes**. You can minimize RFlow, reproduce the sound and select **Stop and save** at any time. The recorder samples available channels together, with no profile applied or fan settings changed. Files stay local in `%LOCALAPPDATA%\RFlow\logs` or `$XDG_CONFIG_HOME/rflow/logs` (default `~/.config/rflow/logs`). On Windows, full recording requires PawnIO and an administrator session. **Record GPUs only** also works without either and includes total CPU usage.
+Choose **Record** from any tab. In **Sessions**, click the duration to cycle between 5, 15, 30 and 60 minutes or manual stop with a 24-hour limit. You can switch tabs or minimize RFlow while recording. **Stop** saves early. Recording never enables control. If a curve is already controlling a fan, it keeps running. The GUI logs the latest filtered temperature and applied duty reported by that controller, leaving those columns blank otherwise.
+
+Files stay local in `%LOCALAPPDATA%\RFlow\logs` or `$XDG_CONFIG_HOME/rflow/logs` (default `~/.config/rflow/logs`). On Windows, full recording requires PawnIO and an administrator session. Without them the GUI still reads available GPU telemetry and CPU activity.
 
 For a custom duration, use a fresh filename and an existing directory. Redirect Windows output through the PowerShell pipeline to wait for the GUI executable and see any errors.
 
@@ -34,13 +36,21 @@ For a custom duration, use a fresh filename and an existing directory. Redirect 
 - **Timing**. Each row begins with Unix time in milliseconds, monotonic elapsed milliseconds and the time spent reading that row in milliseconds. RFlow aims for one scan every 250 ms. Devices can update more slowly. A blank means unavailable. Zero RPM can mean a stopped fan, a disabled tachometer or an empty header. The first CPU usage value needs a second sample.
 - **Windows**. RFlow checks CPU package temperature, supported [AMD CCDs](https://github.com/torvalds/linux/blob/master/drivers/hwmon/k10temp.c), board RPM and graphics telemetry. On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
 - **Graphics**. RFlow queries the installed drivers for Radeon SoC temperature and NVIDIA utilization, individual fan RPM and percentages. [Extended NVIDIA temperature queries](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Gpu/NvidiaGpu.cs) are best effort on selected RTX families. Hot spot and memory junction are diagnostic readings only.
-- **Linux**. The recorder reads accessible hwmon temperature and fan inputs, including chips without PWM controls. No graphical session is needed for either command.
+- **Linux**. The recorder reads accessible hwmon temperature and fan inputs, [thermal zones](https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-class-thermal), [CPU usage counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html) and [GPU activity](https://docs.kernel.org/gpu/amdgpu/thermal.html) when available. Two drivers may expose the same physical sensor. No graphical session is needed for either command.
 
 When you hear the noise, click **Mark burst** or note the time. The desktop recorder counts clicks in the next row’s `burst_marker` field. Look for an RPM increase around that time, then compare temperatures in the preceding seconds. Check whether the pattern repeats. A temperature peak alone cannot identify the source of a sound.
 
+## Compare recordings
+
+1. In **Sessions**, choose **Compare latest two** to open the two most recently modified CSVs in this folder, older first. Alternatively select A and B on individual rows and choose **View comparison**. You can open a single recording too. Use **User folder**, **Drives** or **Root** to browse. Dragging a CSV into RFlow also works where the desktop permits it.
+2. In **Compare**, hover to inspect both charts at the same elapsed time. **Next mark** visits a marked sample and **Zoom at cursor** enlarges the surrounding interval. **Full session** resets the view. A and B use a shared scale for each chart. Select the sensor buttons to change channels. Identical labels pair automatically. For different PCs, pick the A sensor first, then choose a corresponding B sensor in the same unit.
+3. Check whole-run minimum, mean, maximum and burst counts. A burst here is a group of readings at or above 1,800 RPM with gaps of at most two seconds. A sustained high-speed pump can count as one group. Compare equivalent workloads and fan models before drawing conclusions.
+
+The viewer accepts RFlow sensor CSVs up to 512 MiB and retains up to 4,096 marker positions per file. It calculates statistics from all available readings and keeps bounded chart data. Long recordings group samples into wider time intervals, preserving low and high values. The cursor shows the last available reading in its interval. The CSV keeps the original samples.
+
 ## Passive pump detection
 
-The desktop recorder automatically compares motherboard RPM channels without sending a test pulse. To check a previous RFlow recording offline, use `.\RFlow.exe --identify .\session.csv | Out-Host` in PowerShell or `./rflow --identify ./session.csv` on Linux. Reading a CSV needs no administrator privileges or driver access.
+**Live** and **Compare** automatically compare motherboard RPM channels without sending a test pulse. To check a previous RFlow recording offline, use `.\RFlow.exe --identify .\session.csv | Out-Host` in PowerShell or `./rflow --identify ./session.csv` on Linux. Reading a CSV needs no administrator privileges or driver access.
 
 The first detector covers common AIO layouts with a roughly 2,100 RPM radiator fan group and a separate, faster pump. It looks for a unique pair of named CPU or pump headers, a sustained high speed on one channel and two distinct low-to-high transitions on the other. It needs at least 120 samples. The roles can be reversed. Missing data, competing candidates and overlapping ranges can leave the result unresolved. See the [matching rules](src/identify.rs).
 
@@ -56,6 +66,8 @@ The first detector covers common AIO layouts with a roughly 2,100 RPM radiator f
 | Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing writable numbered PWM and mode files in a recognized automatic mode |
 
 **Monitor only** means RFlow will decline writes. Reasons include missing PWM access, conflicting names, an existing manual setting on Linux or a reserved header. Many laptops, USB hubs, embedded controllers, virtual machines and vendor-specific boards restrict access. Drivers can expose generic names or number fan and PWM channels differently. A matching number alone cannot confirm physical wiring. Never use an unidentified header or a pump.
+
+On Windows, board and graphics discovery can still work when CPU temperature is unavailable. For selected recognized chips without a board-specific temperature map, **Live** labels common [ITE](https://github.com/torvalds/linux/blob/master/drivers/hwmon/it87.c) and [Nuvoton](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c) inputs by index. These inputs can be unconnected, duplicate another sensor or have unknown placement. They are for observation only. Automatic discovery never expands the supported set of writable outputs.
 
 ### Windows
 
@@ -121,7 +133,7 @@ cargo run --release --example bench
 
 On Windows, `./Build.ps1` checks the pinned modules, runs all tests including a Rust pipe fixture, and produces the portable ZIP. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
 
-The controller, UI state and protocol are shared Rust code. Both systems run a second copy of the same executable during live monitoring. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. No embedded browser or telemetry.
+The controller, UI state and protocol are shared Rust code. One background thread supplies Live and the CSV recorder. The dashboard retains at most 120 display samples per channel. Connecting a curve launches a separate copy of the executable for the control watchdog. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. No embedded browser or remote telemetry.
 
 ## License
 

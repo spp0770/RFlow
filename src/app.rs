@@ -40,7 +40,7 @@ pub enum Action {
     Driver,
     Record,
     MarkBurst,
-    EndRecord,
+    Go(crate::hub::Nav),
     Disconnect,
     Confirm,
     Arm,
@@ -52,7 +52,6 @@ pub enum Modal {
     Headers,
     Setup,
     Devices,
-    Recorder,
     Arm,
     Error,
 }
@@ -76,7 +75,7 @@ pub struct App {
     saved: Profiles,
     pub message: String,
     pub machine: Machine,
-    pub recording: Option<crate::record::Session>,
+    pub hub: crate::hub::Hub,
     pub ctl: Controller,
     pub history: VecDeque<Reading>,
     pub modal: Modal,
@@ -112,7 +111,7 @@ impl App {
             profiles: saved,
             message: msg.into(),
             machine: Machine::default(),
-            recording: None,
+            hub: Default::default(),
             ctl: Controller::default(),
             history: VecDeque::with_capacity(SAMPLES),
             modal: Modal::None,
@@ -135,6 +134,14 @@ impl App {
         };
         a.restart();
         a
+    }
+    pub fn initialize(&mut self) {
+        self.machine = crate::machine();
+        self.hub
+            .init(cfg!(windows) && (!self.machine.ready() || link::legacy()));
+    }
+    pub fn editing(&self) -> bool {
+        self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
     }
     pub fn header(&self) -> &str {
         self.link
@@ -195,13 +202,13 @@ impl App {
         self.push(r);
     }
     pub fn tick(&mut self) {
-        if let Some(session) = &mut self.recording {
-            if let Err(e) = session.poll() {
-                self.recording = None;
-                self.error(format!("Recording failed. {e}"));
-            }
-            return;
-        }
+        self.update_curve();
+        self.hub.poll(
+            self.ctl.reading.filtered,
+            if self.active() { self.applied } else { 0 },
+        );
+    }
+    fn update_curve(&mut self) {
         if let Some(scan) = self.scan.as_mut() {
             if let Err(e) = scan.poll() {
                 self.scan = None;
@@ -210,7 +217,9 @@ impl App {
             return;
         }
         if self.link.is_none() {
-            self.simulate();
+            if self.hub.tab == crate::hub::Tab::Curves {
+                self.simulate();
+            }
             return;
         }
         if let Err(e) = self.live_tick() {
@@ -240,14 +249,11 @@ impl App {
         Ok(())
     }
     pub fn stop(&mut self) {
-        if let Some(mut log) = self.recording.take() {
-            log.finish();
-            self.modal = Modal::None;
-        }
         if self.scan.take().is_some() {
             self.modal = Modal::None;
         }
         let Some(link) = self.link.take() else { return };
+        self.hub.live.meter(0., 0);
         self.modal = Modal::None;
         self.message.clear();
         let was_active = link.armed;
@@ -267,36 +273,19 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
-        if let Some(log) = &mut self.recording {
-            match act {
-                EndRecord | Cancel if log.done => {
-                    self.recording = None;
-                    self.modal = Modal::None;
-                }
-                EndRecord | Cancel => log.finish(),
-                MarkBurst => log.mark(),
-                Page(n) if n < log.names.len().div_ceil(28) => self.page = n,
-                _ => {}
-            }
-            return;
-        }
         match act {
-            Record
-                if self.modal == Modal::Setup
-                    && (self.machine.ready() || cfg!(windows))
-                    && self.link.is_none()
-                    && self.scan.is_none()
-                    && !link::legacy() =>
-            {
-                match crate::record::Session::start(!self.machine.ready()) {
-                    Ok(session) => {
-                        self.recording = Some(session);
-                        self.modal = Modal::Recorder;
-                        self.page = 0;
-                    }
-                    Err(e) => self.error(e),
-                }
+            Go(crate::hub::Nav::Rescan) if self.link.is_some() => {}
+            Go(nav) if self.modal == Modal::None => {
+                self.drag = Nothing;
+                self.selected = Nothing;
+                self.hub.nav(nav);
             }
+            Record if self.modal == Modal::None => self
+                .hub
+                .live
+                .toggle(crate::hub::DURATIONS[self.hub.duration]),
+            MarkBurst if self.modal == Modal::None => self.hub.live.mark(),
+            Cancel if self.modal == Modal::None => self.hub.nav(crate::hub::Nav::Back),
             Cancel => {
                 self.scan = None;
                 self.modal = Modal::None;
@@ -406,7 +395,7 @@ impl App {
         }
     }
     pub fn drag_to(&mut self, [x, y]: Pos) {
-        if self.active() || self.modal != Modal::None {
+        if self.active() || !self.editing() {
             return;
         }
         let curve = &mut self.profiles.curves[self.profiles.selected];
@@ -427,7 +416,7 @@ impl App {
         self.message.clear();
     }
     pub fn adjust(&mut self, dx: i8, dy: i8) {
-        if self.active() || self.modal != Modal::None {
+        if self.active() || !self.editing() {
             return;
         }
         let c = &mut self.profiles.curves[self.profiles.selected];
@@ -456,6 +445,7 @@ mod tests {
     fn preview_actions_cannot_arm_or_cross_headers() {
         let mut a = App::new();
         a.profiles = Profiles::default();
+        a.hub.tab = crate::hub::Tab::Curves;
         a.action(Action::Channel(2));
         a.action(Action::Preset(1));
         a.action(Action::Point(2));

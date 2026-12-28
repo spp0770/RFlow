@@ -1,4 +1,6 @@
 use crate::paint::{Canvas, Pos};
+#[cfg(test)]
+mod tests;
 use crate::{app::*, link, view};
 use std::{
     cell::{Cell, RefCell},
@@ -89,7 +91,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         ..Default::default()
     };
     let tip = APP.with_borrow(|a| {
-        if a.recording.is_some() {
+        if a.hub.live.busy() {
             "RFlow   Sensor log".into()
         } else if a.active() {
             format!(
@@ -102,7 +104,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         } else if a.link.is_some() {
             format!("RFlow   {}   Read only", a.header())
         } else {
-            "RFlow   Simulation".into()
+            "RFlow   Dashboard".into()
         }
     });
     for (out, ch) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
@@ -112,6 +114,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
 }
 
 fn show(hwnd: HWND) {
+    APP.with_borrow(|a| a.hub.live.pause(false));
     tray(hwnd, NIM_DELETE);
     unsafe {
         ShowWindow(hwnd, SW_RESTORE);
@@ -183,12 +186,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_TIMER => {
                 let hidden = IsWindowVisible(hwnd) == 0;
                 let (error, idle) = APP.with_borrow_mut(|a| {
-                    if !hidden || a.link.is_some() || a.recording.is_some() {
+                    if !hidden || a.link.is_some() || a.hub.live.busy() {
                         a.tick();
                     }
                     (
                         a.modal == Modal::Error,
-                        a.link.is_none() && a.recording.as_ref().is_none_or(|log| log.done),
+                        a.link.is_none() && !a.hub.live.busy(),
                     )
                 });
                 if hidden {
@@ -202,6 +205,28 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 } else {
                     InvalidateRect(hwnd, null(), 0);
                 }
+            }
+            WM_DROPFILES => {
+                use std::os::windows::ffi::OsStringExt;
+                let drop = wp as HDROP;
+                for i in 0..DragQueryFileW(drop, u32::MAX, null_mut(), 0).min(2) {
+                    let len = DragQueryFileW(drop, i, null_mut(), 0);
+                    if len > 32767 {
+                        continue;
+                    }
+                    let mut buf = vec![0; len as usize + 1];
+                    if DragQueryFileW(drop, i, buf.as_mut_ptr(), len + 1) == len {
+                        let path = std::ffi::OsString::from_wide(&buf[..len as usize]);
+                        APP.with_borrow_mut(|a| {
+                            if a.modal == Modal::None {
+                                a.drag = Action::Nothing;
+                                a.hub.drop_file(path.into())
+                            }
+                        });
+                    }
+                }
+                DragFinish(drop);
+                InvalidateRect(hwnd, null(), 0);
             }
             WM_LBUTTONDOWN => {
                 let p = pos(lp);
@@ -244,7 +269,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     a.hover = a.hit(p);
                     a.drag_to(p);
                     (
-                        prev != a.hover || a.drag != Action::Nothing,
+                        (a.modal == Modal::None && a.hub.mouse(p[0], p[1]))
+                            || prev != a.hover
+                            || a.drag != Action::Nothing,
                         a.hover != Action::Nothing,
                     )
                 });
@@ -276,8 +303,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     VK_RIGHT => a.adjust(1, 0),
                     VK_UP => a.adjust(0, 1),
                     VK_DOWN => a.adjust(0, -1),
-                    VK_S if ctrl && a.modal == Modal::None => a.action(Action::Save),
-                    VK_TAB if a.modal == Modal::None && !a.active() => {
+                    VK_S if ctrl && a.editing() => a.action(Action::Save),
+                    VK_TAB if a.editing() && !a.active() => {
                         a.selected = match a.selected {
                             Action::Point(i) if i < 4 => Action::Point(i + 1),
                             Action::Point(_) => Action::Slider(0),
@@ -292,7 +319,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_SYSCOMMAND if wp as u32 & 0xfff0 == SC_MINIMIZE => {
                 if tray(hwnd, NIM_ADD) {
                     ShowWindow(hwnd, SW_HIDE);
-                    if APP.with_borrow(|a| a.link.is_none() && a.recording.is_none()) {
+                    APP.with_borrow(|a| a.hub.live.pause(true));
+                    if APP.with_borrow(|a| a.link.is_none() && !a.hub.live.busy()) {
                         KillTimer(hwnd, 1);
                     }
                 } else {
@@ -339,6 +367,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_CLOSE => {
                 KillTimer(hwnd, 1);
                 stop(hwnd, true);
+                APP.with_borrow_mut(|a| a.hub.live.shutdown());
                 DestroyWindow(hwnd);
             }
             WM_DESTROY => {
@@ -367,7 +396,7 @@ pub fn run() {
             return;
         }
         let instance = GetModuleHandleW(null());
-        let class = w!("RFlowDesktop");
+        let class = w!("RFlowStudio");
         TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let wc = WNDCLASSW {
             hInstance: instance,
@@ -398,7 +427,7 @@ pub fn run() {
         let hwnd = CreateWindowExW(
             0,
             class,
-            w!("RFlow"),
+            w!("RFlow  ·  Dashboard"),
             style,
             work.left + (w - cx) / 2,
             work.top + (h - cy) / 2,
@@ -410,6 +439,8 @@ pub fn run() {
             null(),
         );
         if !hwnd.is_null() {
+            APP.with_borrow_mut(App::initialize);
+            DragAcceptFiles(hwnd, 1);
             ShowWindow(hwnd, SW_SHOWNORMAL);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

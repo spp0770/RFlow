@@ -160,7 +160,7 @@ impl Detector {
     }
 }
 
-fn header(line: &str) -> Result<Vec<String>> {
+pub(crate) fn header(line: &str) -> Result<Vec<String>> {
     let mut fields = vec![];
     let mut field = String::new();
     let mut quoted = false;

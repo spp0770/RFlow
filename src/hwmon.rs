@@ -388,22 +388,50 @@ impl Hardware for Inventory {
 pub fn run(list: bool) -> Result<()> {
     worker::run(Inventory::discover(Path::new("/sys/class/hwmon")), list)
 }
-struct Inputs(Vec<(String, File, bool)>);
+enum InputKind {
+    Temperature,
+    Tach,
+    GpuBusy,
+    CpuBusy(Option<(u64, u64)>),
+}
+fn busy(line: &str, last: &mut Option<(u64, u64)>) -> Option<f64> {
+    let mut fields = line.split_whitespace();
+    if fields.next()? != "cpu" {
+        return None;
+    }
+    let mut total = 0u64;
+    let mut idle = 0u64;
+    for i in 0..8 {
+        let value = fields.next()?.parse().ok()?;
+        total = total.checked_add(value)?;
+        if i == 3 || i == 4 {
+            idle = idle.checked_add(value)?;
+        }
+    }
+    let (t, i) = last.replace((total, idle))?;
+    let dt = total.checked_sub(t)?;
+    let used = dt.checked_sub(idle.checked_sub(i)?)?;
+    (dt > 0).then(|| 100. * used as f64 / dt as f64)
+}
+struct Inputs(Vec<(String, File, InputKind)>);
 impl crate::record::Sensors for Inputs {
     fn columns(&self) -> Vec<String> {
         self.0.iter().map(|(name, _, _)| name.clone()).collect()
     }
     fn read(&mut self, values: &mut Vec<Option<f64>>) {
-        for (_, file, temp) in &mut self.0 {
-            let mut s = String::new();
-            let raw = file
+        let mut buf = [0; 512];
+        for (_, file, kind) in &mut self.0 {
+            let s = file
                 .rewind()
-                .and_then(|()| file.read_to_string(&mut s))
+                .and_then(|()| file.read(&mut buf))
                 .ok()
-                .and_then(|_| s.trim().parse::<i64>().ok());
-            values.push(match (temp, raw) {
-                (true, Some(t @ -50000..=150000)) => Some(t as f64 / 1000.),
-                (false, Some(rpm @ 0..=100000)) => Some(rpm as f64),
+                .and_then(|n| std::str::from_utf8(&buf[..n]).ok())
+                .unwrap_or_default();
+            values.push(match (kind, s.trim().parse::<i64>().ok()) {
+                (InputKind::Temperature, Some(t @ -50000..=150000)) => Some(t as f64 / 1000.),
+                (InputKind::Tach, Some(rpm @ 0..=100000)) => Some(rpm as f64),
+                (InputKind::GpuBusy, Some(v @ 0..=100)) => Some(v as f64),
+                (InputKind::CpuBusy(last), _) => busy(s.lines().next().unwrap_or_default(), last),
                 _ => None,
             });
         }
@@ -411,14 +439,16 @@ impl crate::record::Sensors for Inputs {
 }
 // The recorder opens only input attributes, including channels ineligible for control.
 pub fn sensors(root: &Path) -> Result<impl crate::record::Sensors> {
+    let system = root == Path::new("/sys/class/hwmon");
+    let mut sources = vec![];
     let mut dirs: Vec<_> = fs::read_dir(root)
-        .map_err(|e| e.to_string())?
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("hwmon"))
         .map(|e| e.path())
         .collect();
     dirs.sort();
-    let mut sources = vec![];
     for dir in dirs {
         let chip = text(&dir.join("name"));
         let device = dir.file_name().unwrap().to_string_lossy();
@@ -430,13 +460,62 @@ pub fn sensors(root: &Path) -> Result<impl crate::record::Sensors> {
                     sources.push((
                         format!("{device} {chip} {attr} {label} {unit}"),
                         file,
-                        key == "temp",
+                        if key == "temp" {
+                            InputKind::Temperature
+                        } else {
+                            InputKind::Tach
+                        },
                     ));
                 }
             }
         }
     }
+    if system {
+        // Some SoCs and laptops expose thermal zones independently of hwmon.
+        // Keep the source name visible, even when two drivers read the same die.
+        append_platform_inputs(
+            Path::new("/sys/class"),
+            Path::new("/proc/stat"),
+            &mut sources,
+        );
+    }
     Ok(Inputs(sources))
+}
+
+fn append_platform_inputs(root: &Path, stat: &Path, sources: &mut Vec<(String, File, InputKind)>) {
+    for (folder, prefix) in [("thermal", "thermal_zone"), ("drm", "card")] {
+        let mut dirs: Vec<_> = fs::read_dir(root.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let name = dir.file_name().unwrap().to_string_lossy();
+            if name
+                .strip_prefix(prefix)
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_none()
+            {
+                continue;
+            }
+            if folder == "thermal" {
+                if let Ok(file) = File::open(dir.join("temp")) {
+                    sources.push((
+                        format!("{name} {} C", text(&dir.join("type"))),
+                        file,
+                        InputKind::Temperature,
+                    ));
+                }
+            } else if let Ok(file) = File::open(dir.join("device/gpu_busy_percent")) {
+                sources.push((format!("GPU {name} busy_pct"), file, InputKind::GpuBusy));
+            }
+        }
+    }
+    if let Ok(file) = File::open(stat) {
+        sources.push(("CPU_busy_pct".into(), file, InputKind::CpuBusy(None)));
+    }
 }
 
 #[cfg(test)]

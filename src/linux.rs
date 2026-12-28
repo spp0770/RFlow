@@ -37,10 +37,10 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
         Keycode::Right => a.adjust(1, 0),
         Keycode::Up => a.adjust(0, 1),
         Keycode::Down => a.adjust(0, -1),
-        Keycode::S if mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && a.modal == Modal::None => {
+        Keycode::S if mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && a.editing() => {
             a.action(Action::Save)
         }
-        Keycode::Tab if a.modal == Modal::None && !a.active() => {
+        Keycode::Tab if a.editing() && !a.active() => {
             a.selected = match a.selected {
                 Action::Point(i) if i < 4 => Action::Point(i + 1),
                 Action::Point(_) => Action::Slider(0),
@@ -74,6 +74,9 @@ pub fn run(smoke: bool) -> Result<(), String> {
         ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
     let pitch = surface.stride() as u32;
     let mut app = App::new();
+    if !smoke {
+        app.initialize();
+    }
     let mut events = sdl.event_pump()?;
     let mut deadline = Instant::now() + Duration::from_millis(500);
     let mut hidden = false;
@@ -105,7 +108,22 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     }
                     break;
                 }
-                if app.hit([900., 35.]) != Action::Connect {
+                use crate::hub::{Nav, Tab};
+                if app.hub.tab != Tab::Curves {
+                    let (x, dest) = match app.hub.tab {
+                        Tab::Live => (456., Tab::Sessions),
+                        Tab::Sessions => (566., Tab::Compare),
+                        _ => (350., Tab::Curves),
+                    };
+                    let act = app.hit([x, 35.]);
+                    if act != Action::Go(Nav::Tab(dest)) {
+                        return Err("Missing navigation link".into());
+                    }
+                    app.action(act);
+                    redraw = true;
+                    continue;
+                }
+                if app.hit([900., 90.]) != Action::Connect {
                     return Err("Missing connection button".into());
                 }
                 app.action(Action::Connect);
@@ -126,11 +144,17 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 Event::Window {
                     win_event: WindowEvent::Minimized | WindowEvent::Hidden,
                     ..
-                } => hidden = true,
+                } => {
+                    hidden = true;
+                    app.hub.live.pause(true);
+                }
                 Event::Window {
                     win_event: WindowEvent::Shown | WindowEvent::Restored | WindowEvent::Exposed,
                     ..
                 } => {
+                    if hidden {
+                        app.hub.live.pause(false);
+                    }
                     hidden = false;
                     redraw = true;
                 }
@@ -159,10 +183,17 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     mouse_btn: MouseButton::Left,
                     ..
                 } => app.drag = Action::Nothing,
+                Event::DropFile { filename, .. } if app.modal == Modal::None => {
+                    app.drag = Action::Nothing;
+                    app.hub.drop_file(filename.into());
+                    redraw = true;
+                }
                 Event::MouseMotion { x, y, .. } => {
                     let p = pos(x, y);
                     let hit = app.hit(p);
-                    redraw |= app.hover != hit || app.drag != Action::Nothing;
+                    redraw |= (app.modal == Modal::None && app.hub.mouse(p[0], p[1]))
+                        || app.hover != hit
+                        || app.drag != Action::Nothing;
                     app.hover = hit;
                     app.drag_to(p);
                 }
@@ -178,7 +209,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            if !hidden || app.link.is_some() || app.scan.is_some() || app.recording.is_some() {
+            if !hidden || app.link.is_some() || app.scan.is_some() || app.hub.live.busy() {
                 app.tick();
                 redraw = true;
             }
@@ -189,6 +220,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
         }
     }
     app.stop();
+    app.hub.live.shutdown();
     if app.modal == Modal::Error {
         return Err(app.message);
     }
