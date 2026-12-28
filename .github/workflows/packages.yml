@@ -13,28 +13,36 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Prepare WinGet on the hosted runner
-        shell: pwsh
+        shell: powershell
         run: |
-          if (!(Get-Command winget.exe -ErrorAction SilentlyContinue) -or
-              [version]((winget.exe --version).TrimStart('v')) -lt [version]'1.28.0') {
-            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
-            Repair-WinGetPackageManager -AllUsers -Latest
+          $ProgressPreference = 'SilentlyContinue'
+          $url = 'https://github.com/microsoft/winget-cli/releases/download/v1.30.320'
+          function Get-VerifiedAsset($file, $digest) {
+            Invoke-WebRequest -UseBasicParsing "$url/$file" -OutFile $file
+            if ((Get-FileHash $file).Hash -ne $digest) { throw "Invalid digest for $file" }
           }
-          winget.exe --version
+          Get-VerifiedAsset DesktopAppInstaller_Dependencies.zip '30201a7a84d2204ec2f22729794f86f726cde5c6f33437d1e54a2bc113b500a0'
+          Expand-Archive DesktopAppInstaller_Dependencies.zip -DestinationPath dependencies
+          $bundle = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
+          Get-VerifiedAsset $bundle 'b2e5161a4e767b18965712a709ddb1b9c01e277a315deb0e125637fa2e627a3c'
+          $dependencies = (Get-ChildItem dependencies\x64 -File).FullName
+          Add-AppxPackage -Path $bundle -DependencyPath $dependencies
+          "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Validate, install, check the portable alias and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $path = 'packaging/winget/0.7.0'
+          winget.exe --version
           winget.exe validate --manifest $path
           winget.exe settings --enable LocalManifestFiles
           try {
-            winget.exe install --manifest $path --scope user --disable-interactivity
+            winget.exe install --manifest $path --scope user --accept-source-agreements --disable-interactivity
             $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\rflow.exe'
             if ((Get-FileHash $link).Hash -ne '3407676727D123C6819E43F798254B722AF7837BF49E42E1F5724FDC8EF0BBF5') {
               throw 'The installed executable does not match the release'
