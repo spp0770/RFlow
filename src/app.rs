@@ -1,0 +1,415 @@
+use crate::{
+    link::{self, Link},
+    paint::{Box2, Pos, inside},
+    profile,
+};
+use rflow::{CHANNELS, Controller, Curve, LIMITS, Profiles, Reading, demo};
+use std::{collections::VecDeque, time::Instant};
+
+pub const WIDTH: f32 = 1040.;
+pub const HEIGHT: f32 = 754.;
+pub const PLOT: Box2 = [92., 263., 547., 199.];
+pub const SLIDER_X: f32 = 722.;
+pub const SLIDER_W: f32 = 264.;
+pub const SAMPLES: usize = 121;
+
+pub fn xy(t: f32, duty: f32) -> Pos {
+    let [x, y, w, h] = PLOT;
+    [x + (t - 30.) / 60. * w, y + (100. - duty) / 60. * h]
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Point(usize),
+    Slider(usize),
+    Preset(usize),
+    Pick,
+    Channel(usize),
+    Save,
+    Revert,
+    Spike,
+    Heat,
+    Load,
+    Connect,
+    Cancel,
+    Scan,
+    Driver,
+    Disconnect,
+    Confirm,
+    Arm,
+    Nothing,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Modal {
+    None,
+    Headers,
+    Setup,
+    Arm,
+    Error,
+}
+
+#[derive(Default)]
+pub struct Machine {
+    pub board: String,
+    pub cpu: String,
+    pub driver: String,
+    pub admin: bool,
+    pub installed: bool,
+}
+impl Machine {
+    pub fn compatible(&self) -> bool {
+        matches!(
+            self.board.as_str(),
+            "X870 AORUS ELITE WIFI7 ICE" | "X870 AORUS ELITE WIFI7"
+        ) && self.cpu.contains("7800X3D")
+    }
+    pub fn ready(&self) -> bool {
+        self.compatible() && self.admin && !self.driver.is_empty() && self.installed
+    }
+}
+
+pub struct App {
+    pub profiles: Profiles,
+    saved: Profiles,
+    pub message: String,
+    pub machine: Machine,
+    pub ctl: Controller,
+    pub history: VecDeque<Reading>,
+    pub modal: Modal,
+    pub link: Option<Link>,
+    pub rpm: u32,
+    pub applied: u8,
+    pub drag: Action,
+    pub selected: Action,
+    pub hover: Action,
+    pub zones: Vec<(Box2, Action)>,
+    pub load: bool,
+    pub spike: u8,
+    pub heat: u8,
+    t: f32,
+    last: Instant,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let saved = profile::load();
+        let msg = if saved.is_err() {
+            "Invalid settings. Using the Quiet preset."
+        } else {
+            ""
+        };
+        let saved = saved.unwrap_or_default();
+        let mut a = Self {
+            saved,
+            profiles: saved,
+            message: msg.into(),
+            machine: Machine::default(),
+            ctl: Controller::default(),
+            history: VecDeque::with_capacity(SAMPLES),
+            modal: Modal::None,
+            link: None,
+            rpm: 0,
+            applied: 0,
+            drag: Action::Nothing,
+            selected: Action::Nothing,
+            hover: Action::Nothing,
+            zones: Vec::new(),
+            load: false,
+            spike: 0,
+            heat: 0,
+            t: 0.,
+            last: Instant::now(),
+        };
+        a.restart();
+        a
+    }
+    pub fn header(&self) -> &'static str {
+        CHANNELS[self.profiles.selected]
+    }
+    pub fn curve(&self) -> Curve {
+        self.profiles.curves[self.profiles.selected]
+    }
+    pub fn dirty(&self) -> bool {
+        self.profiles != self.saved
+    }
+    pub fn active(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.armed)
+    }
+    pub fn hit(&self, p: Pos) -> Action {
+        self.zones
+            .iter()
+            .rev()
+            .find(|(b, _)| inside(*b, p))
+            .map_or(Action::Nothing, |v| v.1)
+    }
+    pub fn restart(&mut self) {
+        self.ctl = Controller::default();
+        self.history.clear();
+        self.rpm = 0;
+        self.applied = 0;
+        self.load = false;
+        self.spike = 0;
+        self.heat = 0;
+        self.t = 0.;
+        if self.link.is_none() {
+            for _ in 0..SAMPLES {
+                self.simulate();
+            }
+        }
+    }
+    fn push(&mut self, r: Reading) {
+        if self.history.len() == SAMPLES {
+            self.history.pop_front();
+        }
+        self.history.push_back(r);
+    }
+    fn simulate(&mut self) {
+        let temp = if self.heat > 0 {
+            self.heat -= 1;
+            84.
+        } else if self.spike > 0 {
+            self.spike -= 1;
+            77.
+        } else if self.load {
+            74. + self.t.sin()
+        } else {
+            demo(self.t)
+        };
+        self.t += 0.5;
+        let r = self.ctl.tick(&self.curve(), temp, 0.5).unwrap();
+        self.push(r);
+    }
+    pub fn tick(&mut self) {
+        if self.link.is_none() {
+            self.simulate();
+            return;
+        }
+        if let Err(e) = self.live_tick() {
+            self.stop();
+            if self.modal == Modal::Error {
+                self.message = format!("{e} {}", self.message);
+            } else {
+                self.error(e);
+            }
+        }
+    }
+    fn live_tick(&mut self) -> Result<(), String> {
+        let curve = self.curve();
+        let link = self.link.as_mut().unwrap();
+        let Some(s) = link.poll()? else { return Ok(()) };
+        let dt = if link.reads == 1 {
+            0.5
+        } else {
+            self.last.elapsed().as_secs_f32()
+        };
+        self.last = Instant::now();
+        self.rpm = s.rpm;
+        self.applied = s.applied;
+        let r = self.ctl.tick(&curve, s.raw, dt)?;
+        link.request(r.duty)?;
+        self.push(r);
+        Ok(())
+    }
+    pub fn stop(&mut self) {
+        let Some(link) = self.link.take() else { return };
+        self.modal = Modal::None;
+        self.message.clear();
+        let was_active = link.armed;
+        let result = link.stop();
+        self.restart();
+        if let Err(e) = result {
+            self.error(e)
+        } else if was_active {
+            self.message = "Original fan setting restored.".into()
+        }
+    }
+    fn error(&mut self, e: String) {
+        self.message = e;
+        self.modal = Modal::Error;
+    }
+    pub fn action(&mut self, act: Action) {
+        use Action::*;
+        let i = self.profiles.selected;
+        self.hover = Nothing;
+        match act {
+            Cancel => {
+                self.modal = Modal::None;
+                self.message.clear();
+            }
+            Disconnect => self.stop(),
+            Pick if self.link.is_none() => self.modal = Modal::Headers,
+            Channel(j) if self.link.is_none() => {
+                self.profiles.selected = j;
+                self.selected = Nothing;
+                self.modal = Modal::None;
+                self.message.clear();
+                self.restart();
+            }
+            Save if !self.active() => {
+                if let Err(e) = profile::save(&self.profiles) {
+                    self.error(format!("Could not save settings. {e}"))
+                } else {
+                    self.saved = self.profiles;
+                    self.message = "Profiles saved on this PC.".into();
+                }
+            }
+            Revert if !self.active() => {
+                if self.link.is_none() {
+                    self.profiles = self.saved;
+                } else {
+                    self.profiles.curves = self.saved.curves;
+                }
+                self.message.clear();
+                self.selected = Nothing;
+                if self.link.is_none() {
+                    self.restart();
+                }
+            }
+            Preset(p) if !self.active() => {
+                self.profiles.curves[i] = Curve::preset(p);
+                self.message.clear();
+                self.selected = Nothing;
+                if self.link.is_none() {
+                    self.restart();
+                }
+            }
+            Point(_) | Slider(_) if !self.active() => {
+                self.drag = act;
+                self.selected = act;
+            }
+            Spike if self.link.is_none() => self.spike = 2,
+            Heat if self.link.is_none() => self.heat = 4,
+            Load if self.link.is_none() => self.load = !self.load,
+            Connect if self.link.is_none() => {
+                self.machine = crate::machine();
+                self.modal = Modal::Setup;
+            }
+            Scan if self.machine.ready() && self.link.is_none() => match link::Link::open(i) {
+                Ok(l) => {
+                    self.link = Some(l);
+                    self.modal = Modal::None;
+                    self.message.clear();
+                    self.selected = Nothing;
+                    self.restart();
+                }
+                Err(e) => self.error(e),
+            },
+            Confirm if self.link.as_ref().is_some_and(|l| !l.armed && l.reads >= 3) => {
+                self.modal = Modal::Arm
+            }
+            Arm if self.modal == Modal::Arm
+                && self.link.as_ref().is_some_and(|l| !l.armed && l.reads >= 3) =>
+            {
+                self.modal = Modal::None;
+                self.link.as_mut().unwrap().armed = true;
+                self.ctl = Controller::takeover();
+                self.selected = Nothing;
+                self.message.clear();
+            }
+            _ => {}
+        }
+    }
+    pub fn drag_to(&mut self, [x, y]: Pos) {
+        if self.active() || self.modal != Modal::None {
+            return;
+        }
+        let curve = &mut self.profiles.curves[self.profiles.selected];
+        match self.drag {
+            Action::Point(i) => {
+                let [left, top, w, h] = PLOT;
+                let t = (30. + 60. * (x - left) / w).round() as u8;
+                let d = (100. - 60. * (y - top) / h).round() as u8;
+                curve.edit(i, t, d);
+            }
+            Action::Slider(i) => {
+                let (lo, hi) = LIMITS[i];
+                let v = ((x - SLIDER_X) / SLIDER_W).clamp(0., 1.);
+                curve.response[i] = lo + ((hi - lo) as f32 * v).round() as u8;
+            }
+            _ => return,
+        }
+        self.message.clear();
+    }
+    pub fn adjust(&mut self, dx: i8, dy: i8) {
+        if self.active() || self.modal != Modal::None {
+            return;
+        }
+        let c = &mut self.profiles.curves[self.profiles.selected];
+        match self.selected {
+            Action::Point(i) => {
+                let [x, y] = c.points[i];
+                c.edit(i, x.saturating_add_signed(dx), y.saturating_add_signed(dy));
+            }
+            Action::Slider(i) => {
+                let (lo, hi) = LIMITS[i];
+                c.response[i] = c.response[i].saturating_add_signed(dx + dy).clamp(lo, hi);
+            }
+            _ => return,
+        }
+        self.message.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{path::PathBuf, thread, time::Duration};
+
+    #[test]
+    fn preview_actions_cannot_arm_or_cross_headers() {
+        let mut a = App::new();
+        a.profiles = Profiles::default();
+        a.action(Action::Channel(2));
+        a.action(Action::Preset(1));
+        a.action(Action::Point(2));
+        a.adjust(1, 1);
+        assert_eq!(a.curve().points[2], [63, 48]);
+        assert_eq!(a.profiles.curves[0], Curve::preset(0));
+        a.action(Action::Arm);
+        a.action(Action::Heat);
+        a.tick();
+        assert!(a.ctl.reading.guard && !a.active());
+        assert_eq!(a.ctl.reading.duty, 100.);
+    }
+
+    #[test]
+    #[ignore = "Uses only the mock executable compiled by Build.ps1"]
+    fn full_session_with_fake_fan() {
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
+        let mut a = App::new();
+        a.profiles = Profiles::default();
+        a.link = Some(Link::spawn(0, fake).unwrap());
+        a.restart();
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        assert!(!a.active());
+        let wait = |a: &mut App| {
+            let len = a.history.len();
+            for _ in 0..100 {
+                thread::sleep(Duration::from_millis(20));
+                a.live_tick().unwrap();
+                if a.history.len() > len {
+                    return;
+                }
+            }
+            panic!("Mock fan did not reply");
+        };
+        for _ in 0..3 {
+            wait(&mut a)
+        }
+        a.action(Action::Arm);
+        assert!(!a.active());
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        assert!(a.active());
+        a.action(Action::Preset(2));
+        a.action(Action::Channel(2));
+        assert_eq!(a.profiles, Profiles::default());
+        wait(&mut a);
+        wait(&mut a);
+        assert_eq!(a.applied, 100);
+        assert_eq!(a.rpm, 900);
+        a.stop();
+        assert!(a.link.is_none() && a.modal == Modal::None);
+    }
+}
