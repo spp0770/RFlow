@@ -105,6 +105,9 @@ fn output(
     if low_limit {
         return Err("CPU temperature limit is too low for this curve. Monitoring only.".into());
     }
+    if rpm >= worker::FAST_TACH {
+        return Err(worker::FAST_WARNING.into());
+    }
     let name = label.to_ascii_lowercase();
     if [
         "pump", "aio", "opt", "water", "liquid", "w_p", "/wp", "vrm", "gpu",

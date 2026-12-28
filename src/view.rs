@@ -664,7 +664,7 @@ impl View<'_> {
         );
         c.text(
             [82., 87., 892., 30.],
-            "Read only   ·   One row every 250 ms   ·   Fan settings unchanged",
+            &format!("Read only   ·   {}", log.identification),
             14.,
             DIM,
             false,

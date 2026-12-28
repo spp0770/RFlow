@@ -31,6 +31,7 @@ impl<T: Sensors> Sensors for Marked<T> {
     }
 }
 pub struct Session {
+    pub identification: String,
     pub name: String,
     pub names: Vec<String>,
     pub values: Vec<Option<f64>>,
@@ -44,6 +45,7 @@ pub struct Session {
     worker: Option<std::thread::JoinHandle<Result<()>>>,
 }
 struct Frame {
+    identification: Option<String>,
     columns: Option<Vec<String>>,
     values: Vec<Option<f64>>,
     elapsed: u64,
@@ -71,7 +73,10 @@ impl Session {
             .name("RFlow recorder".into())
             .spawn(move || {
                 let reader = discover(gpu_only)?;
-                let mut names = Some(reader.columns());
+                let columns = reader.columns();
+                let mut detector = crate::identify::Detector::new(&columns);
+                let mut names = Some(columns);
+                let mut last_update = None;
                 let mut reader = Marked(reader, pending);
                 let file = OpenOptions::new()
                     .write(true)
@@ -79,9 +84,17 @@ impl Session {
                     .open(path)
                     .map_err(|e| e.to_string())?;
                 capture(&mut reader, BufWriter::new(file), 300, |elapsed, values| {
+                    detector.observe(values);
                     if let Ok(mut slot) = queue.try_lock() {
                         let previous: Option<Frame> = slot.take();
+                        let identification = if last_update != Some(elapsed) {
+                            last_update = Some(elapsed);
+                            Some(detector.message())
+                        } else {
+                            previous.as_ref().and_then(|f| f.identification.clone())
+                        };
                         *slot = Some(Frame {
+                            identification,
                             columns: names.take().or_else(|| previous.and_then(|f| f.columns)),
                             values: values[..values.len() - 1].to_vec(),
                             elapsed,
@@ -92,6 +105,7 @@ impl Session {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            identification: String::new(),
             name,
             names: vec![],
             values: vec![],
@@ -113,6 +127,9 @@ impl Session {
     }
     pub fn poll(&mut self) -> Result<()> {
         if let Some(frame) = self.latest.lock().map_err(|_| "Recorder failed")?.take() {
+            if let Some(summary) = frame.identification {
+                self.identification = summary;
+            }
             if let Some(names) = frame.columns {
                 self.names = names;
             }
@@ -154,6 +171,10 @@ fn discover(gpu_only: bool) -> Result<impl Sensors> {
 }
 pub fn run(args: Vec<OsString>) -> Result<()> {
     let (seconds, path) = match args.as_slice() {
+        [cmd, file] if cmd == "--identify" => {
+            print!("{}", crate::identify::report(Path::new(file))?);
+            return Ok(());
+        }
         [cmd] if cmd == "--sensors" => (0, None),
         [cmd, sec, file]
             if (cmd == "--record" || cmd == "--record-gpus")

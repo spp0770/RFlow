@@ -229,6 +229,13 @@ fn ite_8689_and_nuvoton_reject_manual_modes_and_recover_auto() {
 }
 
 #[test]
+fn high_speed_tach_blocks_even_cpu_fan() {
+    let io = ite();
+    assert!(CPU.output(&io, Some("CPU_FAN"), 2800, false).is_err());
+    assert!(io.writes.borrow().is_empty());
+}
+
+#[test]
 fn secondary_and_opt_names_do_not_grant_control() {
     let io = ite();
     for (index, label) in ["FAN5_PUMP", "FAN6_PUMP", "SYS_FAN4"]

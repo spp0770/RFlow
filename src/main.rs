@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod identify;
 mod link;
 mod profile;
 mod record;
@@ -32,7 +33,7 @@ fn main() {
         .as_deref()
         .and_then(|v| v.to_str())
     {
-        Some("--record" | "--record-gpus" | "--sensors") => {
+        Some("--record" | "--record-gpus" | "--sensors" | "--identify") => {
             if let Err(e) = record::run(std::env::args_os().skip(1).collect()) {
                 println!("ERROR {e}");
                 std::process::exit(1);
@@ -55,7 +56,9 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
-        Some("--record" | "--sensors") => record::run(std::env::args_os().skip(1).collect()),
+        Some("--record" | "--sensors" | "--identify") => {
+            record::run(std::env::args_os().skip(1).collect())
+        }
         Some("--discover") => hwmon::run(false),
         Some("--list") => hwmon::run(true),
         Some("--smoke-test") => linux::run(true),

@@ -38,6 +38,14 @@ For a custom duration, use a fresh filename and an existing directory. Redirect 
 
 When you hear the noise, click **Mark burst** or note the time. The desktop recorder counts clicks in the next row’s `burst_marker` field. Look for an RPM increase around that time, then compare temperatures in the preceding seconds. Check whether the pattern repeats. A temperature peak alone cannot identify the source of a sound.
 
+## Passive pump detection
+
+The desktop recorder automatically compares motherboard RPM channels without sending a test pulse. To check a previous RFlow recording offline, use `.\RFlow.exe --identify .\session.csv | Out-Host` in PowerShell or `./rflow --identify ./session.csv` on Linux. Reading a CSV needs no administrator privileges or driver access.
+
+The first detector covers common AIO layouts with a roughly 2,100 RPM radiator fan group and a separate, faster pump. It looks for a unique pair of named CPU or pump headers, a sustained high speed on one channel and two distinct low-to-high transitions on the other. It needs at least 120 samples. The roles can be reversed. Missing data, competing candidates and overlapping ranges can leave the result unresolved. See the [matching rules](src/identify.rs).
+
+**Estimates cannot verify wiring.** Tachometers report speed. A splitter can hide other devices, a fast fan can resemble a pump and a slower pump may go undetected. The detector never grants control. The native worker keeps headers observed at 2,400 RPM or more during discovery or passive monitoring read-only for that connection, including fast fans. Reserved header protections still apply. An unknown connector must stay read-only.
+
 ## Compatibility
 
 **Physical control is experimental.** The app discovers devices on each PC. Driver access, sensor names, firmware and wiring determine which fans can be controlled. It can monitor temperatures even when no fan tachometer is exposed. Control requires a supported CPU sensor, a verified cooling fan, matching output and healthy RPM. Only one selected fan is controlled at a time.

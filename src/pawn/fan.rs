@@ -132,6 +132,9 @@ impl Channel {
         if low_limit {
             return Err("CPU thermal target too low for control.".into());
         }
+        if rpm >= crate::worker::FAST_TACH {
+            return Err(crate::worker::FAST_WARNING.into());
+        }
         if !(150..=10000).contains(&rpm) {
             return Err("Check RPM and rescan with the fan spinning.".into());
         }

@@ -231,6 +231,9 @@ impl Link {
             return Err("Unexpected control state".into());
         }
         self.reads += 1;
+        if !self.armed && s.rpm >= crate::worker::FAST_TACH && self.fan.writable() {
+            self.fan.reason = crate::worker::FAST_WARNING.into();
+        }
         self.healthy = if (150..=10000).contains(&s.rpm) {
             self.healthy.saturating_add(1)
         } else {

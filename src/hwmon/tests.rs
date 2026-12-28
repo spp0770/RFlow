@@ -66,6 +66,20 @@ fn exchange(inv: &mut Inventory, open: &str, cmds: &[&str]) -> Result<Vec<String
 }
 
 #[test]
+fn protect_fast_tach_at_discovery_or_during_monitoring() {
+    let lab = Lab::new();
+    let mut before_rise = lab.scan();
+    lab.put("hwmon13/fan6_input", "2850");
+    assert!(lab.scan().describe().contains(worker::FAST_WARNING));
+    let result = exchange(
+        &mut before_rise,
+        "OPEN 0 0",
+        &["READ", "READ", "READ", "SET 50"],
+    );
+    assert_eq!(result.unwrap_err(), worker::FAST_WARNING);
+    assert_eq!(lab.state(), ("5".into(), "160".into()));
+}
+#[test]
 fn sparse_ids_cpu_vs_gaming_read_only() {
     let lab = Lab::new();
     let mut inv = lab.scan();

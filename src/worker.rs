@@ -8,6 +8,8 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_millis(2200);
+pub const FAST_TACH: u32 = 2400;
+pub const FAST_WARNING: &str = "Possible pump or high-speed fan. Monitoring only.";
 
 pub trait Hardware {
     fn describe(&self) -> String;
@@ -31,6 +33,7 @@ pub trait Hardware {
         let gaming = *mix == "1";
         self.select(index, gaming)?;
         let mut healthy = 0u8;
+        let mut fast_while_passive = false;
         let mut active = false;
         let mut hot = false;
         let mut last = Instant::now();
@@ -51,6 +54,7 @@ pub trait Hardware {
                     return Err("Invalid temperature or RPM".into());
                 }
                 let spinning = (150..=10000).contains(&rpm);
+                fast_while_passive |= !active && rpm >= FAST_TACH;
                 let mut duty = 0;
                 if cmd == "READ" && !active {
                     healthy = if spinning {
@@ -62,6 +66,9 @@ pub trait Hardware {
                     && healthy >= 3
                     && spinning
                 {
+                    if fast_while_passive {
+                        return Err(FAST_WARNING.into());
+                    }
                     let n = s.parse::<u32>().map_err(|_| "Invalid duty")?;
                     if !(40..=100).contains(&n)
                         || last.elapsed() > Duration::from_secs(1)
