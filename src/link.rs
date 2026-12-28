@@ -19,8 +19,9 @@ pub fn adapter() -> PathBuf {
     path
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Fan {
+    pub gpu: bool,
     pub name: String,
     pub rpm: u32,
     pub reason: String,
@@ -31,7 +32,7 @@ impl Fan {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Sample {
     pub raw: f32,
     pub rpm: u32,
@@ -159,13 +160,14 @@ impl Scan {
                     self.cpu = cpu.to_string();
                     self.gpu = gpu.to_string();
                 }
-                ["F", id, name, rpm, reason]
+                [tag @ ("F" | "G"), id, name, rpm, reason]
                     if !self.ready
                         && self.fans.len() < 512
                         && id.parse::<usize>() == Ok(self.fans.len())
                         && !name.is_empty() =>
                 {
                     self.fans.push(Fan {
+                        gpu: *tag == "G",
                         name: name.to_string(),
                         rpm: rpm.parse().map_err(|_| "Invalid RPM")?,
                         reason: reason.to_string(),
@@ -183,16 +185,46 @@ impl Scan {
         }
         Ok(())
     }
-    pub fn open(mut self, index: usize, gaming: bool) -> Result<Link, String> {
-        if !self.ready || index >= self.fans.len() || (gaming && self.gpu == "-") {
-            return Err("Select an available sensor and fan.".into());
+    #[cfg(windows)]
+    pub fn open(self, index: usize, gaming: bool) -> Result<Link, String> {
+        self.open_many(&[(index, 0)], gaming)
+    }
+    pub fn open_many(mut self, selection: &[(usize, usize)], gaming: bool) -> Result<Link, String> {
+        if !self.ready
+            || selection.is_empty()
+            || selection.len() > crate::worker::MAX_FANS
+            || legacy() && selection.len() != 1
+        {
+            return Err("Select available fans.".into());
         }
-        self.pipe
-            .send(&format!("OPEN {index} {}", u8::from(gaming)))?;
+        let mut cmd = String::from("OPEN");
+        let mut targets = vec![];
+        for (i, &(index, group)) in selection.iter().enumerate() {
+            let fan = self.fans.get(index).ok_or("Unknown fan")?.clone();
+            let mix = gaming && !fan.gpu;
+            if mix && self.gpu == "-"
+                || group >= crate::worker::MAX_FANS
+                || selection[..i].iter().any(|&(n, _)| n == index)
+                || selection.len() > 1 && !fan.writable()
+            {
+                return Err("Select separate, controllable fans.".into());
+            }
+            if selection.len() == 1 {
+                cmd.push_str(&format!(" {index} {}", u8::from(mix)));
+            } else {
+                cmd.push_str(&format!(" {index}:{group} {}", u8::from(mix)));
+            }
+            targets.push(Target {
+                fan,
+                group,
+                sample: Sample::default(),
+            });
+        }
+        self.pipe.send(&cmd)?;
         self.pipe.send("READ")?;
         Ok(Link {
             pipe: self.pipe,
-            fan: self.fans.remove(index),
+            targets,
             gaming,
             sent: Instant::now(),
             reads: 0,
@@ -204,9 +236,14 @@ impl Scan {
     }
 }
 
+pub struct Target {
+    pub fan: Fan,
+    pub group: usize,
+    pub sample: Sample,
+}
 pub struct Link {
     pipe: Pipe,
-    pub fan: Fan,
+    pub targets: Vec<Target>,
     pub gaming: bool,
     sent: Instant,
     pub reads: usize,
@@ -216,6 +253,29 @@ pub struct Link {
     restored: bool,
 }
 impl Link {
+    pub fn grouped(&self) -> bool {
+        self.targets.len() > 1 || self.targets[0].fan.gpu
+    }
+    pub fn writable(&self) -> bool {
+        self.targets.iter().all(|t| t.fan.writable())
+    }
+    pub fn reason(&self) -> Option<&str> {
+        self.targets
+            .iter()
+            .find(|t| !t.fan.writable())
+            .map(|t| t.fan.reason.as_str())
+    }
+    pub fn source(&self, slot: usize) -> &'static str {
+        let gpu = self.targets.iter().any(|t| t.group == slot && t.fan.gpu);
+        let board = self.targets.iter().any(|t| t.group == slot && !t.fan.gpu);
+        if board && (gpu || self.gaming) {
+            "Hotter of CPU / GPU"
+        } else if gpu {
+            "GPU temperature"
+        } else {
+            "CPU temperature"
+        }
+    }
     #[cfg(all(test, windows))]
     pub(crate) fn spawn(header: usize, path: PathBuf) -> Result<Self, String> {
         let mut scan = Scan::spawn(path)?;
@@ -227,7 +287,7 @@ impl Link {
     }
     pub fn can_arm(&self) -> bool {
         !self.armed
-            && self.fan.writable()
+            && self.targets.iter().all(|t| t.fan.writable())
             && self.healthy >= 3
             && self.sent.elapsed().as_secs_f32() < 2.
     }
@@ -246,27 +306,48 @@ impl Link {
         let Some(line) = received else {
             return Ok(None);
         };
-        let s = parse(&line)?;
-        if (s.applied > 0) != self.expecting_write {
-            return Err("Unexpected control state".into());
+        let mut fields = line.split('|');
+        let mut spinning = true;
+        for t in &mut self.targets {
+            let s = parse(fields.next().ok_or("Missing fan reading")?)?;
+            if (s.applied > 0) != self.expecting_write {
+                return Err("Unexpected control state".into());
+            }
+            if !self.armed && !t.fan.gpu && s.rpm >= crate::worker::FAST_TACH && t.fan.writable() {
+                t.fan.reason = crate::worker::FAST_WARNING.into();
+            }
+            spinning &= (150..=10000).contains(&s.rpm);
+            t.sample = s;
+        }
+        if fields.next().is_some() {
+            return Err("Unexpected fan reading".into());
         }
         self.reads += 1;
-        if !self.armed && s.rpm >= crate::worker::FAST_TACH && self.fan.writable() {
-            self.fan.reason = crate::worker::FAST_WARNING.into();
-        }
-        self.healthy = if (150..=10000).contains(&s.rpm) {
+        self.healthy = if spinning {
             self.healthy.saturating_add(1)
         } else {
             0
         };
-        Ok(Some(s))
+        Ok(Some(self.targets[0].sample))
     }
     pub fn request(&mut self, duty: f32) -> Result<(), String> {
+        self.request_batch(&[duty])
+    }
+    pub fn request_batch(&mut self, duties: &[f32]) -> Result<(), String> {
         if self.armed {
-            if !self.fan.writable() || self.healthy < 3 || !(40.0..=100.0).contains(&duty) {
+            if self.targets.len() != duties.len()
+                || self.healthy < 3
+                || self.targets.iter().any(|t| !t.fan.writable())
+                || duties.iter().any(|d| !(40.0..=100.0).contains(d))
+            {
                 return Err("Unsafe control request".into());
             }
-            self.pipe.send(&format!("SET {duty:.0}"))?;
+            use std::fmt::Write as _;
+            let mut cmd = String::from("SET");
+            for duty in duties {
+                let _ = write!(cmd, " {duty:.0}");
+            }
+            self.pipe.send(&cmd)?;
         } else {
             self.pipe.send("READ")?;
         }
@@ -292,7 +373,12 @@ impl Link {
             if line == "DONE" || line.starts_with("ERROR RESTORED ") {
                 return Ok(());
             }
-            parse(&line)?;
+            if let Some(error) = line.strip_prefix("ERROR ") {
+                return Err(error.to_string());
+            }
+            for sample in line.split('|') {
+                parse(sample)?;
+            }
         }
         Err("Restore unverified. Check fan speed and reboot if necessary.".into())
     }

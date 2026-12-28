@@ -6,7 +6,9 @@ impl View<'_> {
         let (a, c) = (self.a, self.c);
         c.text(
             [32., 96., 171., 46.],
-            if a.link.is_some() {
+            if a.slot().is_some() {
+                "Fan curves"
+            } else if a.link.is_some() {
                 "Your fan"
             } else {
                 "Fan curve"
@@ -29,7 +31,7 @@ impl View<'_> {
             );
             self.button(
                 [819., 99., 189., 42.],
-                "Connect a fan",
+                "Connect fans",
                 if a.guide_available() {
                     Connect
                 } else {
@@ -37,6 +39,27 @@ impl View<'_> {
                 },
                 MINT,
             );
+        } else if let Some(l) = &a.link
+            && l.grouped()
+        {
+            let i = a.groups.focus;
+            let n = l.targets.len();
+            if n > 1 {
+                self.button([193., 101., 38., 38.], "‹", Focus((i + n - 1) % n), EDGE);
+                self.button([634., 101., 38., 38.], "›", Focus((i + 1) % n), EDGE);
+            }
+            c.text([243., 97., 380., 45.], a.header(), 16., FG, true, CENTER);
+            c.text(
+                [684., 99., 165., 40.],
+                &format!("{n} {}", if a.active() { "active" } else { "in preview" }),
+                15.,
+                MINT,
+                true,
+                CENTER,
+            );
+            if !a.active() {
+                self.button([867., 99., 141., 40.], "Disconnect", Disconnect, EDGE)
+            }
         } else {
             c.text([204., 96., 454., 46.], a.header(), 19., FG, true, LEFT);
             c.text(
@@ -57,7 +80,10 @@ impl View<'_> {
         }
         self.panel([32., 162., 626., 479.]);
         let curve = a.curve();
-        c.text([56., 183., 181., 44.], "Fan speed", 19., FG, true, LEFT);
+        let title = a
+            .slot()
+            .map_or_else(|| "Fan speed".into(), |slot| format!("Curve {}", slot + 1));
+        c.text([56., 183., 181., 44.], &title, 19., FG, true, LEFT);
         if a.link.is_some() && !a.active() {
             c.rect([264., 182., 370., 45.], 10., BG);
             for (i, preset) in PRESETS.iter().enumerate() {
@@ -72,10 +98,22 @@ impl View<'_> {
                 .map_or("Custom", |(_, name)| *name);
             c.text([401., 183., 229., 44.], name, 16., MINT, true, RIGHT);
         }
+        let shared = a.slot().map_or(0, |slot| {
+            a.link
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .filter(|t| t.group == slot)
+                .count()
+        });
+        let hint = format!("{shared} fans share this curve. Changes apply to all of them.");
         c.text(
             [56., 237., 580., 30.],
-            if a.active() {
-                "Restore and stop control before editing."
+            if shared > 1 && !a.active() {
+                &hint
+            } else if a.active() {
+                "Choose Restore & stop before editing."
             } else {
                 "Drag a point up for more speed or down for less."
             },
@@ -207,7 +245,7 @@ impl View<'_> {
         if a.smoothing {
             self.response();
         } else if let Some(link) = &a.link {
-            self.readings(link.gaming);
+            self.readings(link);
         } else {
             self.presets();
         }
@@ -269,7 +307,7 @@ impl View<'_> {
         );
     }
 
-    fn readings(&self, gaming: bool) {
+    fn readings(&mut self, link: &crate::link::Link) {
         let (a, c) = (self.a, self.c);
         let r = a.latest.unwrap_or_default();
         let temp = |v: f32| {
@@ -286,11 +324,7 @@ impl View<'_> {
         } else {
             format!("{:.0}%", r.duty)
         };
-        let source = if gaming {
-            "Hotter of CPU / GPU"
-        } else {
-            "CPU temperature"
-        };
+        let source = link.source(link.targets[a.groups.focus].group);
         for (j, (name, value, col)) in [
             (source, temp(r.raw), GOLD),
             ("After smoothing", temp(r.filtered), BLUE),
@@ -311,6 +345,68 @@ impl View<'_> {
             c.dot([705., y + 18.], 4., col);
             c.text([719., y, 174., 36.], name, 15., DIM, false, LEFT);
             c.text([888., y, 96., 36.], &value, 19., col, true, RIGHT);
+        }
+        if link.targets.len() > 1 {
+            let start = (a.groups.focus / 5) * 5;
+            for (i, t) in link.targets.iter().enumerate().skip(start).take(5) {
+                let b = [695., 383. + (i - start) as f32 * 43., 292., 39.];
+                let on = a.groups.focus == i;
+                c.rect(
+                    b,
+                    8.,
+                    if on {
+                        DEEP
+                    } else if a.hover == Focus(i) {
+                        LIT
+                    } else {
+                        EDGE
+                    },
+                );
+                let short = t.fan.name.rsplit(" / ").next().unwrap_or(&t.fan.name);
+                let label = if t.fan.gpu {
+                    format!("GPU · {short}")
+                } else {
+                    short.into()
+                };
+                c.text(
+                    [705., b[1], 114., 39.],
+                    &label,
+                    13.,
+                    if on { MINT } else { FG },
+                    true,
+                    LEFT,
+                );
+                c.text(
+                    [814., b[1], 65., 39.],
+                    &format!("Curve {}", t.group + 1),
+                    12.,
+                    DIM,
+                    false,
+                    CENTER,
+                );
+                c.text(
+                    [882., b[1], 95., 39.],
+                    &format!("{} RPM", t.sample.rpm),
+                    13.,
+                    FG,
+                    true,
+                    RIGHT,
+                );
+                self.zones.push((b, Focus(i)));
+            }
+            c.text(
+                [699., 598., 282., 31.],
+                &format!(
+                    "Fan {} of {}   ·   Select a fan to view",
+                    a.groups.focus + 1,
+                    link.targets.len()
+                ),
+                13.,
+                DIM,
+                false,
+                LEFT,
+            );
+            return;
         }
         c.rect([698., 389., 286., 133.], 14., DEEP);
         c.logo(751., 455., 30., MINT);
@@ -333,7 +429,11 @@ impl View<'_> {
             if r.guard {
                 "Heat override active"
             } else {
-                CHANNELS[a.profiles.selected]
+                if link.grouped() {
+                    "Graphics card fan"
+                } else {
+                    CHANNELS[a.profiles.selected]
+                }
             },
             14.,
             if r.guard { GOLD } else { DIM },
@@ -380,7 +480,7 @@ impl View<'_> {
         c.rect([701., 554., 278., 1.], 0., LINE);
         c.text(
             [698., 565., 290., 26.],
-            if a.ctl.reading.guard {
+            if a.latest.is_some_and(|r| r.guard) {
                 "Heat override active"
             } else {
                 "Heat protection"
@@ -405,17 +505,19 @@ impl View<'_> {
         let msg = if !a.message.is_empty() {
             &a.message
         } else if a.active() {
-            "Press Esc to restore the previous fan setting."
+            "Press Esc to restore automatic control for all selected fans."
         } else if let Some(l) = &a.link {
-            if l.fan.writable() {
-                "Monitoring only. Check that you’ve selected the right fan before enabling control."
+            if let Some(reason) = l.reason() {
+                reason
+            } else if l.grouped() {
+                "Preview only. Save curves to remember assignments. Check every fan before enabling control."
             } else {
-                l.fan.reason.as_str()
+                "Monitoring only. Check that you’ve selected the right fan before enabling control."
             }
         } else if a.dirty() {
             "You have unsaved changes."
         } else {
-            "Connect a fan when you’re ready. You’ll confirm before its speed changes."
+            "Connect one fan or several. You’ll confirm before their speeds change."
         };
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]
@@ -425,7 +527,15 @@ impl View<'_> {
             let waiting = a.startup.guard.is_some() && !a.active();
             let busy = a.startup.job.is_some() || a.updates.installing();
             let cpu = a.startup.mode == Mode::Cpu || (!checked && a.active());
-            let title = if a.updates.installing() {
+            let title = if a.slot().is_some() {
+                if a.startup.mode == Mode::Cpu {
+                    "Windows startup  ·  CPU_FAN only"
+                } else if checked {
+                    "Windows startup  ·  Monitor only"
+                } else {
+                    "Manual controls  ·  This session only"
+                }
+            } else if a.updates.installing() {
                 "Startup settings paused during the update"
             } else if busy {
                 "Updating Windows startup…"
@@ -437,41 +547,57 @@ impl View<'_> {
                 "Start minimized with Windows  ·  Monitor only"
             };
             let b = [32., 686., 401., 42.];
-            if a.hover == Startup {
-                c.rect(b, 8., PANEL);
-            }
-            c.rect(
-                [39., 698., 18., 18.],
-                5.,
-                if checked { MINT } else { FAINT },
-            );
-            if checked {
-                c.line(&[[43., 707.], [47., 711.], [54., 703.]], 2., BG);
+            if a.slot().is_some() {
+                c.text([32., 686., 408., 42.], title, 14., DIM, false, LEFT);
             } else {
-                c.rect([40.5, 699.5, 15., 15.], 3.5, BG);
-            }
-            c.text(
-                [67., 686., 365., 42.],
-                title,
-                14.,
-                if checked { MINT } else { DIM },
-                true,
-                LEFT,
-            );
-            if waiting {
-                self.button([821., 685., 187., 43.], "Cancel startup", Disconnect, EDGE);
-                return;
-            }
-            if !busy {
-                self.zones.push((b, Startup));
+                if a.hover == Startup {
+                    c.rect(b, 8., PANEL);
+                }
+                c.rect(
+                    [39., 698., 18., 18.],
+                    5.,
+                    if checked { MINT } else { FAINT },
+                );
+                if checked {
+                    c.line(&[[43., 707.], [47., 711.], [54., 703.]], 2., BG);
+                } else {
+                    c.rect([40.5, 699.5, 15., 15.], 3.5, BG);
+                }
+                c.text(
+                    [67., 686., 365., 42.],
+                    title,
+                    14.,
+                    if checked { MINT } else { DIM },
+                    true,
+                    LEFT,
+                );
+                if waiting {
+                    self.button([821., 685., 187., 43.], "Cancel startup", Disconnect, EDGE);
+                    return;
+                }
+                if !busy {
+                    self.zones.push((b, Startup));
+                }
             }
         }
         if let Some(l) = &a.link {
             if !l.armed {
-                self.button([666., 685., 146., 43.], "Save profile", Save, EDGE);
+                if l.grouped() && a.groups.dirty() {
+                    self.button([534., 685., 122., 43.], "Revert", Revert, EDGE);
+                }
+                self.button(
+                    [666., 685., 146., 43.],
+                    if l.grouped() {
+                        "Save curves"
+                    } else {
+                        "Save profile"
+                    },
+                    Save,
+                    EDGE,
+                );
                 self.button(
                     [826., 685., 182., 43.],
-                    if l.fan.writable() {
+                    if l.writable() {
                         "Enable control"
                     } else {
                         "Monitor only"

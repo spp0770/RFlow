@@ -269,8 +269,8 @@ impl View<'_> {
     fn curve_tips(&self) {
         let c = self.c;
         self.guide_intro(
-            "Choose how your fan responds",
-            "On the next screen, pick a preset and drag the points to adjust the speed.",
+            "Choose how your fans respond",
+            "Use Connect fans to share a curve or choose a separate curve for each fan.",
         );
         self.panel([152., 226., 736., 279.]);
         // Draw the same six settings as the editor. These are presets, never sensor samples.

@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.8.5. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.9.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -72,10 +72,16 @@ The first normal launch of a major or minor release opens setup, even if an olde
 1. Choose one of four profiles and start with **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Tab** and the arrow keys to fine-tune.
 2. Use **Smoothing** to keep a brief temperature spike from causing a sudden burst of fan noise. Adjust how quickly the fan speeds up and how long it waits before slowing down.
 3. Choose **Save profile** or press **Ctrl+S** to save all four profiles. **Revert** discards unsaved edits. Saving a profile doesn’t link it to a physical fan.
-4. Choose **Connect a fan**, select a fan and choose **Monitor this fan**. This connection is read-only. **Readings** shows the measured speed in RPM and your curve’s target as a percentage.
-5. To apply the curve, [check the fan and cooling limits](#before-enabling-control) first. Use **Enable control** only after you’ve verified the selected fan. Leave pumps and unknown connectors alone.
+4. Choose **Connect fans** and check up to eight fans, including supported graphics card fans. Only select fans you recognize. Protected and read-only devices cannot join a control group.
+5. For multiple fans, click a curve number. Fans with the same number share one speed target. Choose an unused number for an independent curve. **Preview fans** shows live readings without changing speeds.
+6. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
+7. [Check the cooling limits](#before-enabling-control), then choose **Enable control** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your CPU_FAN curve, stop that session before choosing a different set of fans in the same window.
 
-For a case fan, **Hotter of CPU and GPU** uses the higher temperature when both readings are available. CPU protection stays active. GPU fans are read-only.
+Single motherboard fans still use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup curve stays separate. Saving group settings never enables control at sign-in.
+
+Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use their own GPU temperature. Each group follows the hottest input across its members, and shares one smoothing history. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
+
+![Preview of a CPU fan, case fan and two GPU fans on three curves using test readings](docs/groups.png)
 
 ![RFlow Fan curve editor with the temperature curve and presets](docs/curve.png)
 
@@ -126,16 +132,24 @@ RFlow looks for a common liquid cooling setup with radiator fans rated around 2,
 
 ## Compatibility
 
-**Physical control is experimental.** The app discovers devices on each PC. Driver access, sensor names, firmware and wiring determine which fans can be controlled. It can monitor temperatures even when no fan tachometer is exposed. Control requires a supported CPU sensor, a verified cooling fan, matching output and healthy RPM. Only one selected fan is controlled at a time.
+**Physical control is experimental.** The app discovers devices on each PC. Driver access, sensor names, firmware and wiring determine which fans can be controlled. It can monitor temperatures even when no fan tachometer is exposed. Control requires a supported temperature sensor, a verified cooling fan, matching output and healthy RPM. A session supports up to eight fans and eight independent curves.
 
 | Platform | Monitoring | Eligible outputs |
 | --- | --- | --- |
-| Windows x64 | AMD Tctl or Intel package temperature, WDDM GPU telemetry, selected ITE and Nuvoton tachometers | Exact board, controller and header matches in the [native map](src/pawn/fan.rs) with recognized automatic modes |
-| Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing writable numbered PWM and mode files in a recognized automatic mode |
+| Windows x64 | AMD Tctl or Intel package temperature, WDDM GPU telemetry, selected ITE and Nuvoton tachometers | Exact board, controller and header matches in the [native map](src/pawn/fan.rs) with recognized automatic modes, plus eligible NVIDIA and AMD graphics fans |
+| Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing writable numbered PWM and mode files in a recognized automatic mode, plus eligible NVIDIA and AMD graphics fans |
 
 **Monitor only** means RFlow will decline writes. Reasons include missing PWM access, conflicting names, an existing manual setting on Linux or a reserved header. Many laptops, USB hubs, embedded controllers, virtual machines and vendor-specific boards restrict access. Drivers can expose generic names or number fan and PWM channels differently. A matching number alone cannot confirm physical wiring. Never use an unidentified header or a pump.
 
 On Windows, board and graphics discovery can still work when CPU temperature is unavailable. For selected chips without a board-specific temperature map, **Sensors** labels common [ITE](https://github.com/torvalds/linux/blob/master/drivers/hwmon/it87.c) and [Nuvoton](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c) inputs by index. These inputs can be unconnected, duplicate another sensor or have unknown placement. They are for observation only. Automatic discovery never expands the supported set of writable outputs.
+
+### Graphics card fans
+
+- NVIDIA on Windows and Linux uses the installed [NVML driver library](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html). Each exposed channel needs a readable RPM, fan policy, target speed and temperature, plus the manual and default control functions. Some older drivers lack the RPM function.
+- AMD on Windows uses [ADL2 Overdrive 5](https://gpuopen-librariesandsdks.github.io/adl/group__OVERDRIVE5API.html) where a Radeon driver exposes a readable automatic mode, controllable percent duty, RPM, temperature and reset. Cards that expose only newer tuning APIs stay read-only.
+- AMD on Linux uses the [amdgpu hwmon interface](https://docs.kernel.org/gpu/amdgpu/thermal.html). It requires a working fan1 tachometer, writable pwm1 and pwm1_enable, automatic mode and a local GPU temperature. The hottest available edge, junction or memory reading drives this fan.
+- Driver channels may control several physical fans together. A stopped GPU fan stays read-only. Wait for normal operation to spin it up, then rescan. The driver may still decline a write or require additional permissions. On Windows, **Enable board sensors** opens the separate PawnIO access guide.
+- RFlow checks the requested duty and mode during control. A stall, missing reading, failed write or lost heartbeat triggers a restore attempt on every selected channel. Verify the response on your hardware. Some drivers do not expose memory or hotspot readings.
 
 ### Windows
 
@@ -145,9 +159,9 @@ On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, wa
 2. If prompted, save or revert unsaved curve edits first. Choose **Reopen as administrator** and review the Windows prompt for your copy of RFlow. Approving reopens the entire app with administrator rights for this session and scans again. Canceling leaves the original window open. Using credentials for a different Windows account opens that account’s settings. There is no automatic permission prompt at normal launch.
 3. If PawnIO is missing, choose **Install PawnIO** to install the signed driver for all users on this computer. Other applications can also use this driver. RFlow downloads the [official 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) over HTTPS, verifies its size, pinned SHA-256 and Windows signature, then runs the [standard install command](https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/namazso/PawnIO/2.2.0/namazso.PawnIO.installer.yaml) without a second wizard. You can cancel the download before installation starts. RFlow does not install the unrestricted edition, replace an existing driver or restart Windows.
 4. RFlow rescans after setup. If a restart is requested, restart Windows when convenient. Use **Check again** after a manual install or repair. A working driver does not guarantee every sensor is exposed. Windows setup is separate from Linux hardware discovery and the optional sign-in task.
-5. To consider fan control, close competing controllers, use **Fan curve → Connect a fan** and compare readings with the firmware and your wiring. Scanning selects configuration devices and register banks but never changes fan settings. RFlow embeds the [signed hardware modules](vendor/pawnio).
+5. To consider fan control, close competing controllers, use **Fan curve → Connect fans** and compare readings with the firmware and your wiring. Scanning selects configuration devices and register banks but never changes fan settings. RFlow embeds the [signed hardware modules](vendor/pawnio).
 
-**Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. Use `.\RFlow.exe --sensors | Out-Host` for a single set of readings. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories fan headers with PawnIO. Each F row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
+**Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. Use `.\RFlow.exe --sensors | Out-Host` for a single set of readings. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories fans. Each F (motherboard or monitoring) or G (graphics) row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
 
 On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
 
@@ -169,11 +183,11 @@ The desktop app uses SDL2 and Cairo with a graphical session (X11 or Wayland as 
 
 Use `./rflow --sensors` for a single set of readings or `./rflow --list` for a read-only inventory. Neither requires a display. The inventory lists CPU and GPU sources first. Each fan line lists a temporary index, device, RPM and reason for read-only access. A dash in the last field means eligible for manual confirmation. Indexes expire after each scan.
 
-Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-interface.html) under `/sys/class/hwmon`. Real control requires read and write access to the selected device's `pwmN` and `pwmN_enable` files. Have the administrator grant access only to the verified channel using a device-specific rule. Keep the GUI unprivileged. Never grant global write access to sysfs. The adapter holds open device files to avoid following renumbered devices and requests an advisory lock before taking control. Existing manual modes and unknown control protocols are left alone.
+Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-interface.html) under `/sys/class/hwmon`. Control through hwmon requires read and write access to the selected device's `pwmN` and `pwmN_enable` files. Have the administrator grant access only to the verified channel using a device-specific rule. Keep the GUI unprivileged. Never grant global write access to sysfs. The adapter holds open device files to avoid following renumbered devices and requests an advisory lock before taking control. Existing manual modes and unknown control protocols are left alone.
 
 ## Before enabling control
 
-- Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit your processor and cooler.
+- Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit each processor, graphics card and cooler.
 - After three healthy readings, **Enable control** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
 - Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
@@ -205,7 +219,7 @@ cargo run --release --example bench
 
 On Windows, `./Build.ps1` checks the pinned modules, runs all tests including a Rust pipe fixture, and produces the portable ZIP. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
 
-Both platforms share the controller, UI state and protocol in Rust. A background thread supplies the latest sensor readings every half second. Connecting a fan launches a separate copy of the executable for the control watchdog. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. RFlow has no embedded browser or remote telemetry.
+Both platforms share the controller, UI state and protocol in Rust. A background thread supplies the latest sensor readings every half second. All selected fans share one dedicated watchdog process. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. RFlow has no embedded browser or remote telemetry.
 
 ## License
 

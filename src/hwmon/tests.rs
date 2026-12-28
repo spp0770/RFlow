@@ -301,3 +301,117 @@ fn live_inputs_include_extra_temperatures_and_preserve_zero_rpm() {
     assert_eq!(names.len(), values.len());
     assert_eq!(before, lab.state());
 }
+
+fn mixed_lab() -> Lab {
+    let lab = Lab::new();
+    for (name, v) in [
+        ("hwmon8/fan1_input", "2900"),
+        ("hwmon8/pwm1", "125"),
+        ("hwmon8/pwm1_enable", "2"),
+        ("hwmon13/fan7_input", "2710"),
+        ("hwmon13/fan7_label", "CPU_OPT"),
+        ("hwmon13/pwm7", "173"),
+        ("hwmon13/pwm7_enable", "5"),
+    ] {
+        lab.put(name, v);
+    }
+    lab
+}
+#[test]
+fn independent_then_shared_gpu_and_motherboard_restore_without_touching_pump() {
+    let lab = mixed_lab();
+    for (open, expected) in [
+        ("OPEN 0:0 0 2:1 0", "S 53.000 950 43|S 79.000 2900 75"),
+        ("OPEN 0:3 0 2:3 0", "S 53.000 950 75|S 79.000 2900 75"),
+    ] {
+        let mut inv = lab.scan();
+        assert!(inv.describe().contains("G\t2\tamdgpu"));
+        let lines = exchange(
+            &mut inv,
+            open,
+            &["READ", "READ", "READ", "SET 43 48", "SET 43 48", "STOP"],
+        )
+        .unwrap();
+        assert_eq!(lines[3], "S 53.000 950 100|S 79.000 2900 100");
+        assert_eq!(lines[4], expected);
+        assert_eq!(lab.state(), ("5".into(), "255".into()));
+        assert_eq!(text(&lab.0.join("hwmon8/pwm1_enable")), "2");
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7_enable")), "5");
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7")), "173");
+    }
+}
+#[test]
+fn batch_rejects_bad_requests_before_any_output_is_touched() {
+    let lab = mixed_lab();
+    for (open, cmd) in [
+        ("OPEN 0 0 0 0", "SET 50 50"),
+        ("OPEN 0:8 0", "SET 50"),
+        ("OPEN 0 0 1 0", "SET 50 50"),
+        ("OPEN 0 0 2 0", "SET 50 39"),
+        ("OPEN 0 0 2 0", "SET 50"),
+        ("OPEN 0 0 2 0", "SET 50 50 50"),
+        ("OPEN 0 0 2 1", "SET 50 50"),
+    ] {
+        let result = exchange(&mut lab.scan(), open, &["READ", "READ", "READ", cmd]);
+        assert!(result.is_err());
+        assert_eq!(lab.state(), ("5".into(), "160".into()));
+        assert_eq!(text(&lab.0.join("hwmon8/pwm1")), "125");
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7")), "173");
+    }
+    // Even when a pump slows down into the fan range it remains reserved.
+    lab.put("hwmon13/fan7_input", "1200");
+    assert!(lab.scan().fans[1].control.is_err());
+    lab.put("hwmon13/name", "it8696");
+    lab.put("hwmon13/fan6_input", "1120");
+    lab.put("hwmon13/pwm6_enable", "2");
+    assert!(lab.scan().fans[0].control.is_err());
+}
+#[test]
+fn gpu_sensor_loss_and_partial_batch_failure_restore_all_touched_outputs() {
+    for mode_changed in [false, true] {
+        let lab = mixed_lab();
+        let mut inv = lab.scan();
+        let mut n = 0;
+        let err = inv
+            .serve(
+                "OPEN 0 0 2 0",
+                || {
+                    n += 1;
+                    if n == 4 && mode_changed {
+                        lab.put("hwmon8/pwm1_enable", "1")
+                    }
+                    if n == 5 {
+                        lab.put("hwmon8/temp1_input", "bad")
+                    }
+                    Ok(Some(if n < 4 { "READ" } else { "SET 43 45" }.into()))
+                },
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("RESTORED "));
+        assert_eq!(lab.state(), ("5".into(), "255".into()));
+        assert_eq!(
+            text(&lab.0.join("hwmon8/pwm1_enable")),
+            if mode_changed { "1" } else { "2" }
+        );
+    }
+}
+#[test]
+fn gpu_only_scan_needs_local_heat_rpm_and_restorable_firmware() {
+    let lab = mixed_lab();
+    lab.put("hwmon4/temp1_input", "bad");
+    lab.put("hwmon8/temp2_input", "84000");
+    assert_eq!(
+        exchange(&mut lab.scan(), "OPEN 2 0", &["READ"]).unwrap(),
+        ["S 84.000 2900 0"]
+    );
+    for (file, value) in [
+        ("pwm1_enable", "1"),
+        ("fan1_input", "0"),
+        ("temp1_input", "bad"),
+    ] {
+        let lab = mixed_lab();
+        lab.put(&format!("hwmon8/{file}"), value);
+        assert!(lab.scan().fans[2].control.is_err())
+    }
+}

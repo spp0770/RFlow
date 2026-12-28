@@ -400,9 +400,9 @@ impl Guard {
             && self.binding.curve == a.curve()
             && self.binding.slot == a.profiles.selected
             && a.applied >= 42
-            && a.link
-                .as_ref()
-                .is_some_and(|l| l.armed && !l.gaming && l.fan.name == FAN)
+            && a.link.as_ref().is_some_and(|l| {
+                l.targets.len() == 1 && l.armed && !l.gaming && l.targets[0].fan.name == FAN
+            })
     }
 
     pub fn check_restart(&self, a: &App) -> bool {
@@ -428,7 +428,8 @@ impl Guard {
         curve: Curve,
         ctl: &mut rflow::Controller,
     ) -> Result<()> {
-        if link.fan.name != FAN
+        if link.targets.len() != 1
+            || link.targets[0].fan.name != FAN
             || link.gaming
             || curve != self.binding.curve
             || !(400..=2310).contains(&s.rpm)
@@ -460,7 +461,7 @@ impl Guard {
             if self.started.elapsed() > Duration::from_secs(120) {
                 return Err("No healthy idle interval. Startup control skipped.".into());
             }
-            if !link.fan.writable() || !(450..=2300).contains(&s.rpm) {
+            if !link.targets[0].fan.writable() || !(450..=2300).contains(&s.rpm) {
                 return Err("CPU_FAN signature changed".into());
             }
             self.low += u32::from(s.rpm < 1300);
@@ -608,7 +609,12 @@ pub fn toggle(a: &mut App) -> Result<()> {
     }
     let mode = a.startup.mode;
     let plan = if mode == Mode::Off && a.active() {
-        if a.header() != FAN || a.link.as_ref().is_none_or(|l| l.gaming) || a.applied == 0 {
+        if a.header() != FAN
+            || a.link
+                .as_ref()
+                .is_none_or(|l| l.gaming || l.targets.len() != 1)
+            || a.applied == 0
+        {
             return Err("Sign-in control requires a running CPU-only CPU_FAN profile.".into());
         }
         Some(Binding::capture(a)?)

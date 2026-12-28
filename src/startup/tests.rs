@@ -1,6 +1,7 @@
 use super::*;
 fn fan(name: &str, rpm: u32, writable: bool) -> link::Fan {
     link::Fan {
+        gpu: false,
         name: name.into(),
         rpm,
         reason: if writable { "-" } else { "read only" }.into(),
@@ -46,7 +47,7 @@ fn login_definition_uses_fixed_interactive_action() {
 fn startup_waits_for_idle_and_checks_the_response() {
     let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
     let mut link = link::Link::spawn(0, fake).unwrap();
-    link.fan.name = FAN.into();
+    link.targets[0].fan.name = FAN.into();
     let mut curve = Curve::preset(0);
     curve.points[0][1] = 42;
     curve.points[1][1] = 42;

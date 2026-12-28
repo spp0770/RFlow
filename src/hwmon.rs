@@ -105,7 +105,12 @@ fn output(
     if low_limit {
         return Err("CPU temperature limit is too low for this curve. Monitoring only.".into());
     }
-    if rpm >= worker::FAST_TACH {
+    // Never generalize the GPU exception to other PWM drivers or channels.
+    let graphics = chip == "amdgpu" && idx == 1;
+    if matches!((chip, idx), ("it8696", 5..) | ("it8695", _)) {
+        return Err("Protected motherboard header.".into());
+    }
+    if !graphics && rpm >= worker::FAST_TACH {
         return Err(worker::FAST_WARNING.into());
     }
     let name = label.to_ascii_lowercase();
@@ -157,7 +162,7 @@ fn output(
             | "it8771"
             | "it8772"
     );
-    if !nct && !ite {
+    if !nct && !ite && !graphics {
         return Err("No supported motherboard PWM driver for this device.".into());
     }
     let open = |name: String| {
@@ -189,6 +194,7 @@ fn output(
 struct Fan {
     name: String,
     speed: Option<File>,
+    gpu_temp: Vec<File>,
     initial: u32,
     control: Result<Output>,
 }
@@ -196,6 +202,7 @@ struct Fan {
 struct Inventory {
     cpu: Vec<(String, File)>,
     gpu: Vec<(String, File)>,
+    nvidia: Vec<crate::gpu_control::Fan>,
     fans: Vec<Fan>,
 }
 fn indices(dir: &Path, key: &str) -> Vec<usize> {
@@ -279,14 +286,14 @@ impl Inventory {
                 inv.cpu.extend(cores);
             }
         }
-        if inv.cpu.is_empty() {
-            return Err(
-                "No readable CPU temperature. Check coretemp, k10temp or CPU thermal sensors."
-                    .into(),
-            );
+        if root == Path::new("/sys/class/hwmon") {
+            inv.nvidia = crate::gpu_control::nvidia();
         }
         for dir in chips {
             let chip = text(&dir.join("name"));
+            if chip == "nvidia" && !inv.nvidia.is_empty() {
+                continue;
+            }
             let device = dir.file_name().unwrap().to_string_lossy();
             for idx in indices(&dir, "fan") {
                 let Ok(mut speed) = File::open(dir.join(format!("fan{idx}_input"))) else {
@@ -297,23 +304,53 @@ impl Inventory {
                 };
                 let label = text(&dir.join(format!("fan{idx}_label")));
                 let pwm_label = text(&dir.join(format!("pwm{idx}_label")));
-                let control = if !pwm_label.is_empty() && pwm_label != label {
+                let mut gpu_temp = vec![];
+                let graphics = chip == "amdgpu" && idx == 1;
+                if graphics
+                    && let Ok(mut edge) = File::open(dir.join("temp1_input"))
+                    && matches!(value(&mut edge), Ok(10000..=115000))
+                {
+                    gpu_temp.push(edge);
+                    for i in [2, 3] {
+                        let path = dir.join(format!("temp{i}_input"));
+                        if path.exists() {
+                            let Ok(f) = File::open(path) else {
+                                gpu_temp.clear();
+                                break;
+                            };
+                            gpu_temp.push(f)
+                        }
+                    }
+                }
+                let control = if graphics && gpu_temp.is_empty() {
+                    Err("No GPU temperature. Monitoring only.".into())
+                } else if !graphics && inv.cpu.is_empty() {
+                    Err("No CPU temperature. Monitoring only.".into())
+                } else if !pwm_label.is_empty() && pwm_label != label {
                     Err("Unmatched PWM and fan labels. Monitoring only.".into())
                 } else {
-                    output(&dir, &chip, idx, &label, rpm, low_limit)
+                    output(&dir, &chip, idx, &label, rpm, low_limit && !graphics)
                 };
                 inv.fans.push(Fan {
                     name: format!("{chip} / {device} / fan{idx} {label}"),
                     speed: Some(speed),
+                    gpu_temp,
                     initial: rpm,
                     control,
                 });
             }
         }
-        if inv.fans.is_empty() {
+        if inv.cpu.is_empty()
+            && !inv.fans.iter().any(|f| !f.gpu_temp.is_empty())
+            && inv.nvidia.is_empty()
+        {
+            return Err("No CPU or GPU temperature".into());
+        }
+        if inv.fans.is_empty() && inv.nvidia.is_empty() {
             inv.fans.push(Fan {
                 name: "Temperatures only".into(),
                 speed: None,
+                gpu_temp: vec![],
                 initial: 0,
                 control: Err("No readable fan tachometers. Monitoring temperatures only.".into()),
             });
@@ -322,6 +359,19 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn graphics_fan(&self, index: usize) -> bool {
+        index >= self.fans.len() || !self.fans[index].gpu_temp.is_empty()
+    }
+    fn writable(&self, index: usize) -> Result<()> {
+        if index >= self.fans.len() {
+            return self.nvidia[index - self.fans.len()].check();
+        }
+        self.fans[index]
+            .control
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
     fn describe(&self) -> String {
         let labels = |s: &[(String, File)]| {
             s.iter()
@@ -331,8 +381,14 @@ impl Hardware for Inventory {
         };
         let mut lines = format!(
             "T\t{}\t{}\n",
-            labels(&self.cpu),
-            if self.gpu.is_empty() {
+            if self.cpu.is_empty() {
+                "-".into()
+            } else {
+                labels(&self.cpu)
+            },
+            if !self.nvidia.is_empty() {
+                "GPU".to_string()
+            } else if self.gpu.is_empty() {
                 "-".into()
             } else {
                 labels(&self.gpu)
@@ -340,22 +396,52 @@ impl Hardware for Inventory {
         );
         for (i, f) in self.fans.iter().enumerate() {
             let reason = f.control.as_ref().err().map_or("-", String::as_str);
-            lines.push_str(&format!("F\t{i}\t{}\t{}\t{reason}\n", f.name, f.initial));
+            let kind = if self.graphics_fan(i) { "G" } else { "F" };
+            lines.push_str(&format!(
+                "{kind}\t{i}\t{}\t{}\t{reason}\n",
+                f.name, f.initial
+            ));
+        }
+        for (i, f) in self.nvidia.iter().enumerate() {
+            f.describe(&mut lines, self.fans.len() + i);
         }
         lines.push_str("READY");
         lines
     }
     fn select(&self, index: usize, gaming: bool) -> Result<()> {
-        if index >= self.fans.len() {
+        if index >= self.fans.len() + self.nvidia.len() {
             return Err("Unknown fan".into());
         }
-        if gaming && self.gpu.is_empty() {
+        if (self.cpu.is_empty() && !self.graphics_fan(index)) || gaming && self.graphics_fan(index)
+        {
+            return Err("Missing temperature source.".into());
+        }
+        if gaming && self.gpu.is_empty() && self.nvidia.is_empty() {
             return Err("GPU unavailable".into());
         }
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
         let mut raw = 0;
+        if index >= self.fans.len() {
+            return self.nvidia[index - self.fans.len()].sample();
+        }
+        if gaming {
+            for fan in &self.nvidia {
+                raw = raw.max(fan.sample()?.0);
+            }
+        }
+        if self.graphics_fan(index) {
+            let fan = &mut self.fans[index];
+            for t in &mut fan.gpu_temp {
+                let reading = value(t)?;
+                if !(10000..=115000).contains(&reading) {
+                    return Err("Invalid GPU temperature".into());
+                }
+                raw = raw.max(reading);
+            }
+            return Ok((raw, value(fan.speed.as_mut().ok_or("Missing GPU fan")?)?));
+        }
         for (_, file) in self
             .cpu
             .iter_mut()
@@ -374,11 +460,17 @@ impl Hardware for Inventory {
         Ok((raw, rpm))
     }
     fn apply(&mut self, index: usize, duty: u32) -> Result<()> {
+        if index >= self.fans.len() {
+            return self.nvidia[index - self.fans.len()].apply(duty);
+        }
         let hw = self.fans[index].control.as_mut().map_err(|e| e.clone())?;
         hw.check()?;
         hw.set(duty)
     }
     fn restore(&mut self, index: usize) -> Result<()> {
+        if index >= self.fans.len() {
+            return self.nvidia[index - self.fans.len()].restore();
+        }
         if let Ok(ref mut output) = self.fans[index].control {
             output.restore()?;
         }
@@ -452,7 +544,44 @@ pub fn sensors(root: &Path) -> Result<impl crate::sensors::Sensors> {
         // Keep the source name visible, even when two drivers read the same die.
         append_thermal_zones(Path::new("/sys/class/thermal"), &mut sources);
     }
-    Ok(Inputs(sources))
+    let nvidia = if system {
+        crate::gpu_control::nvidia()
+    } else {
+        vec![]
+    };
+    if !nvidia.is_empty() {
+        sources.retain(|(name, _, _)| !name.contains(" nvidia "));
+    }
+    Ok(AllInputs {
+        inputs: Inputs(sources),
+        nvidia,
+    })
+}
+struct AllInputs {
+    inputs: Inputs,
+    nvidia: Vec<crate::gpu_control::Fan>,
+}
+impl crate::sensors::Sensors for AllInputs {
+    fn columns(&self) -> Vec<String> {
+        let mut names = self.inputs.columns();
+        for f in &self.nvidia {
+            if let Some(name) = f.label().strip_suffix(" / fan 1") {
+                names.push(format!("{name} core_C"))
+            }
+            names.push(format!("{}_RPM", f.label()))
+        }
+        names
+    }
+    fn read(&mut self, values: &mut Vec<Option<f64>>) {
+        self.inputs.read(values);
+        for f in &self.nvidia {
+            let s = f.sample().ok();
+            if f.label().ends_with(" / fan 1") {
+                values.push(s.map(|p| p.0 as f64 / 1000.))
+            }
+            values.push(s.map(|p| p.1 as f64));
+        }
+    }
 }
 
 fn append_thermal_zones(root: &Path, sources: &mut Vec<(String, File, InputKind)>) {

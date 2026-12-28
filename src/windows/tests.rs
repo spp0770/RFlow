@@ -315,7 +315,7 @@ fn fan_editor_and_sensor_navigation() {
         // using only a disposable test worker.
         if output.is_some() {
             let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
-            a.start_scan(mock);
+            a.start_scan(mock.clone());
             let start = Instant::now();
             while !a.scan.as_ref().unwrap().ready {
                 assert!(start.elapsed() < Duration::from_secs(5));
@@ -349,6 +349,37 @@ fn fan_editor_and_sensor_navigation() {
             assert!(!a.smoothing && !a.active());
             a.action(Action::Disconnect);
             render(&mut a, "disconnected");
+            a.start_scan(mock);
+            let start = Instant::now();
+            while !a.scan.as_ref().unwrap().ready {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+                a.tick();
+            }
+            for n in [0, 2, 3, 4] {
+                a.action(Action::Fan(n));
+            }
+            render(&mut a, "group-picker");
+            assert_eq!(a.hit([811., 418.]), Action::GroupMenu(3));
+            a.action(Action::GroupMenu(3));
+            render(&mut a, "group-choice");
+            a.action(Action::Assign(1));
+            a.action(Action::Monitor);
+            let start = Instant::now();
+            while a.link.as_ref().unwrap().reads < 3 {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+                a.tick()
+            }
+            a.action(Action::Focus(2));
+            render(&mut a, "group-editor");
+            assert_eq!(a.rpm, 2850);
+            a.action(Action::Confirm);
+            assert!(a.modal == Modal::Arm);
+            render(&mut a, "group-confirm");
+            a.action(Action::Cancel);
+            a.action(Action::Disconnect);
+            render(&mut a, "group-stopped");
             assert!(a.link.is_none() && a.latest.is_none());
             assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
         }

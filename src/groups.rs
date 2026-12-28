@@ -1,0 +1,283 @@
+//! A curve number is a preference, never authority to control a device.
+//! Every session requires a fresh selection from the worker's own inventory.
+use crate::{
+    link::{Link, Scan},
+    profile,
+    worker::MAX_FANS,
+};
+use rflow::{Controller, Curve};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    curves: [Curve; MAX_FANS],
+    assignments: Vec<(String, usize)>,
+    gaming: bool,
+}
+impl Layout {
+    fn initial(cpu: Curve) -> Self {
+        let mut curves = [Curve::preset(1); MAX_FANS];
+        curves[0] = cpu;
+        Self {
+            curves,
+            assignments: vec![],
+            gaming: false,
+        }
+    }
+    fn valid(&self) -> bool {
+        self.curves.iter().all(Curve::valid)
+            && self.assignments.len() <= 32
+            && self
+                .assignments
+                .iter()
+                .all(|(name, slot)| !name.is_empty() && name.len() <= 512 && *slot < MAX_FANS)
+    }
+    fn load() -> Option<Self> {
+        let path = profile::path().ok()?.with_file_name("groups.json");
+        if std::fs::metadata(&path).ok()?.len() > 65536 {
+            return None;
+        }
+        let stored: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        stored.valid().then_some(stored)
+    }
+    fn remember(&mut self, link: &Link) {
+        if link.targets.iter().any(|t| !t.fan.gpu) {
+            self.gaming = link.gaming;
+        }
+        for t in &link.targets {
+            self.assignments.retain(|(n, _)| n != &t.fan.name);
+            if self.assignments.len() >= 32 {
+                self.assignments.remove(0);
+            }
+            self.assignments.push((t.fan.name.clone(), t.group));
+        }
+    }
+}
+
+pub struct Groups {
+    pub picks: Vec<(usize, usize)>,
+    pub menu: Option<usize>,
+    pub focus: usize,
+    layout: Layout,
+    saved: Layout,
+    pub controllers: [Controller; MAX_FANS],
+}
+impl Groups {
+    pub fn new(cpu: Curve) -> Self {
+        let layout = Layout::load().unwrap_or_else(|| Layout::initial(cpu));
+        Self {
+            picks: vec![],
+            menu: None,
+            focus: 0,
+            saved: layout.clone(),
+            layout,
+            controllers: Default::default(),
+        }
+    }
+    pub fn begin(&mut self, profile: Curve) {
+        self.reset();
+        if self.saved.assignments.is_empty() {
+            self.layout.curves[0] = profile;
+            self.saved.curves[0] = profile
+        }
+    }
+    pub fn reset(&mut self) {
+        self.picks.clear();
+        self.menu = None;
+        self.focus = 0;
+        self.layout = self.saved.clone();
+        self.controllers = Default::default();
+    }
+    pub fn gaming(&self) -> bool {
+        self.saved.gaming
+    }
+    pub fn group(&self, id: usize) -> Option<usize> {
+        self.picks.iter().find(|p| p.0 == id).map(|p| p.1)
+    }
+    pub fn toggle(&mut self, scan: &Scan, id: usize) {
+        if let Some(i) = self.picks.iter().position(|p| p.0 == id) {
+            self.picks.remove(i);
+            return;
+        }
+        let f = &scan.fans[id];
+        // A monitor-only selection remains a standalone preview. It can never
+        // be mixed into an armable batch.
+        if !f.writable() && self.picks.iter().any(|p| scan.fans[p.0].writable()) {
+            return;
+        }
+        if !f.writable()
+            || crate::link::legacy()
+            || self.picks.iter().any(|p| !scan.fans[p.0].writable())
+        {
+            self.picks.clear()
+        }
+        if self.picks.len() >= MAX_FANS {
+            return;
+        }
+        let group = self
+            .saved
+            .assignments
+            .iter()
+            .find(|(name, _)| name == &f.name)
+            .map(|p| p.1)
+            .unwrap_or_else(|| {
+                if f.gpu {
+                    1
+                } else if f.name.contains("SYS_FAN") || f.name.contains("CHA_FAN") {
+                    2
+                } else {
+                    0
+                }
+            });
+        self.picks.push((id, group));
+    }
+    pub fn select(&mut self, slot: usize) {
+        if slot < MAX_FANS
+            && let Some(id) = self.menu.take()
+            && let Some(p) = self.picks.iter_mut().find(|p| p.0 == id)
+        {
+            p.1 = slot;
+        }
+    }
+    pub fn save(&mut self, link: &Link) -> io::Result<()> {
+        self.layout.remember(link);
+        if !self.layout.valid() {
+            return Err(io::Error::other("Invalid curve assignments"));
+        }
+        profile::write_json(
+            &profile::path()?.with_file_name("groups.json"),
+            &self.layout,
+        )?;
+        self.saved = self.layout.clone();
+        Ok(())
+    }
+    pub fn dirty(&self) -> bool {
+        self.layout.curves != self.saved.curves
+    }
+    pub fn revert(&mut self) {
+        self.layout = self.saved.clone();
+    }
+    pub fn curve(&self, slot: usize) -> Curve {
+        self.layout.curves[slot]
+    }
+    pub fn edit(&mut self, slot: usize) -> &mut Curve {
+        &mut self.layout.curves[slot]
+    }
+    pub fn takeover(&mut self) {
+        self.controllers = std::array::from_fn(|_| Controller::takeover())
+    }
+    pub fn tick(&mut self, link: &mut Link, dt: f32) -> Result<(), String> {
+        let mut max = [0f32; MAX_FANS];
+        for t in &link.targets {
+            max[t.group] = max[t.group].max(t.sample.raw);
+        }
+        for (i, raw) in max.into_iter().enumerate() {
+            if raw > 0. {
+                self.controllers[i].tick(&self.layout.curves[i], raw, dt)?;
+            }
+        }
+        let mut duties = [0.; MAX_FANS];
+        for (i, t) in link.targets.iter().enumerate() {
+            duties[i] = self.controllers[t.group].reading.duty;
+        }
+        link.request_batch(&duties[..link.targets.len()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_layout_is_bounded_and_never_arms_or_selects_a_fan() {
+        let mut layout = Layout::initial(Curve::preset(0));
+        layout.assignments.push(("GPU 1 / fan 1".into(), 7));
+        let raw = serde_json::to_string(&layout).unwrap();
+        let mut copy: Layout = serde_json::from_str(&raw).unwrap();
+        assert!(copy == layout && copy.valid());
+        copy.assignments[0].1 = MAX_FANS;
+        assert!(!copy.valid());
+        copy.assignments.clear();
+        copy.curves[2].points[0][1] = 0;
+        assert!(!copy.valid());
+        let malicious = raw.replace("{", "{\"armed\":true,");
+        assert!(serde_json::from_str::<Layout>(&malicious).is_err());
+    }
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Uses the offline Rust mock worker"]
+    fn cpu_case_and_gpu_groups_keep_state_and_restore_together() {
+        use crate::app::{Action, App, Modal};
+        use std::{
+            path::Path,
+            thread::sleep,
+            time::{Duration, Instant},
+        };
+        let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
+        let mut a = App::new();
+        let original = a.profiles;
+        a.start_scan(mock);
+        let start = Instant::now();
+        let step = |a: &mut App| {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            sleep(Duration::from_millis(20));
+            a.tick();
+            assert!(a.modal != Modal::Error, "{}", a.message);
+        };
+        while !a.scan.as_ref().unwrap().ready {
+            step(&mut a)
+        }
+        for id in [0, 2, 3, 4] {
+            a.action(Action::Fan(id));
+        }
+        a.action(Action::Page(1));
+        a.action(Action::Fan(5));
+        assert_eq!(a.groups.picks.len(), 4);
+        assert!(a.groups.group(5).is_none());
+        for (i, k) in [(0, 0), (2, 1), (3, 1), (4, 2)] {
+            a.action(Action::GroupMenu(i));
+            a.action(Action::Assign(k));
+        }
+        a.action(Action::Mode(false));
+        a.action(Action::Monitor);
+        assert!(a.link.is_some());
+        a.action(Action::Confirm);
+        assert!(a.modal == Modal::None);
+        a.action(Action::Focus(1));
+        a.action(Action::Preset(2));
+        a.action(Action::Focus(2));
+        assert_eq!(a.curve(), Curve::preset(2));
+        a.action(Action::Focus(3));
+        a.action(Action::Preset(0));
+        while a.link.as_ref().unwrap().reads < 3 {
+            step(&mut a)
+        }
+        assert_eq!(a.groups.controllers[0].reading.raw, 53.);
+        assert_eq!(a.groups.controllers[1].reading.raw, 67.);
+        assert_eq!(a.groups.controllers[2].reading.raw, 67.);
+        assert!(a.groups.controllers[1].reading.duty > a.groups.controllers[2].reading.duty);
+        let mut layout = Layout::initial(a.curve());
+        layout.remember(a.link.as_ref().unwrap());
+        assert_eq!(layout.assignments.len(), 4);
+        a.action(Action::Confirm);
+        assert!(a.modal == Modal::Arm);
+        a.action(Action::Arm);
+        assert!(a.active() && !a.resumable());
+        assert!(a.update_blocker().is_some());
+        for _ in 0..6 {
+            step(&mut a)
+        }
+        let targets = &a.link.as_ref().unwrap().targets;
+        assert!(targets.iter().all(|t| t.sample.applied >= 40));
+        assert_eq!(targets[1].sample.applied, targets[2].sample.applied);
+        a.action(Action::Focus(2));
+        a.action(Action::Preset(0));
+        assert_eq!(a.curve(), Curve::preset(2));
+        assert_eq!(a.rpm, 2850);
+        a.action(Action::Disconnect);
+        assert!(a.link.is_none() && !a.active() && a.modal == Modal::None);
+        assert_eq!(a.profiles, original);
+        assert!(a.groups.picks.is_empty());
+    }
+}

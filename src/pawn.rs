@@ -214,6 +214,13 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn writable(&self, index: usize) -> Result<()> {
+        self.fans[index]
+            .control
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
     fn describe(&self) -> String {
         let gpu = if self.gpus.is_empty() {
             "-".to_owned()
@@ -230,6 +237,7 @@ impl Hardware for Inventory {
         );
         for (i, fan) in self.fans.iter().enumerate() {
             let reason = fan.control.as_ref().err().map_or("-", String::as_str);
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
             lines.push_str(&format!(
                 "F\t{i}\t{}\t{}\t{reason}\n",
                 fan.name, fan.initial
@@ -344,7 +352,34 @@ impl Hardware for Inventory {
     }
 }
 pub fn run(list: bool) -> Result<()> {
-    worker::run(Inventory::discover(), list)
+    let cpu = Cpu::open().ok().filter(|cpu| cpu.read().is_ok());
+    let mut inv = Inventory::detect(cpu, false);
+    let mut extra = crate::gpu_control::nvidia();
+    if !extra.is_empty() {
+        inv.fans.retain(|f| !matches!(f.source,Source::Nvidia(..)) && !matches!(f.source,Source::Gpu(i) if inv.gpus[i].name.to_ascii_uppercase().contains("NVIDIA")));
+    }
+    for (i, gpu) in inv.gpus.iter().enumerate() {
+        if gpu.bus.is_none() || inv.gpus.iter().filter(|g| g.bus == gpu.bus).count() != 1 {
+            continue;
+        }
+        if let Some(fan) = gpu.radeon().and_then(|amd| amd.cooler(&gpu.name, i)) {
+            inv.fans
+                .retain(|f| !matches!(f.source,Source::Gpu(n) if n==i));
+            extra.push(fan);
+        }
+    }
+    if !extra.is_empty() {
+        inv.fans.retain(|f| !matches!(f.source, Source::None));
+    }
+    let offset = inv.fans.len();
+    worker::run(
+        Ok(crate::gpu_control::Rack {
+            base: inv,
+            offset,
+            extra,
+        }),
+        list,
+    )
 }
 
 fn valid_pair(fan: u32, opt: u32, manual: bool) -> bool {

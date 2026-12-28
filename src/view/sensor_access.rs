@@ -91,7 +91,7 @@ impl View<'_> {
         } else if needs_admin && !limited {
             (
                 "Fan control needs administrator access",
-                "Your readings already work. Reopen as administrator to connect a fan.",
+                "Your readings work. Reopen as administrator to connect motherboard fans.",
                 "The permission lasts until you quit RFlow.",
             )
         } else if needs_admin {

@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod gpu_control;
+mod groups;
 mod guide;
 mod hub;
 mod identify;

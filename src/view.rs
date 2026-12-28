@@ -176,19 +176,79 @@ impl View<'_> {
         let panel = [135., 83., 770., 586.];
         self.panel(panel);
         self.zones.push((panel, Nothing));
-        c.text(
-            [164., 103., 540., 42.],
-            "Which fan do you want to monitor?",
-            23.,
-            FG,
-            true,
-            LEFT,
-        );
+        if let Some(scan) = &a.scan
+            && let Some(id) = a.groups.menu
+        {
+            c.text(
+                [164., 103., 702., 42.],
+                "Choose a curve",
+                23.,
+                FG,
+                true,
+                LEFT,
+            );
+            c.text(
+                [164., 151., 705., 31.],
+                &scan.fans[id].name,
+                17.,
+                MINT,
+                true,
+                LEFT,
+            );
+            c.text([164.,185.,705.,26.],"Pick a shared curve to run fans together, or an unused curve for independent control.",15.,DIM,false,LEFT);
+            for k in 0..crate::worker::MAX_FANS {
+                let x = 164. + 360. * (k % 2) as f32;
+                let y = 231. + 88. * (k / 2) as f32;
+                let b = [x, y, 350., 79.];
+                let on = a.groups.group(id) == Some(k);
+                let mut names = a
+                    .groups
+                    .picks
+                    .iter()
+                    .filter(|p| p.1 == k)
+                    .map(|p| scan.fans[p.0].name.as_str());
+                let name = match names.next() {
+                    Some(first) => {
+                        let n = names.count();
+                        if n > 0 {
+                            format!("{} fans sharing this curve", n + 1)
+                        } else {
+                            first.to_string()
+                        }
+                    }
+                    None => "Unused".to_string(),
+                };
+                c.rect(
+                    b,
+                    10.,
+                    if on {
+                        DEEP
+                    } else if a.hover == Assign(k) {
+                        LIT
+                    } else {
+                        EDGE
+                    },
+                );
+                c.text(
+                    [x + 15., y + 7., 316., 31.],
+                    &format!("Curve {}", k + 1),
+                    16.,
+                    if on { MINT } else { FG },
+                    true,
+                    LEFT,
+                );
+                c.text([x + 15., y + 38., 316., 28.], &name, 14., DIM, false, LEFT);
+                self.zones.push((b, Assign(k)));
+            }
+            self.button([163., 608., 108., 38.], "Back", Cancel, EDGE);
+            return;
+        }
+        c.text([164., 103., 540., 42.], "Choose fans", 23., FG, true, LEFT);
         self.button([163., 608., 108., 38.], "Cancel", Cancel, EDGE);
         let Some(s) = a.scan.as_ref().filter(|s| s.ready) else {
             c.text(
                 [165., 193., 705., 44.],
-                "Reading temperatures, fan speeds and available controls…",
+                "Checking fans and temperature sensors…",
                 15.,
                 DIM,
                 false,
@@ -196,68 +256,83 @@ impl View<'_> {
             );
             return;
         };
+        let count = a.groups.picks.len();
+        let grouped = count > 1 || a.groups.picks.first().is_some_and(|p| s.fans[p.0].gpu);
         c.text(
-            [165., 148., 690., 25.],
-            &format!("CPU    {}", s.cpu),
-            14.,
+            [165., 147., 709., 25.],
+            "Choose up to eight fans. Give them the same curve to run them together.",
+            15.,
             DIM,
             false,
             LEFT,
         );
+        let board = s.cpu != "-";
         let gpu = s.gpu != "-";
-        c.text(
-            [165., 172., 690., 25.],
-            &format!(
-                "GPU    {}",
-                if gpu {
-                    &s.gpu
-                } else {
-                    "No compatible temperature sensor"
-                }
-            ),
-            14.,
-            DIM,
-            false,
-            LEFT,
-        );
-        self.button(
-            [166., 209., 151., 36.],
-            "CPU only",
-            Mode(false),
-            if a.gaming { EDGE } else { DEEP },
-        );
-        self.button(
-            [326., 209., 232., 36.],
-            "Hotter of CPU and GPU",
-            if gpu { Mode(true) } else { Nothing },
-            if a.gaming { DEEP } else { EDGE },
-        );
-        c.text(
-            [580., 209., 295., 36.],
-            CHANNELS[a.profiles.selected],
-            14.,
-            MINT,
-            true,
-            RIGHT,
-        );
+        if board {
+            c.text([165., 192., 122., 36.], "Board fans", 14., DIM, true, LEFT);
+            self.choice([278., 192., 87., 36.], "CPU", Mode(false), !a.gaming);
+            self.choice(
+                [371., 192., 212., 36.],
+                "Hotter of CPU / GPU",
+                if gpu { Mode(true) } else { Nothing },
+                a.gaming,
+            );
+        } else {
+            c.text(
+                [165., 190., 505., 36.],
+                "GPU fans follow their graphics card’s temperature.",
+                14.,
+                DIM,
+                false,
+                LEFT,
+            );
+        }
+        #[cfg(windows)]
+        if !a.machine.ready() && !crate::link::legacy() {
+            self.button(
+                [680., 191., 195., 36.],
+                "Enable board sensors",
+                SensorSetup,
+                EDGE,
+            )
+        }
         let start = 5 * a.page;
         for (j, f) in s.fans.iter().enumerate().skip(start).take(5) {
-            let y = 261. + (j - start) as f32 * 49.;
+            let y = 253. + (j - start) as f32 * 49.;
             let b = [163., y, 714., 44.];
-            c.rect(
-                b,
-                7.,
-                if a.fan == Some(j) {
-                    DEEP
-                } else if a.hover == Fan(j) {
-                    LIT
-                } else {
-                    EDGE
-                },
-            );
-            c.text([175., y, 427., 44.], &f.name, 14., FG, true, LEFT);
+            let slot = a.groups.group(j);
+            let on = slot.is_some();
+            let bg = if on {
+                DEEP
+            } else if a.hover == Fan(j) {
+                LIT
+            } else {
+                EDGE
+            };
+            c.rect(b, 8., bg);
+            let col = if on {
+                MINT
+            } else if f.writable() {
+                DIM
+            } else {
+                FAINT
+            };
+            c.rect([178., y + 13., 18., 18.], 5., col);
+            if on {
+                c.line(&[[182., y + 22.], [185., y + 25.], [192., y + 18.]], 2., BG)
+            } else {
+                c.rect([179.5, y + 14.5, 15., 15.], 3.5, bg)
+            }
             c.text(
-                [602., y, 122., 44.],
+                [211., y, 397., 44.],
+                &f.name,
+                14.,
+                if f.writable() { FG } else { DIM },
+                true,
+                LEFT,
+            );
+            c.text(
+                [606., y, 111., 44.],
                 &if f.rpm > 0 {
                     format!("{} RPM", f.rpm)
                 } else {
@@ -268,30 +343,48 @@ impl View<'_> {
                 false,
                 RIGHT,
             );
-            c.text(
-                [730., y, 134., 44.],
-                if f.writable() {
-                    "Control available"
-                } else {
-                    "Monitor only"
-                },
-                13.,
-                if f.writable() { MINT } else { GOLD },
-                true,
-                RIGHT,
-            );
             self.zones.push((b, Fan(j)));
+            if let Some(slot) = slot
+                && grouped
+                && f.writable()
+            {
+                self.button(
+                    [740., y + 5., 128., 34.],
+                    &format!("Curve {}   ›", slot + 1),
+                    GroupMenu(j),
+                    EDGE,
+                );
+            } else {
+                let (label, col) = if !f.writable() {
+                    ("Read only", FAINT)
+                } else if on {
+                    (CHANNELS[a.profiles.selected], MINT)
+                } else if f.gpu {
+                    ("GPU", BLUE)
+                } else {
+                    ("Board", DIM)
+                };
+                c.text([729., y, 130., 44.], label, 13., col, true, RIGHT);
+            }
         }
         let reason = match a.fan.map(|i| &s.fans[i]) {
-            None => "Choose a fan. Monitoring won’t change its speed.",
-            Some(f) if f.writable() => a.guide.device_advice(),
-            Some(f) => &f.reason,
+            Some(f) if !f.writable() => &f.reason,
+            _ if count == crate::worker::MAX_FANS => {
+                "Eight fans selected. Clear a checkmark to choose a different fan."
+            }
+            _ if grouped => {
+                "Click a curve number to change it. Shared curves follow the hottest selected temperature."
+            }
+            Some(_) => a.guide.device_advice(),
+            None => {
+                "Previewing a curve won’t change fan speeds. Leave pumps and unfamiliar fans alone."
+            }
         };
-        c.text([163., 511., 714., 36.], reason, 14., DIM, false, LEFT);
+        c.text([163., 506., 714., 36.], reason, 14., DIM, false, LEFT);
         let pages = s.fans.len().div_ceil(5);
         if pages > 1 {
             self.button(
-                [165., 556., 100., 33.],
+                [165., 552., 100., 33.],
                 "Previous",
                 if a.page > 0 {
                     Page(a.page - 1)
@@ -301,7 +394,7 @@ impl View<'_> {
                 EDGE,
             );
             self.button(
-                [273., 556., 84., 33.],
+                [273., 552., 84., 33.],
                 "Next",
                 if a.page + 1 < pages {
                     Page(a.page + 1)
@@ -311,7 +404,7 @@ impl View<'_> {
                 EDGE,
             );
             c.text(
-                [366., 556., 149., 33.],
+                [366., 552., 149., 33.],
                 &format!("{} of {pages}", a.page + 1),
                 14.,
                 DIM,
@@ -319,14 +412,92 @@ impl View<'_> {
                 LEFT,
             );
         }
+        c.text(
+            [640., 551., 232., 33.],
+            &format!("{count} selected"),
+            14.,
+            if count > 0 { MINT } else { DIM },
+            true,
+            RIGHT,
+        );
         self.button(
             [675., 608., 202., 38.],
-            "Monitor this fan",
-            if a.fan.is_some() { Monitor } else { Nothing },
+            if count > 1 {
+                "Preview fans"
+            } else {
+                "Preview fan"
+            },
+            if count > 0 { Monitor } else { Nothing },
             MINT,
         );
     }
-
+    fn confirm_fans(&mut self) {
+        let (a, c) = (self.a, self.c);
+        let Some(l) = &a.link else { return };
+        let shift = (8 - l.targets.len()) as f32 * 19.5;
+        let b = [149., 56. + shift, 742., 642. - 2. * shift];
+        self.panel(b);
+        self.zones.push((b, Nothing));
+        c.text(
+            [179., 77. + shift, 660., 41.],
+            "Enable fan control?",
+            24.,
+            FG,
+            true,
+            LEFT,
+        );
+        c.text(
+            [179., 124. + shift, 668., 30.],
+            "Check every fan below. Pumps and unknown connections must stay off this list.",
+            15.,
+            GOLD,
+            false,
+            LEFT,
+        );
+        for (j, t) in l.targets.iter().enumerate() {
+            let y = 166. + shift + j as f32 * 39.;
+            c.text([179., y, 361., 36.], &t.fan.name, 14., FG, true, LEFT);
+            c.text(
+                [544., y, 123., 36.],
+                &format!("{} RPM", t.sample.rpm),
+                14.,
+                DIM,
+                false,
+                RIGHT,
+            );
+            c.text(
+                [686., y, 165., 36.],
+                &format!("Curve {}", t.group + 1),
+                14.,
+                MINT,
+                true,
+                RIGHT,
+            );
+            c.rect([179., y + 37., 673., 1.], 0., LINE);
+        }
+        for (j,line) in [
+            "I verified these fans can run at 40% and no other app is controlling them.",
+            "They start at full speed. Heat protection reaches 100% at 83°C.",
+            "Esc restores automatic control for all selected fans. A driver crash may require a reboot.",
+        ].iter().enumerate(){
+            c.text([179.,483.-shift+j as f32*30.,680.,28.],line,14.,DIM,false,LEFT);
+        }
+        c.text(
+            [179., 581. - shift, 675., 30.],
+            "Applies to this session only. Your startup settings stay separate.",
+            14.,
+            FG,
+            true,
+            LEFT,
+        );
+        self.button([179., 630. - shift, 112., 40.], "Back", Cancel, EDGE);
+        self.button(
+            [649., 630. - shift, 202., 40.],
+            "Confirm & enable",
+            if l.can_arm() { Arm } else { Nothing },
+            MINT,
+        );
+    }
     fn updates(&mut self) {
         let (a, c) = (self.a, self.c);
         let updates = &a.updates;
@@ -509,6 +680,10 @@ impl View<'_> {
         }
         if a.modal == Modal::Devices {
             self.devices();
+            return;
+        }
+        if a.modal == Modal::Arm && a.slot().is_some() {
+            self.confirm_fans();
             return;
         }
         let panel = [212., 157., 616., 430.];

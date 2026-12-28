@@ -37,6 +37,11 @@ pub enum Action {
     Connect,
     Cancel,
     Fan(usize),
+    GroupMenu(usize),
+    Assign(usize),
+    Focus(usize),
+    #[cfg(windows)]
+    SensorSetup,
     Mode(bool),
     Page(usize),
     Monitor,
@@ -109,6 +114,7 @@ pub struct App {
     pub link: Option<Link>,
     pub scan: Option<link::Scan>,
     pub fan: Option<usize>,
+    pub groups: crate::groups::Groups,
     pub page: usize,
     pub gaming: bool,
     pub rpm: u32,
@@ -149,6 +155,7 @@ impl App {
             link: None,
             scan: None,
             fan: None,
+            groups: crate::groups::Groups::new(saved.curves[saved.selected]),
             page: 0,
             gaming: false,
             rpm: 0,
@@ -288,13 +295,40 @@ impl App {
     pub fn header(&self) -> &str {
         self.link
             .as_ref()
-            .map_or(CHANNELS[self.profiles.selected], |l| l.fan.name.as_str())
+            .map_or(CHANNELS[self.profiles.selected], |l| {
+                l.targets[self.groups.focus].fan.name.as_str()
+            })
     }
     pub fn curve(&self) -> Curve {
+        if let Some(slot) = self.slot() {
+            return self.groups.curve(slot);
+        }
         self.profiles.curves[self.profiles.selected]
     }
+    pub fn slot(&self) -> Option<usize> {
+        self.link
+            .as_ref()
+            .filter(|l| l.grouped())
+            .map(|l| l.targets[self.groups.focus].group)
+    }
+    fn edit_curve(&mut self) -> &mut Curve {
+        if let Some(slot) = self.slot() {
+            return self.groups.edit(slot);
+        }
+        &mut self.profiles.curves[self.profiles.selected]
+    }
+    fn focused_reading(&mut self) {
+        if let Some(link) = &self.link
+            && link.reads > 0
+        {
+            let t = &link.targets[self.groups.focus];
+            self.latest = Some(self.groups.controllers[t.group].reading);
+            self.rpm = t.sample.rpm;
+            self.applied = t.sample.applied;
+        }
+    }
     pub fn dirty(&self) -> bool {
-        self.profiles != self.saved
+        self.profiles != self.saved || self.groups.dirty()
     }
     pub fn active(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.armed)
@@ -381,6 +415,8 @@ impl App {
             if let Err(e) = scan.poll() {
                 self.scan = None;
                 self.error(e);
+            } else if scan.ready && scan.gpu == "-" {
+                self.gaming = false;
             }
             return;
         }
@@ -410,6 +446,11 @@ impl App {
             self.last.elapsed().as_secs_f32()
         };
         self.last = Instant::now();
+        if link.grouped() {
+            self.groups.tick(link, dt)?;
+            self.focused_reading();
+            return Ok(());
+        }
         self.rpm = s.rpm;
         self.applied = s.applied;
         let r = self.ctl.tick(&curve, s.raw, dt)?;
@@ -425,7 +466,9 @@ impl App {
         self.modal = Modal::None;
         self.message.clear();
         let was_active = link.armed;
+        let count = link.targets.len();
         let result = link.stop();
+        self.groups.reset();
         #[cfg(windows)]
         if let Some(guard) = self.startup.guard.take() {
             guard.note(&format!(
@@ -435,6 +478,8 @@ impl App {
         self.restart();
         if let Err(e) = result {
             self.error(e)
+        } else if was_active && count > 1 {
+            self.message = format!("Original settings restored for {count} fans.");
         } else if was_active {
             self.message = "Original fan setting restored.".into()
         }
@@ -445,7 +490,6 @@ impl App {
     }
     pub fn action(&mut self, act: Action) {
         use Action::*;
-        let i = self.profiles.selected;
         self.hover = Nothing;
         if self.updates.restarting() && act != Disconnect {
             return;
@@ -513,6 +557,15 @@ impl App {
                 _ => return,
             }
         }
+        if self.modal == Modal::Devices && self.groups.menu.is_some() {
+            match act {
+                Assign(slot) => self.groups.select(slot),
+                Cancel => self.groups.menu = None,
+                _ => return,
+            }
+            self.zones.clear();
+            return;
+        }
         match act {
             Guide(Command::Open) if self.guide_available() => {
                 self.drag = Nothing;
@@ -536,7 +589,11 @@ impl App {
                 self.hub.nav(crate::hub::Nav::Rescan)
             }
             #[cfg(windows)]
-            Startup if self.modal == Modal::None && !self.updates.installing() => {
+            Startup
+                if self.modal == Modal::None
+                    && !self.updates.installing()
+                    && self.slot().is_none() =>
+            {
                 if let Err(e) = crate::startup::toggle(self) {
                     self.message = e;
                 }
@@ -562,6 +619,13 @@ impl App {
                 self.message.clear();
                 self.restart();
             }
+            Save if !self.active() && self.slot().is_some() => {
+                if let Err(e) = self.groups.save(self.link.as_ref().unwrap()) {
+                    self.error(format!("Could not save fan curves. {e}"));
+                } else {
+                    self.message = "Curves and fan assignments saved.".into()
+                }
+            }
             Save if !self.active() => {
                 if let Err(e) = profile::save(&self.profiles) {
                     self.error(format!("Could not save settings. {e}"))
@@ -570,6 +634,7 @@ impl App {
                     self.message = "Profiles saved on this PC.".into();
                 }
             }
+            Revert if !self.active() && self.slot().is_some() => self.groups.revert(),
             Revert if !self.active() => {
                 if self.link.is_none() {
                     self.profiles = self.saved;
@@ -583,7 +648,7 @@ impl App {
                 }
             }
             Preset(p) if !self.active() => {
-                self.profiles.curves[i] = Curve::preset(p);
+                *self.edit_curve() = Curve::preset(p);
                 self.message.clear();
                 self.selected = Nothing;
                 if self.link.is_none() {
@@ -601,7 +666,7 @@ impl App {
             }
             Connect if self.guide_available() => {
                 self.machine = crate::machine();
-                if self.machine.ready() {
+                if self.machine.ready() || cfg!(windows) && !link::legacy() {
                     self.start_scan(link::adapter());
                 } else {
                     #[cfg(windows)]
@@ -612,27 +677,57 @@ impl App {
                     self.error("Fan controls are unavailable. Check your hardware and permissions on Sensors.".into());
                 }
             }
+            #[cfg(windows)]
+            SensorSetup
+                if self.modal == Modal::Devices && !self.machine.ready() && !link::legacy() =>
+            {
+                self.scan = None;
+                self.modal = Modal::None;
+                crate::access::show(self, crate::access::Origin::Curves)
+            }
+            Focus(n)
+                if self.editing()
+                    && self
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| l.grouped() && n < l.targets.len()) =>
+            {
+                self.groups.focus = n;
+                self.selected = Nothing;
+                self.drag = Nothing;
+                self.focused_reading();
+                self.zones.clear();
+            }
+            GroupMenu(id) if self.modal == Modal::Devices && self.groups.group(id).is_some() => {
+                self.groups.menu = Some(id);
+                self.zones.clear()
+            }
             Fan(id)
                 if self
                     .scan
                     .as_ref()
                     .is_some_and(|s| s.ready && id < s.fans.len()) =>
             {
-                self.fan = Some(id)
+                self.groups.toggle(self.scan.as_ref().unwrap(), id);
+                self.fan = Some(id);
+                self.zones.clear();
             }
             Page(page) if self.scan.is_some() => {
                 self.page = page;
+                self.zones.clear();
                 self.fan = None;
             }
             Mode(on) if self.scan.as_ref().is_some_and(|s| !on || s.gpu != "-") => self.gaming = on,
             Monitor
-                if self.modal == Modal::Devices && self.scan.is_some() && self.fan.is_some() =>
+                if self.modal == Modal::Devices
+                    && self.scan.is_some()
+                    && !self.groups.picks.is_empty() =>
             {
                 match self
                     .scan
                     .take()
                     .unwrap()
-                    .open(self.fan.unwrap(), self.gaming)
+                    .open_many(&self.groups.picks, self.gaming)
                 {
                     Ok(l) => {
                         self.link = Some(l);
@@ -648,6 +743,7 @@ impl App {
             Arm if self.modal == Modal::Arm && self.link.as_ref().is_some_and(Link::can_arm) => {
                 self.modal = Modal::None;
                 self.link.as_mut().unwrap().armed = true;
+                self.groups.takeover();
                 self.ctl = Controller::takeover();
                 self.selected = Nothing;
                 self.message.clear();
@@ -662,7 +758,8 @@ impl App {
             Ok(scan) => {
                 self.scan = Some(scan);
                 self.page = 0;
-                self.gaming = false;
+                self.groups.begin(self.curve());
+                self.gaming = self.groups.gaming();
                 self.fan = None;
                 self.drag = Action::Nothing;
                 self.zones.clear();
@@ -687,8 +784,9 @@ impl App {
         if self.active() || !self.editing() {
             return;
         }
-        let curve = &mut self.profiles.curves[self.profiles.selected];
-        match self.drag {
+        let drag = self.drag;
+        let curve = self.edit_curve();
+        match drag {
             Action::Point(i) => {
                 let [left, top, w, h] = PLOT;
                 let t = (30. + 60. * (x - left) / w).round() as u8;
@@ -712,8 +810,9 @@ impl App {
         if self.active() || !self.editing() {
             return;
         }
-        let c = &mut self.profiles.curves[self.profiles.selected];
-        match self.selected {
+        let selected = self.selected;
+        let c = self.edit_curve();
+        match selected {
             Action::Point(i) => {
                 let [x, y] = c.points[i];
                 c.edit(i, x.saturating_add_signed(dx), y.saturating_add_signed(dy));

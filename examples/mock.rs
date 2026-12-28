@@ -7,22 +7,38 @@ use worker::{Hardware, Result};
 struct Mock;
 impl Hardware for Mock {
     fn describe(&self) -> String {
-        "T\tTest CPU\tGPU\nF\t0\tCPU_FAN\t900\t-\nF\t1\tGPU fan\t990\tMonitoring only\nREADY".into()
+        "T\tTest CPU\tGPU\nF\t0\tCPU_FAN\t900\t-\nF\t1\tGPU fan\t990\tMonitoring only\nF\t2\tSYS_FAN2\t850\t-\nG\t3\tRTX 3080 / fan 1\t2850\t-\nG\t4\tRTX 3080 / fan 2\t2990\t-\nF\t5\tCPU_OPT\t2700\tProtected pump\nREADY".into()
     }
     fn select(&self, index: usize, _: bool) -> Result<()> {
-        if index > 1 {
+        if index > 5 {
             return Err("Unknown fan".into());
         }
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
         Ok((
-            if gaming { 79000 } else { 53000 },
-            if index == 0 { 900 } else { 990 },
+            if index >= 3 {
+                67000
+            } else if gaming {
+                79000
+            } else {
+                53000
+            },
+            [900, 990, 850, 2850, 2990, 2700][index],
         ))
     }
+    fn writable(&self, index: usize) -> Result<()> {
+        if matches!(index, 0 | 2..=4) {
+            Ok(())
+        } else {
+            Err("Read-only fan".into())
+        }
+    }
+    fn graphics_fan(&self, index: usize) -> bool {
+        matches!(index, 3 | 4)
+    }
     fn apply(&mut self, index: usize, _: u32) -> Result<()> {
-        if index != 0 {
+        if self.writable(index).is_err() {
             return Err("Read-only fan".into());
         }
         Ok(())
