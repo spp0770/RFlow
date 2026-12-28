@@ -425,9 +425,9 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    #[ignore = "Uses only the mock executable compiled by Build.ps1"]
+    #[ignore = "Build the Rust mock with cargo build --example mock first"]
     fn gaming_selection_cannot_arm_a_monitor_only_output() {
-        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
         let mut a = App::new();
         a.scan = Some(link::Scan::spawn(fake).unwrap());
         a.modal = Modal::Devices;
@@ -455,9 +455,9 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    #[ignore = "Uses only the mock executable compiled by Build.ps1"]
+    #[ignore = "Build the Rust mock with cargo build --example mock first"]
     fn full_session_with_fake_fan() {
-        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
         let mut a = App::new();
         a.profiles = Profiles::default();
         a.link = Some(Link::spawn(0, fake).unwrap());

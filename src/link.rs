@@ -7,10 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn legacy() -> bool {
+    cfg!(windows) && std::env::args_os().nth(1).is_some_and(|s| s == "--legacy")
+}
 pub fn adapter() -> PathBuf {
     let path = std::env::current_exe().unwrap();
     #[cfg(windows)]
-    let path = path.with_file_name("hardware").join("RFlow.Adapter.exe");
+    if legacy() {
+        return path.with_file_name("hardware").join("RFlow.Adapter.exe");
+    }
     path
 }
 
@@ -272,9 +277,9 @@ mod tests {
     use super::*;
     #[test]
     #[cfg(windows)]
-    #[ignore = "Build.ps1 compiles the mock .NET adapter first"]
+    #[ignore = "Build the Rust mock with cargo build --example mock first"]
     fn pipe_roundtrip() {
-        let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
+        let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
         let mut link = Link::spawn(0, exe).unwrap();
         for expected in [0, 0, 0, 100, 51] {
             let sample = loop {

@@ -24,28 +24,34 @@ thread_local! {
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const TRAY: u32 = WM_APP + 10;
 
-pub fn machine() -> Machine {
-    fn value(path: *const u16, key: *const u16) -> String {
-        let mut buf = [0u16; 256];
-        let mut len = size_of::<[u16; 256]>() as u32;
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                path,
-                key,
-                RRF_RT_REG_SZ,
-                null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            return String::new();
-        }
-        String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
-            .trim()
-            .to_owned()
+fn value(path: *const u16, key: *const u16) -> String {
+    let mut buf = [0u16; 256];
+    let mut len = size_of::<[u16; 256]>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path,
+            key,
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return String::new();
     }
+    String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
+        .trim()
+        .to_owned()
+}
+pub fn board_vendor() -> String {
+    value(
+        w!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+        w!("BaseBoardManufacturer"),
+    )
+}
+pub fn machine() -> Machine {
     Machine {
         board: value(
             w!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
@@ -59,10 +65,11 @@ pub fn machine() -> Machine {
             w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PawnIO"),
             w!("DisplayVersion"),
         ),
-        installed: link::adapter().exists()
-            && link::adapter()
-                .with_file_name("LibreHardwareMonitorLib.dll")
-                .exists(),
+        installed: !link::legacy()
+            || link::adapter().exists()
+                && link::adapter()
+                    .with_file_name("LibreHardwareMonitorLib.dll")
+                    .exists(),
         admin: unsafe { IsUserAnAdmin() != 0 },
     }
 }

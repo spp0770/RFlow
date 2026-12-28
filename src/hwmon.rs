@@ -1,15 +1,11 @@
 //! Linux adapter. No direct port access or module loading. Hold opened attributes throughout
 //! the session so a removed device cannot silently become a different hwmonN.
+use crate::worker::{self, Hardware, Result};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, Read, Seek, Write},
+    io::{Read, Seek, Write},
     path::Path,
-    sync::mpsc,
-    time::{Duration, Instant},
 };
-
-type Result<T> = std::result::Result<T, String>;
-const TIMEOUT: Duration = Duration::from_millis(2200);
 
 fn text(p: &Path) -> String {
     fs::read_to_string(p)
@@ -321,6 +317,8 @@ impl Inventory {
         }
         Ok(inv)
     }
+}
+impl Hardware for Inventory {
     fn describe(&self) -> String {
         let labels = |s: &[(String, File)]| {
             s.iter()
@@ -344,131 +342,48 @@ impl Inventory {
         lines.push_str("READY");
         lines
     }
-    fn serve(
-        &mut self,
-        open: &str,
-        mut read: impl FnMut() -> Result<Option<String>>,
-        mut send: impl FnMut(String) -> Result<()>,
-    ) -> Result<()> {
-        let args: Vec<_> = open.split_whitespace().collect();
-        let ["OPEN", index, mix @ ("0" | "1")] = args.as_slice() else {
-            return Err("Invalid sensor request".into());
-        };
-        let fan = self
-            .fans
-            .get_mut(index.parse::<usize>().map_err(|_| "Invalid fan")?)
-            .ok_or("Unknown fan")?;
-        if *mix == "1" && self.gpu.is_empty() {
+    fn select(&self, index: usize, gaming: bool) -> Result<()> {
+        if index >= self.fans.len() {
+            return Err("Unknown fan".into());
+        }
+        if gaming && self.gpu.is_empty() {
             return Err("GPU unavailable".into());
         }
-        let mut sensors = self
+        Ok(())
+    }
+    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+        let mut raw = 0;
+        for (_, file) in self
             .cpu
             .iter_mut()
-            .chain(self.gpu.iter_mut().filter(|_| *mix == "1"))
-            .collect::<Vec<_>>();
-        let mut healthy = 0u32;
-        let mut active = false;
-        let mut last = Instant::now();
-        let mut wall = std::time::SystemTime::now();
-        let result = (|| {
-            while let Some(cmd) = read()? {
-                if cmd == "STOP" {
-                    break;
-                }
-                // Wall time also detects suspend on Linux, where CLOCK_MONOTONIC pauses.
-                if last.elapsed() > TIMEOUT || wall.elapsed().map_or(true, |d| d > TIMEOUT) {
-                    return Err("Controller heartbeat expired".into());
-                }
-                last = Instant::now();
-                wall = std::time::SystemTime::now();
-                let mut raw = 0u32;
-                for (_, file) in &mut sensors {
-                    let t = value(file)?;
-                    if !(10000..=115000).contains(&t) {
-                        return Err("Invalid temperature".into());
-                    }
-                    raw = raw.max(t);
-                }
-                let rpm = match &mut fan.speed {
-                    Some(f) => value(f)?,
-                    None => 0,
-                };
-                let spinning = (150..=10000).contains(&rpm);
-                let mut duty = 0;
-                if cmd == "READ" && !active {
-                    healthy = if spinning { healthy + 1 } else { 0 };
-                } else if let Some(s) = cmd.strip_prefix("SET ")
-                    && healthy >= 3
-                    && spinning
-                {
-                    let n = s.parse::<u32>().map_err(|_| "Invalid duty")?;
-                    if !(40..=100).contains(&n) || last.elapsed() > Duration::from_secs(1) {
-                        return Err("Invalid or stale request".into());
-                    }
-                    let hw = fan.control.as_mut().map_err(|e| e.clone())?;
-                    hw.check()?;
-                    let floor = if !active || raw >= 83000 {
-                        100
-                    } else if raw >= 80000 {
-                        90
-                    } else if raw >= 78000 {
-                        75
-                    } else {
-                        40
-                    };
-                    duty = n.max(floor);
-                    hw.set(duty)?;
-                    active = true;
-                } else {
-                    return Err("Fan stalled or invalid control request".into());
-                }
-                send(format!("S {:.3} {rpm} {duty}", raw as f32 / 1000.))?;
+            .chain(self.gpu.iter_mut().filter(|_| gaming))
+        {
+            let t = value(file)?;
+            if !(10000..=115000).contains(&t) {
+                return Err("Invalid temperature".into());
             }
-            Ok(())
-        })();
-        if let Ok(ref mut output) = fan.control {
+            raw = raw.max(t);
+        }
+        let rpm = match &mut self.fans[index].speed {
+            Some(f) => value(f)?,
+            None => 0,
+        };
+        Ok((raw, rpm))
+    }
+    fn apply(&mut self, index: usize, duty: u32) -> Result<()> {
+        let hw = self.fans[index].control.as_mut().map_err(|e| e.clone())?;
+        hw.check()?;
+        hw.set(duty)
+    }
+    fn restore(&mut self, index: usize) -> Result<()> {
+        if let Ok(ref mut output) = self.fans[index].control {
             output.restore()?;
         }
-        result
-    }
-}
-
-pub fn run(list: bool) -> Result<()> {
-    let result = (|| {
-        let mut inv = Inventory::discover(Path::new("/sys/class/hwmon"))?;
-        println!("{}", inv.describe());
-        if list {
-            return Ok(());
-        }
-        let (tx, rx) = mpsc::sync_channel(2);
-        std::thread::spawn(move || {
-            for line in io::stdin().lock().lines().map_while(io::Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let receive = |limit| match rx.recv_timeout(limit) {
-            Ok(cmd) => Ok(Some(cmd)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
-            Err(_) => Err("Controller heartbeat expired".to_string()),
-        };
-        let Some(open) = receive(Duration::from_secs(120))? else {
-            return Ok(());
-        };
-        inv.serve(
-            &open,
-            || receive(TIMEOUT),
-            |msg| writeln!(io::stdout(), "{msg}").map_err(|e| e.to_string()),
-        )?;
-        let _ = writeln!(io::stdout(), "DONE");
         Ok(())
-    })();
-    if let Err(e) = &result {
-        let _ = writeln!(io::stdout(), "ERROR {e}");
     }
-    result
 }
-
+pub fn run(list: bool) -> Result<()> {
+    worker::run(Inventory::discover(Path::new("/sys/class/hwmon")), list)
+}
 #[cfg(test)]
 mod tests;

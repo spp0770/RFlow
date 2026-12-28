@@ -696,7 +696,9 @@ impl View<'_> {
                     row(
                         3.,
                         "Hardware adapter",
-                        if m.installed {
+                        if !crate::link::legacy() {
+                            "Built-in Rust worker"
+                        } else if m.installed {
                             "LibreHardwareMonitor 0.9.6"
                         } else {
                             "Missing"
@@ -720,13 +722,13 @@ impl View<'_> {
                         if m.admin { FG } else { GOLD },
                     );
                     let hint = if !m.installed {
-                        "Run Get-Hardware.ps1 in the RFlow folder to prepare the adapter."
+                        "Legacy adapter missing. Reopen RFlow without --legacy."
                     } else if m.driver.is_empty() {
                         "Install PawnIO, then reopen RFlow as administrator to read sensors."
                     } else if !m.admin {
                         "Close RFlow, then right-click RFlow.exe and run as administrator."
                     } else {
-                        "Close other fan controllers first. CPU_OPT and pumps are excluded."
+                        "Close other fan controllers. Verify the header before taking control."
                     };
                     line(481., hint, GOLD);
                 }

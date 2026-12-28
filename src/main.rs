@@ -3,9 +3,12 @@ mod app;
 mod link;
 mod profile;
 mod view;
+mod worker;
 
 #[cfg(windows)]
 mod paint;
+#[cfg(windows)]
+mod pawn;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -23,7 +26,23 @@ mod hwmon;
 
 #[cfg(windows)]
 fn main() {
-    windows::run()
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|v| v.to_str())
+    {
+        Some("--discover") => {
+            let _ = pawn::run(false);
+        }
+        Some("--list") => {
+            if pawn::run(true).is_err() {
+                std::process::exit(1);
+            }
+        }
+        Some("--list-gpus") => pawn::list_gpus(),
+        Some("--legacy") | None => windows::run(),
+        _ => std::process::exit(2),
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -187,3 +187,59 @@ fn competing_writer_is_rejected() {
     assert!(err.contains("lock"));
     assert_eq!(lab.state(), ("5".into(), "160".into()));
 }
+
+#[test]
+fn worker_enforces_thermal_hysteresis_without_ui() {
+    let lab = Lab::new();
+    let mut inv = lab.scan();
+    let mut input = [
+        53000, 53000, 53000, 53000, 78000, 80000, 83000, 76000, 75999,
+    ]
+    .into_iter()
+    .enumerate();
+    let mut applied = vec![];
+    inv.serve(
+        "OPEN 0 0",
+        || {
+            let Some((i, temp)) = input.next() else {
+                return Ok(None);
+            };
+            lab.put("hwmon4/temp1_input", &temp.to_string());
+            Ok(Some(if i < 3 { "READ" } else { "SET 42" }.into()))
+        },
+        |line| {
+            applied.push(
+                line.split_whitespace()
+                    .last()
+                    .unwrap()
+                    .parse::<u32>()
+                    .unwrap(),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(applied, [0, 0, 0, 100, 75, 90, 100, 100, 42]);
+    assert_eq!(lab.state(), ("5".into(), "255".into()));
+}
+
+#[test]
+fn invalid_command_or_lost_reply_restores_after_takeover() {
+    for fault in ["SET 39", "SET 101", "SET -1", "READ", "UNKNOWN", "pipe"] {
+        let lab = Lab::new();
+        let mut inv = lab.scan();
+        let mut input = ["READ", "READ", "READ", "SET 60", fault].into_iter();
+        let result = inv.serve(
+            "OPEN 0 0",
+            || Ok(input.next().map(String::from)),
+            |msg| {
+                if fault == "pipe" && msg.ends_with(" 100") {
+                    return Err("Broken pipe".into());
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(lab.state(), ("5".into(), "255".into()));
+    }
+}

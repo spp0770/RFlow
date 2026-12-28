@@ -20,14 +20,32 @@ A lightweight fan-curve editor for Windows and Linux. Smooth short CPU spikes, r
 
 | Platform | Monitoring | Eligible outputs |
 | --- | --- | --- |
-| Windows x64 | LibreHardwareMonitor CPU package, Core Max, CPU Cores, Tctl/Tdie and GPU Core sensors when present | Super I/O channels whose fan and control indexes and normalized labels match on the same controller |
+| Windows x64 | AMD Tctl or Intel package temperature, WDDM GPU telemetry, selected ITE and Nuvoton tachometers | Exact board, controller and header matches in the [native map](src/pawn/fan.rs) with recognized automatic modes |
 | Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing writable numbered PWM and mode files in a recognized automatic mode |
 
 **Monitor only** means RFlow will decline writes. Reasons include missing PWM access, conflicting names, an existing manual setting on Linux or a reserved header. Many laptops, USB hubs, embedded controllers, virtual machines and vendor-specific boards restrict access. Drivers can expose generic names or number fan and PWM channels differently. A matching number alone cannot confirm physical wiring. Never use an unidentified header or a pump.
 
 ### Windows
 
-Use a trusted folder on 64-bit Windows 10 or 11. Run `./Get-Hardware.ps1` from PowerShell as a normal user in the extracted folder. It checks the SHA-256 of [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) and compiles the optional adapter with the Windows .NET Framework compiler. Skip this if you built with Build.ps1. Install the official signed [PawnIO driver](https://pawnio.eu/) separately, then run RFlow as administrator for live access. RFlow does not install drivers or services. The preview executables are unsigned.
+On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. No .NET runtime, PowerShell setup, monitoring application, service installation or external hardware DLL is required by the default build. The preview executable is unsigned.
+
+1. Extract the ZIP into a trusted folder. Run RFlow normally to test the curves in simulation.
+2. For CPU and motherboard access, install the official **signed** [PawnIO driver](https://pawnio.eu/) once. RFlow embeds the [signed hardware modules](vendor/pawnio) and leaves driver installation to you.
+3. Close competing controllers and reopen RFlow as administrator. Use **Connect hardware** and compare the readings with the firmware and your wiring before considering control. Scanning selects configuration devices and register banks but never changes fan settings.
+
+**Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories live sensors with PawnIO. Each F row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
+
+The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. Gaming mode uses the hottest reading across the CPU and reporting adapters. If a selected temperature disappears, the worker ends the session and attempts to restore control.
+
+| Native Windows controller | Boards eligible for control | Eligible headers |
+| --- | --- | --- |
+| IT8696E | Gigabyte X870 AORUS ELITE WIFI7 including ICE, X870E AORUS PRO including ICE, X870E AORUS XTREME AI TOP | CPU_FAN and SYS_FAN1–3 |
+| IT8689E | Selected Gigabyte B650, B650M, B650E, X670E, Z690 and Z790 models listed in [fan.rs](src/pawn/fan.rs) | CPU_FAN and SYS_FAN1–2, plus SYS_FAN3 where mapped as a fan only |
+| NCT6799D or NCT6701D | ASUS PRIME B650-PLUS or PRIME X870-P respectively | CPU_FAN and CHA_FAN1–3 |
+
+These are candidate routes based on [published motherboard mappings](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs). They have been tested with simulated registers. Hardware revisions and wiring still need physical verification. Unmapped channels, auxiliary Gigabyte controllers, pump headers, CPU_OPT and firmware locks are never enabled by the native Windows worker. RPM monitoring may still be available on [other chips](src/pawn/lpc.rs).
+
+**Optional compatibility mode** is for users with the older [v0.2.0 adapter](https://github.com/spp0770/RFlow/releases/tag/v0.2.0). If you need its broader discovery, prepare that version separately using its instructions, place its trusted `hardware` folder next to the new executable, and launch `RFlow.exe --legacy`. This explicitly runs the old .NET and LibreHardwareMonitor worker with its own matching rules. It is never downloaded or launched automatically. Always verify its header labels independently.
 
 ### Linux
 
@@ -41,14 +59,14 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 
 - Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit your processor and cooler.
 - After three healthy readings, **Enable control** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
-- Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. Linux checks for time gaps on resume.
+- Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
 
 ## Quiet profile
 
 Every 500 ms the controller takes the median of three temperature readings and applies a seven-second exponential filter. It interpolates six curve points and limits changes to five percentage points per second going up and two going down. After an increase, it waits eight seconds before slowing down. A one-point deadband reduces small downward corrections.
 
-Raw heat overrides acoustic settings. These are fixed RFlow defaults, not hardware-specific limits. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Other thresholds may be unavailable.
+Raw heat overrides acoustic settings. These are fixed RFlow defaults, not hardware-specific limits. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Native Windows does the same for an Intel thermal target below 89°C. Other thresholds may be unavailable.
 
 | Raw temperature | Minimum requested duty |
 | --- | --- |
@@ -61,7 +79,7 @@ Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow
 
 ## Build and test
 
-Use current stable Rust. On Windows use MSVC, Visual Studio C++ Build Tools, the Windows SDK and .NET Framework 4.8. On Debian or Ubuntu install `build-essential pkg-config libsdl2-dev libcairo2-dev`.
+Use current stable Rust. On Windows use the MSVC Rust toolchain, Visual Studio C++ Build Tools and the Windows SDK. On Debian or Ubuntu install `build-essential pkg-config libsdl2-dev libcairo2-dev`.
 
 ```sh
 cargo build --release --locked
@@ -69,10 +87,10 @@ cargo test --locked
 cargo run --release --example bench
 ```
 
-On Windows, `./Build.ps1` prepares the local app with its optional hardware adapter, runs the mock adapter and pipe tests, and produces the lightweight zip. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
+On Windows, `./Build.ps1` checks the pinned modules, runs all tests including a Rust pipe fixture, and produces the portable ZIP. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
 
-The controller, UI state and protocol are shared Rust code. Windows uses Win32/GDI+ with an optional C# hardware helper. Linux runs a separate Rust hwmon worker. No embedded browser or telemetry.
+The controller, UI state and protocol are shared Rust code. Both systems run a second copy of the same executable during live monitoring. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. No embedded browser or telemetry.
 
 ## License
 
-RFlow is [MIT licensed](LICENSE). The optional [LibreHardwareMonitor library](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6) is distributed by its authors under MPL 2.0. Its dependencies and [PawnIO](https://github.com/namazso/PawnIO) retain their own licenses.
+RFlow’s own code is [MIT licensed](LICENSE). The unmodified [PawnIO modules](vendor/pawnio) are LGPL-2.1-or-later. Their sources, headers, license and rebuild instructions are included in this repository. The separately installed [PawnIO driver](https://github.com/namazso/PawnIO) and the optional legacy adapter’s dependencies retain their own licenses.
