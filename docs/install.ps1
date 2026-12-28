@@ -3,9 +3,9 @@
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $version = 'v0.7.0'
-    $archiveHash = 'BA10671E606FCDAB9DA119A048422E62EE9CD3BAAC23C83B854EC62E3418C0BC'
-    $appHash = '3407676727D123C6819E43F798254B722AF7837BF49E42E1F5724FDC8EF0BBF5'
+    $version = 'v0.8.0'
+    $archiveHash = '402956CB3F934C8FC10C1F927F47F2A50F4777876B899F1B6C9ED70A007A3889'
+    $appHash = 'CC2EBB5B1D6B7811915730D3AAE256CECD43F8C0EB667AF0E311A4F8AAC9F32D'
     $url = "https://github.com/spp0770/RFlow/releases/download/$version/RFlow-$version-windows-x64.zip"
 
     if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or

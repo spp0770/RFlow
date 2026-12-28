@@ -4,16 +4,16 @@
 install_rflow() (
     set -eu
     fail() { printf '%s\n' "$*" >&2; exit 1; }
-    version=v0.7.0
+    version=v0.8.0
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64)
             arch=x64
-            digest=926549ec8660d21994667bc174045e8b907d530b8fa8abb330727c661ab69e30
-            app_hash=a48ad127945d6779ea9cdb17874f66dd81852439ccc535d973d4d231ed354bd3 ;;
+            digest=1b410309de5e3e2fde85ea079b94ba47178213feb09a849b883d6c171df8a9fd
+            app_hash=3110999a82a06567487e7b56580cf063b6896c4a55c9aec0c8838d6800119bc9 ;;
         Linux-aarch64|Linux-arm64)
             arch=arm64
-            digest=41a4c45646c8218811019d9a68b752de30628497e36c6fbfa037e5d5743f6acb
-            app_hash=323fbc566473644c51168aae19326d5c3dd7b558848b5a3baa1dbf795224947f ;;
+            digest=f9a0c4a7aa8d6c1732bc17056aec5bd84251abb52b48705fc4f8787659fe943b
+            app_hash=326d5737fb485faea421c8370f875fe2ded50ff94571ca1cf308e27e6501f39b ;;
         *) fail "Use this installer on Linux x86_64 or ARM64." ;;
     esac
     [ "$(id -u)" != 0 ] || fail "Run as your desktop user, without sudo."

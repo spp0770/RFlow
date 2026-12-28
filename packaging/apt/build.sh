@@ -2,7 +2,7 @@
 # Run from the repository root with dpkg-dev, apt-utils, curl and desktop-file-utils.
 set -euo pipefail
 export LC_ALL=C SOURCE_DATE_EPOCH=1798416000
-version=0.7.0
+version=0.8.0
 base=https://github.com/spp0770/RFlow/releases/download/v$version
 out=$PWD/dist/apt
 test ! -e "$out" || { echo "Use a clean output directory ($out)" >&2; exit 1; }
@@ -84,8 +84,8 @@ Description: lightweight fan and temperature monitor
 EOF
     package "$root" "$out/pool/$arch/rflow_${version}-1_$arch.deb"
 }
-build_app amd64 x64 2.34 926549ec8660d21994667bc174045e8b907d530b8fa8abb330727c661ab69e30
-build_app arm64 arm64 2.39 41a4c45646c8218811019d9a68b752de30628497e36c6fbfa037e5d5743f6acb
+build_app amd64 x64 2.34 1b410309de5e3e2fde85ea079b94ba47178213feb09a849b883d6c171df8a9fd
+build_app arm64 arm64 2.39 f9a0c4a7aa8d6c1732bc17056aec5bd84251abb52b48705fc4f8787659fe943b
 
 cd "$out"
 for arch in amd64 arm64; do
