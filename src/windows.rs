@@ -197,7 +197,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 EndPaint(hwnd, &ps);
             }
             WM_TIMER if wp == 2 => {
-                if APP.with_borrow(|a| a.startup.job.is_none() && !a.access.busy()) {
+                if APP.with_borrow(|a| {
+                    a.startup.job.is_none() && !a.access.busy() && !a.updates.installing()
+                }) {
                     KillTimer(hwnd, 2);
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
@@ -208,6 +210,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     let repaint = if !hidden
                         || a.link.is_some()
                         || a.hub.live.busy()
+                        || a.updates.installing()
                         || a.startup.job.is_some()
                         || a.access.busy()
                     {
@@ -220,11 +223,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         a.link.is_none()
                             && !a.hub.live.busy()
                             && a.startup.job.is_none()
+                            && !a.updates.installing()
                             && !a.access.busy(),
                         repaint,
                     )
                 });
-                if APP.with_borrow(|a| a.access.reopened) {
+                if APP.with_borrow(|a| a.access.reopened || a.updates.reopening) {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 } else if hidden {
                     if error {
@@ -281,6 +285,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
                 if act == Action::Record {
                     SetTimer(hwnd, 1, 500, None);
+                }
+                if APP.with_borrow(|a| a.updates.reopening) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -375,6 +382,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         a.link.is_none()
                             && !a.hub.live.busy()
                             && a.startup.job.is_none()
+                            && !a.updates.installing()
                             && !a.access.busy()
                     }) {
                         KillTimer(hwnd, 1);
@@ -423,7 +431,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_CLOSE => {
                 if APP.with_borrow(|a| {
                     a.access.cancel();
-                    a.startup.job.is_some() || a.access.busy()
+                    a.startup.job.is_some() || a.access.busy() || a.updates.installing()
                 }) {
                     SetTimer(hwnd, 2, 200, None);
                     return 0;

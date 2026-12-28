@@ -1,8 +1,11 @@
 //! Windows logon is opt-in. The elevated task runs a protected copy, never
 //! an executable or a script in Downloads, AppData or another writable path.
+mod replace;
 mod signature;
 mod sync;
-pub use sync::{sync_at_logon, verified_release};
+mod update;
+pub use sync::{sync_at_logon, update_executable, verified_release};
+pub use update::{install_update, startup_is_older, sync_startup, update_startup};
 
 use crate::{
     app::{App, Machine},
@@ -315,6 +318,24 @@ fn set_tray(on: bool) -> Result<()> {
             .collect();
         if value.len() > 260 {
             return Err("Move RFlow to a shorter path first.".into());
+        }
+        let mut current = [0u16; 260];
+        let mut size = size_of_val(&current) as u32;
+        if unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                RUN,
+                VALUE,
+                RRF_RT_REG_SZ,
+                null_mut(),
+                current.as_mut_ptr().cast(),
+                &mut size,
+            )
+        } == 0
+            && size as usize == value.len() * 2
+            && current[..value.len()] == value
+        {
+            return Ok(());
         }
         unsafe {
             RegSetKeyValueW(

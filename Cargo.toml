@@ -1,6 +1,6 @@
 [package]
 name = "rflow"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2024"
 description = "Native Windows and Linux fan curves with spike filtering and sensor discovery"
 license = "MIT"
@@ -16,6 +16,7 @@ sdl2 = "0.39"
 cairo-rs = { version = "0.22", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+miniz_oxide = "0.8.9"
 windows-sys = { version = "0.61", features = [
   "Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus", "Win32_Storage_FileSystem",

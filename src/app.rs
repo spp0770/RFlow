@@ -24,6 +24,8 @@ pub enum Action {
     Guide(Command),
     Updates,
     CheckUpdates,
+    InstallUpdate,
+    RestartUpdated,
     OpenRelease,
     Point(usize),
     Slider(usize),
@@ -184,7 +186,69 @@ impl App {
         self.modal == Modal::None
             && self.link.is_none()
             && self.scan.is_none()
+            && !self.updates.installing()
             && !self.hub.live.busy()
+    }
+
+    // Both the buttons and the action handler use these checks. The live
+    // controller can keep running through an install, never through a relaunch.
+    pub fn update_blocker(&self) -> Option<&'static str> {
+        if self.dirty() {
+            return Some(if self.active() {
+                "When ready, stop control and save the profile on the Fan curve tab."
+            } else {
+                "Save or revert your changes on the Fan curve tab first."
+            });
+        }
+        if self.hub.live.busy() {
+            return Some("Finish recording first.");
+        }
+        if self.scan.is_some() {
+            return Some("Finish the hardware scan first.");
+        }
+        #[cfg(windows)]
+        {
+            if self.startup.job.is_some() {
+                return Some("Wait for Windows startup settings to finish saving.");
+            }
+            if self.startup.guard.is_some() && !self.active() {
+                return Some("Wait for RFlow to finish checking CPU_FAN at startup.");
+            }
+            if self.access.busy() || self.access.page.is_some() || self.access.reopened {
+                return Some("Finish sensor setup first.");
+            }
+        }
+        None
+    }
+
+    pub fn restart_blocker(&self) -> Option<&'static str> {
+        if let Some(reason) = self.update_blocker() {
+            return Some(reason);
+        }
+        #[cfg(windows)]
+        if self.startup.mode == crate::startup::Mode::Cpu && (self.active() || self.machine.admin) {
+            return Some("Your new version will start the next time you sign in to Windows.");
+        }
+        if self.active() {
+            return Some("Fan control stays on. Use the update next time you open RFlow.");
+        }
+        if self.link.is_some() {
+            return Some("Disconnect the fan on the Fan curve tab before restarting.");
+        }
+        if self.hub.reading() {
+            return Some("Wait for your recordings to finish loading.");
+        }
+        if cfg!(windows) && self.machine.admin {
+            return Some("Close RFlow and open it again to use the new version.");
+        }
+        None
+    }
+
+    pub fn can_view_release(&self) -> bool {
+        self.updates.available()
+            && !self.updates.startup_only()
+            && !self.updates.busy()
+            && !(cfg!(windows) && self.machine.admin)
     }
     pub fn editing(&self) -> bool {
         self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
@@ -359,13 +423,29 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
+        if self.updates.reopening && act != Disconnect {
+            return;
+        }
         // Closing the update panel must never cancel a startup check, clear
         // hardware status or dismiss another dialog that replaced it.
         if self.modal == Modal::Updates {
             match act {
                 Cancel => self.modal = Modal::None,
-                CheckUpdates => self.updates.check(),
-                OpenRelease => self.updates.open_release(),
+                Disconnect if self.link.is_some() => self.stop(),
+                CheckUpdates if !self.updates.busy() && !self.updates.installed() => {
+                    self.updates.check()
+                }
+                InstallUpdate if self.updates.can_install() && self.update_blocker().is_none() => {
+                    self.updates.install()
+                }
+                RestartUpdated
+                    if self.updates.installed()
+                        && !self.updates.busy()
+                        && self.restart_blocker().is_none() =>
+                {
+                    self.updates.reopen()
+                }
+                OpenRelease if self.can_view_release() => self.updates.open_release(),
                 _ => return,
             }
             self.zones.clear();
@@ -431,6 +511,7 @@ impl App {
             #[cfg(windows)]
             Access(crate::access::Request::Show)
                 if !link::legacy()
+                    && !self.updates.installing()
                     && (self.guide_available()
                         || (self.modal == Modal::Setup
                             && !self.hub.live.busy()
@@ -453,7 +534,7 @@ impl App {
                 self.hub.nav(crate::hub::Nav::Rescan)
             }
             #[cfg(windows)]
-            Startup if self.modal == Modal::None => {
+            Startup if self.modal == Modal::None && !self.updates.installing() => {
                 if let Err(e) = crate::startup::toggle(self) {
                     self.message = e;
                 }
@@ -675,6 +756,55 @@ mod tests {
         assert!(!a.smoothing);
     }
     #[test]
+    fn update_actions_recheck_conditions_even_if_the_button_was_enabled() {
+        let mut a = App::new();
+        a.updates.offer_for_test();
+        a.action(Action::Updates);
+        assert!(a.update_blocker().is_none());
+        let original = a.profiles;
+        a.profiles.selected = (original.selected + 1) % CHANNELS.len();
+        assert!(a.update_blocker().is_some());
+        a.action(Action::InstallUpdate);
+        assert!(!a.updates.busy());
+        a.profiles = original;
+        a.hub.live.pending = true;
+        a.updates.fail_for_test();
+        a.action(Action::InstallUpdate);
+        assert!(a.updates.failed() && !a.updates.busy());
+        a.updates = Default::default();
+        a.updates.installed_for_test();
+        assert!(a.restart_blocker().is_some());
+        a.action(Action::RestartUpdated);
+        assert!(!a.updates.reopening && !a.updates.failed());
+        a.hub.live.pending = false;
+        assert!(a.restart_blocker().is_none());
+        a.action(Action::Cancel);
+        a.action(Action::RestartUpdated);
+        assert!(a.updates.installed() && !a.updates.reopening && !a.updates.failed());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn update_waits_for_windows_setup_and_never_relaunches_elevated() {
+        let mut a = App::new();
+        a.updates.offer_for_test();
+        a.action(Action::Updates);
+        a.access.page = Some(crate::access::Origin::Live);
+        assert!(a.update_blocker().is_some());
+        a.access.page = None;
+        a.startup.job = Some(std::thread::spawn(|| Ok(crate::startup::Mode::Off)));
+        assert!(a.update_blocker().is_some());
+        a.startup.job.take().unwrap().join().unwrap().unwrap();
+        assert!(a.update_blocker().is_none());
+        a.machine.admin = true;
+        assert!(!a.can_view_release());
+        a.updates.installed_for_test();
+        assert!(a.restart_blocker().is_some());
+        a.action(Action::RestartUpdated);
+        assert!(!a.updates.reopening && !a.updates.failed());
+    }
+
+    #[test]
     fn update_panel_keeps_existing_recording_and_settings() {
         let mut a = App::new();
         let profiles = a.profiles;
@@ -825,6 +955,10 @@ mod tests {
         assert!(a.active() && a.modal == Modal::None);
         a.action(Action::Updates);
         assert!(a.active() && a.modal == Modal::Updates);
+        a.updates.offer_for_test();
+        assert!(a.update_blocker().is_none());
+        a.updates.installed_for_test();
+        assert!(a.restart_blocker().is_some());
         wait(&mut a);
         a.action(Action::Cancel);
         assert!(a.active() && a.modal == Modal::None);
@@ -835,7 +969,8 @@ mod tests {
         wait(&mut a);
         assert_eq!(a.applied, 100);
         assert_eq!(a.rpm, 900);
-        a.stop();
+        a.action(Action::Updates);
+        a.action(Action::Disconnect);
         assert!(a.link.is_none() && a.modal == Modal::None);
     }
 }

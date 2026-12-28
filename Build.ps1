@@ -37,9 +37,10 @@ try {
     }
     Copy-Item -LiteralPath 'LICENSE','README.md' -Destination $dir -Force
     $licenses = foreach ($dep in $metadata.packages) {
-        if ($dep.name -in 'windows-sys','windows-link','serde','serde_core','serde_json','memchr','itoa','zmij') {
+        if ($dep.name -in 'windows-sys','windows-link','serde','serde_core','serde_json','memchr','itoa','zmij','miniz_oxide','adler2') {
             "$($dep.name) $($dep.version)"
-            Get-Content -LiteralPath (Join-Path (Split-Path $dep.manifest_path) 'LICENSE-MIT') -Raw
+            $license = if ($dep.name -eq 'miniz_oxide') { 'LICENSE-MIT.md' } else { 'LICENSE-MIT' }
+            Get-Content -LiteralPath (Join-Path (Split-Path $dep.manifest_path) $license) -Raw
         }
     }
     $licenses += "PawnIO.Modules 0.2.12 (LGPL-2.1-or-later). Copyright namazso."

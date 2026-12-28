@@ -143,6 +143,10 @@ impl View<'_> {
             self.zones.push((b, action))
         }
     }
+    fn restore_button(&mut self) {
+        self.button([588., 18., 145., 38.], "Restore & stop", Disconnect, ALERT);
+    }
+
     fn header(&mut self) {
         use crate::live::clock;
         let (a, c) = (self.a, self.c);
@@ -174,7 +178,7 @@ impl View<'_> {
         }
         let live = &a.hub.live;
         if a.active() {
-            self.button([588., 18., 145., 38.], "Restore & stop", Disconnect, ALERT);
+            self.restore_button();
         } else {
             let (col, state) = if live.stale() {
                 (GOLD, "Stale data")
@@ -378,12 +382,15 @@ impl View<'_> {
     fn updates(&mut self) {
         let (a, c) = (self.a, self.c);
         let updates = &a.updates;
-        let panel = [224., 250., 592., 248.];
+        if a.active() {
+            self.restore_button();
+        }
+        let panel = [196., 237., 648., 270.];
         self.panel(panel);
         self.zones.push((panel, Nothing));
-        c.logo(274., 299., 18., MINT);
+        c.logo(246., 284., 18., MINT);
         c.text(
-            [306., 277., 280., 43.],
+            [278., 262., 280., 43.],
             "RFlow updates",
             23.,
             FG,
@@ -391,49 +398,137 @@ impl View<'_> {
             LEFT,
         );
         c.text(
-            [582., 277., 202., 43.],
+            [610., 262., 202., 43.],
             concat!("Running v", env!("CARGO_PKG_VERSION")),
             14.,
             DIM,
             false,
             RIGHT,
         );
+        let color = if updates.failed() {
+            GOLD
+        } else if updates.busy() {
+            BLUE
+        } else if updates.available() || updates.installed() {
+            MINT
+        } else {
+            FG
+        };
+        let status = updates.message();
+        let split = status
+            .char_indices()
+            .nth(65)
+            .and_then(|(i, _)| status[..i].rfind(' '));
+        let (first, second) = status.split_at(split.unwrap_or(status.len()));
+        c.text([228., 320., 584., 27.], first, 16., color, true, LEFT);
         c.text(
-            [256., 337., 528., 32.],
-            updates.message(),
+            [228., 345., 584., 27.],
+            second.trim_start(),
             16.,
-            if updates.available() { MINT } else { FG },
+            color,
             true,
             LEFT,
         );
-        let manual = cfg!(windows) && a.machine.admin && updates.available();
-        let note = if manual {
-            "Visit github.com/spp0770/RFlow/releases in your browser."
-        } else if a.active() {
-            "Choose Close to keep your curve running. Esc stops fan control."
+
+        let mut detail = if a.active() {
+            "Close keeps fan control on. Esc restores the previous fan setting."
         } else {
-            "RFlow only checks when you ask. You decide what to install."
+            ""
         };
-        c.text([256., 370., 528., 30.], note, 14., DIM, false, LEFT);
-        self.button([256., 431., 109., 39.], "Close", Cancel, EDGE);
-        let show_link = updates.available() && !manual;
-        self.button(
-            [if show_link { 413. } else { 609. }, 431., 175., 39.],
-            if updates.busy() {
-                "Checking…"
+        let (button, action, note) = if updates.reopening {
+            ("Restarting…", Nothing, "Opening the new version of RFlow.")
+        } else if updates.installed() {
+            let reason = a.restart_blocker();
+            (
+                if updates.failed() {
+                    "Retry restart"
+                } else {
+                    "Restart now"
+                },
+                if reason.is_none() {
+                    RestartUpdated
+                } else {
+                    Nothing
+                },
+                reason.unwrap_or(if updates.failed() {
+                    "You can also quit RFlow and open it again later."
+                } else {
+                    "Restart RFlow now or use the update next time you open it."
+                }),
+            )
+        } else if updates.installing() {
+            (
+                "Updating…",
+                Nothing,
+                "You can close this panel while the update finishes.",
+            )
+        } else if updates.busy() {
+            (
+                "Checking…",
+                Nothing,
+                "You can close this panel while RFlow checks GitHub.",
+            )
+        } else if updates.can_install() {
+            let reason = a.update_blocker();
+            let note = if updates.failed() {
+                "Retry the download or check GitHub for a newer release."
+            } else if a.active() {
+                "The update takes effect the next time you open RFlow."
             } else {
-                "Check for updates"
-            },
-            if updates.busy() {
-                Nothing
+                "Your saved curves stay in place. Restart RFlow when you’re ready."
+            };
+            #[cfg(windows)]
+            let note = if updates.startup_only() {
+                "Use this version at sign-in. Your saved CPU_FAN curve stays in place."
+            } else if a.startup.mode == crate::startup::Mode::Cpu && !a.machine.admin {
+                "Windows may ask for administrator access to update CPU_FAN startup."
             } else {
-                CheckUpdates
-            },
-            if show_link { EDGE } else { MINT },
-        );
-        if show_link {
-            self.button([600., 431., 184., 39.], "View on GitHub", OpenRelease, MINT);
+                note
+            };
+            if updates.failed() {
+                self.button([334., 437., 137., 39.], "Check again", CheckUpdates, EDGE);
+            }
+            (
+                if updates.failed() {
+                    "Retry update"
+                } else {
+                    "Update now"
+                },
+                if reason.is_none() {
+                    InstallUpdate
+                } else {
+                    Nothing
+                },
+                reason.unwrap_or(note),
+            )
+        } else if updates.available() {
+            if !a.can_view_release() {
+                detail = "Visit github.com/spp0770/RFlow/releases in your browser.";
+            }
+            (
+                "Check again",
+                CheckUpdates,
+                "RFlow can’t verify this download yet. Check again later.",
+            )
+        } else {
+            (
+                if updates.failed() {
+                    "Try again"
+                } else {
+                    "Check for updates"
+                },
+                CheckUpdates,
+                "RFlow only checks when you ask. You decide what to install.",
+            )
+        };
+        let y = if second.is_empty() { 354. } else { 372. };
+        c.text([228., y, 584., 25.], note, 14., DIM, false, LEFT);
+        c.text([228., y + 24., 584., 25.], detail, 14., DIM, false, LEFT);
+        self.button([228., 437., 94., 39.], "Close", Cancel, EDGE);
+        if a.can_view_release() {
+            self.button([482., 437., 148., 39.], "View on GitHub", OpenRelease, EDGE);
         }
+        self.button([642., 437., 170., 39.], button, action, MINT);
     }
 
     fn overlay(&mut self) {
@@ -550,12 +645,14 @@ impl View<'_> {
                 if !m.ready() && !crate::link::legacy() {
                     self.button(
                         [581., 523., 212., 39.],
-                        if a.hub.live.busy() {
+                        if a.updates.installing() {
+                            "Wait for update"
+                        } else if a.hub.live.busy() {
                             "Stop recording first"
                         } else {
                             "Sensor access"
                         },
-                        if a.hub.live.busy() {
+                        if a.updates.installing() || a.hub.live.busy() {
                             Nothing
                         } else {
                             Access(crate::access::Request::Show)

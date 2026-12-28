@@ -375,9 +375,11 @@ impl View<'_> {
             use crate::startup::Mode;
             let checked = a.startup.mode != Mode::Off;
             let waiting = a.startup.guard.is_some() && !a.active();
-            let busy = a.startup.job.is_some();
+            let busy = a.startup.job.is_some() || a.updates.installing();
             let cpu = a.startup.mode == Mode::Cpu || (!checked && a.active());
-            let title = if busy {
+            let title = if a.updates.installing() {
+                "Startup settings paused during the update"
+            } else if busy {
                 "Updating Windows startup…"
             } else if waiting {
                 "Checking CPU_FAN and CPU_OPT…"

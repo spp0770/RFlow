@@ -228,8 +228,14 @@ impl View<'_> {
             CENTER,
         );
         self.zones.push((version, Updates));
-        let (label, action, color) = if a.updates.busy() {
+        let (label, action, color) = if a.updates.installing() {
+            ("Updating…", Updates, DEEP)
+        } else if a.updates.installed() {
+            ("Update installed", Updates, DEEP)
+        } else if a.updates.busy() {
             ("Checking…", Updates, EDGE)
+        } else if a.updates.failed() {
+            ("Review update", Updates, EDGE)
         } else if a.updates.available() {
             ("Update available", Updates, DEEP)
         } else {

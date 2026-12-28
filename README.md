@@ -69,7 +69,14 @@ The first normal launch of a major or minor release opens setup, even if an olde
 
 ### Check for updates
 
-On **Overview**, select **Check for updates** beside the running version. RFlow contacts GitHub only on request and looks for releases, including previews, with a matching Windows or Linux download. The check never installs software or stops a running curve. Linux uses `curl` for this check. Elevated sessions display the release page address so you can open it in your normal browser.
+On **Overview**, choose **Check for updates**. When GitHub has a newer build for your computer, including a preview, choose **Update now**. RFlow downloads the archive, checks its SHA-256 digest and replaces the app. You keep your settings, saved curves and recordings. Updates run only when requested. Versions through 0.8.2 need one manual upgrade to a build with this button.
+
+Save any edits and finish recording first. Choose **Restart now** when RFlow is idle, or keep using the current session until you reopen the app. Updating never stops a running fan curve. The previous executable is kept alongside the new one.
+
+After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older CPU_FAN copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
+
+- **Windows** also checks RFlow’s release signature and version. If you enabled CPU_FAN at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curve run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
+- **Linux** can update a portable copy you own using `curl`, `sha256sum`, `tar` and `gzip`. For an APT or system installation, use your software manager.
 
 ## Explore the dashboard
 
@@ -150,7 +157,7 @@ On Windows, board and graphics discovery can still work when CPU temperature is 
 
 ### Windows
 
-On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. The default build uses the installed drivers directly. It needs no .NET runtime, PowerShell setup, extra monitoring application or background RFlow service. The preview executable is unsigned.
+On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. The default build uses the installed drivers directly. It needs no .NET runtime, PowerShell setup, extra monitoring application or background RFlow service. Recent releases carry RFlow’s own update signature. They have no Windows Authenticode certificate, so Windows may show an unknown publisher.
 
 1. Extract the ZIP into a trusted folder and open RFlow. **Sensor access** checks the [PawnIO driver](https://pawnio.eu/), the current app permissions and whether RFlow can open the device. You can continue with limited readings at any time before setup. If you finished the guide in an earlier build, use **Overview → Sensor access** when readings are limited, or reopen **Overview → Setup guide**.
 2. If prompted, save or revert unsaved curve edits first. Choose **Reopen as administrator** and review the Windows prompt for your copy of RFlow. Approving reopens the entire app with administrator rights for this session and scans again. Canceling leaves the original window open. Using credentials for a different Windows account opens that account’s settings. There is no automatic permission prompt at normal launch.

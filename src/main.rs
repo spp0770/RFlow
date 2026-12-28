@@ -55,6 +55,11 @@ fn main() {
             let _ = pawn::run_cpu();
         }
         Some("--sync-startup") => startup::sync_at_logon(),
+        Some("--update-startup") => {
+            if startup::update_startup().is_err() {
+                std::process::exit(1);
+            }
+        }
         Some("--verify-release") => {
             if !startup::verified_release() {
                 std::process::exit(1)

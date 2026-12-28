@@ -26,12 +26,12 @@ const PACKAGE: &str = r"spp0770.RFlow_Microsoft.Winget.Source_8wekyb3d8bbwe\RFlo
 const LIMIT: u64 = 16 * 1024 * 1024;
 type Version = [u16; 3];
 
-fn signed_version(bytes: &[u8]) -> Option<Version> {
+pub(super) fn signed_version(bytes: &[u8]) -> Option<Version> {
     let (binary, signature) = bytes.split_at_checked(bytes.len().checked_sub(70)?)?;
     signature::verified_version(binary, signature)
 }
 
-fn user_root() -> Option<PathBuf> {
+pub(super) fn user_data() -> Option<PathBuf> {
     let mut buf = [0u16; 260];
     let status = unsafe {
         SHGetFolderPathW(
@@ -46,14 +46,17 @@ fn user_root() -> Option<PathBuf> {
         return None;
     }
     let n = buf.iter().position(|&x| x == 0)?;
-    Some(PathBuf::from(String::from_utf16(&buf[..n]).ok()?).join(r"Microsoft\WinGet\Packages"))
+    Some(PathBuf::from(String::from_utf16(&buf[..n]).ok()?))
 }
 fn packages() -> impl Iterator<Item = PathBuf> {
     let machine = system_path(true).ok().map(|p| p.join(r"WinGet\Packages"));
-    [user_root(), machine]
-        .into_iter()
-        .flatten()
-        .map(|p| p.join(PACKAGE))
+    [
+        user_data().map(|p| p.join(r"Microsoft\WinGet\Packages")),
+        machine,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| p.join(PACKAGE))
 }
 
 fn local(path: &Path) -> bool {
@@ -61,7 +64,7 @@ fn local(path: &Path) -> bool {
         && matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
         && !path.components().any(|c| matches!(c, Component::ParentDir))
 }
-fn plain(path: &Path) -> bool {
+pub(super) fn plain(path: &Path) -> bool {
     local(path)
         && path
             .ancestors()
@@ -74,7 +77,7 @@ fn plain(path: &Path) -> bool {
             })
 }
 
-fn read_package(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn read_package(path: &Path) -> Option<Vec<u8>> {
     if !plain(path) {
         return None;
     }
@@ -97,9 +100,9 @@ fn read_package(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 == meta.len()).then_some(bytes)
 }
 
-// Only inspect PE resources in the existing protected installation. Never
+// Only inspect PE resources in the existing installation. Never
 // ask Windows to load image metadata from a user-controlled candidate.
-fn installed(path: &Path) -> Option<Version> {
+pub(super) fn installed(path: &Path) -> Option<Version> {
     if !plain(path) {
         return None;
     }
@@ -210,8 +213,22 @@ pub(super) fn refresh_helper(dir: &Path) {
     }
 }
 
+// A WinGet alias may be reported as our image path. Keep the alias in
+// place and admit only its standard, non-reparse package target.
+pub fn update_executable() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if plain(&exe) {
+        return Some(exe);
+    }
+    if !plain(exe.parent()?) || !exe.is_symlink() {
+        return None;
+    }
+    let target = fs::read_link(exe).ok()?;
+    packages().find(|p| p.as_os_str().eq_ignore_ascii_case(target.as_os_str()) && plain(p))
+}
+
 pub fn verified_release() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = update_executable() else {
         return false;
     };
     let Some(bytes) = read_package(&exe) else {

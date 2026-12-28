@@ -98,7 +98,11 @@ pub fn run(smoke: bool) -> Result<(), String> {
     let mut hidden = false;
     let mut redraw = true;
     let pos = |x: i32, y: i32| [x as f32 / scale, y as f32 / scale];
+    let mut closing = false;
     loop {
+        if app.updates.reopening || closing && !app.updates.installing() {
+            break;
+        }
         if redraw && !hidden {
             let c = Canvas(Context::new(&surface).map_err(|e| e.to_string())?);
             c.0.scale(scale as f64, scale as f64);
@@ -169,7 +173,9 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 | Event::Window {
                     win_event: WindowEvent::Close,
                     ..
-                } => break,
+                } => {
+                    closing = true;
+                }
                 Event::Window {
                     win_event: WindowEvent::Minimized | WindowEvent::Hidden,
                     ..
@@ -243,7 +249,12 @@ pub fn run(smoke: bool) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            if !hidden || app.link.is_some() || app.scan.is_some() || app.hub.live.busy() {
+            if !hidden
+                || app.link.is_some()
+                || app.scan.is_some()
+                || app.hub.live.busy()
+                || app.updates.installing()
+            {
                 redraw |= app.refresh();
             }
             if hidden && app.modal == Modal::Error {

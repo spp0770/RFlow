@@ -1,5 +1,11 @@
-//! A manual, metadata-only check. No startup traffic, installer, or remote URLs to execute.
+//! On-demand checks and user-initiated downloads. Nothing runs at startup.
+#[cfg(windows)]
+mod archive;
+mod download;
+#[cfg(target_os = "linux")]
+mod linux;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::thread::{Builder, JoinHandle};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -12,6 +18,10 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 pub struct State {
     task: Option<JoinHandle<Result<Option<Update>>>>,
+    installer: Option<JoinHandle<Result<PathBuf>>>,
+    installed: Option<PathBuf>,
+    pub reopening: bool,
+    failed: bool,
     update: Option<Update>,
     message: String,
     #[cfg(target_os = "linux")]
@@ -20,21 +30,105 @@ pub struct State {
 
 impl State {
     pub fn check(&mut self) {
-        if self.busy() {
+        if self.busy() || self.installed() {
             return;
         }
         self.update = None;
-        self.task = Builder::new().spawn(check_github).ok();
+        self.failed = false;
+        self.task = Builder::new().spawn(check_for_updates).ok();
         self.message = if self.busy() {
             "Checking GitHub for updates…"
         } else {
+            self.failed = true;
             "Couldn’t start the check. Try again."
         }
         .into();
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some()
+        self.task.is_some() || self.installing()
+    }
+
+    pub fn installing(&self) -> bool {
+        self.installer.is_some()
+    }
+    pub fn installed(&self) -> bool {
+        self.installed.is_some()
+    }
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+    pub fn can_install(&self) -> bool {
+        !self.busy()
+            && !self.installed()
+            && self
+                .update
+                .is_some_and(|u| u.source != Source::GitHub(None))
+    }
+    pub fn startup_only(&self) -> bool {
+        self.update
+            .is_some_and(|u| !matches!(u.source, Source::GitHub(_)))
+    }
+
+    pub fn install(&mut self) {
+        let Some(update) = self.update.filter(|_| self.can_install()) else {
+            return;
+        };
+        self.failed = false;
+        self.installer = Builder::new()
+            .name("RFlow update".into())
+            .spawn(move || install(update))
+            .ok();
+        self.message = if self.installing() {
+            format!("Updating to RFlow {}…", update.tag())
+        } else {
+            self.failed = true;
+            "Couldn’t start the update. Try again.".into()
+        };
+    }
+
+    pub fn reopen(&mut self) {
+        let Some(path) = self.installed.as_ref() else {
+            return;
+        };
+        if self.reopening {
+            return;
+        }
+        // A portable directory is not a trusted elevated launch location.
+        #[cfg(windows)]
+        if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 } {
+            return;
+        }
+        if std::process::Command::new(path).spawn().is_ok() {
+            self.reopening = true;
+        } else {
+            self.failed = true;
+            self.message = "Update installed. Please reopen RFlow manually.".into();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fail_for_test(&mut self) {
+        self.offer_for_test();
+        self.failed = true;
+        self.message = "The download failed verification. Nothing was installed.".into();
+    }
+
+    #[cfg(test)]
+    pub fn installed_for_test(&mut self) {
+        self.update = None;
+        self.installed = Some(PathBuf::new());
+        self.message = "RFlow v0.9.0 is installed.".into();
+    }
+
+    #[cfg(test)]
+    pub fn offer_for_test(&mut self) {
+        self.update = Some(Update {
+            version: [0, 9, 0],
+            preview: true,
+            source: Source::GitHub(Some([0; 32])),
+        });
+        self.message = "RFlow v0.9.0 preview is available.".into();
     }
 
     pub fn poll(&mut self) -> bool {
@@ -43,10 +137,33 @@ impl State {
             && let Ok(Some(status)) = child.try_wait()
         {
             self.browser = None;
-            if !status.success() && self.available() {
+            if !status.success() && self.available() && !self.installing() {
                 self.message = MANUAL.into();
                 return true;
             }
+        }
+        if let Some(job) = self.installer.take_if(|job| job.is_finished()) {
+            self.message = match job
+                .join()
+                .unwrap_or(Err("Update interrupted. Recheck the installed version."))
+            {
+                Ok(_) if self.startup_only() => {
+                    self.failed = false;
+                    self.update = None;
+                    format!("Windows will start RFlow v{CURRENT} at your next sign-in.")
+                }
+                Ok(path) => {
+                    self.failed = false;
+                    self.installed = Some(path);
+                    let tag = self.update.take().map(|u| u.tag()).unwrap_or_default();
+                    format!("RFlow {tag} is installed.")
+                }
+                Err(e) => {
+                    self.failed = true;
+                    e.into()
+                }
+            };
+            return true;
         }
         let Some(task) = self.task.take_if(|t| t.is_finished()) else {
             return false;
@@ -54,11 +171,18 @@ impl State {
         self.message = match task.join().unwrap_or(Err(INVALID)) {
             Ok(Some(update)) => {
                 self.update = Some(update);
+                if self.startup_only() {
+                    self.message = "Windows starts an older copy of RFlow.".into();
+                    return true;
+                }
                 let kind = if update.preview { " preview" } else { "" };
                 format!("RFlow {}{kind} is available.", update.tag())
             }
             Ok(None) => format!("RFlow v{CURRENT} is up to date."),
-            Err(error) => error.into(),
+            Err(error) => {
+                self.failed = true;
+                error.into()
+            }
         };
         true
     }
@@ -96,9 +220,17 @@ impl State {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    GitHub(Option<[u8; 32]>),
+    #[cfg(windows)]
+    Startup,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Update {
     version: [u32; 3],
     preview: bool,
+    source: Source,
 }
 
 impl Update {
@@ -108,7 +240,7 @@ impl Update {
     }
 }
 
-fn version(text: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.split('.');
     let mut numbers = [0; 3];
     for number in &mut numbers {
@@ -121,14 +253,58 @@ fn version(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
-fn check_github() -> Result<Option<Update>> {
-    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+fn platform() -> Result<&'static str> {
+    Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x64.zip",
         ("linux", "x86_64") => "linux-x64.tar.gz",
         ("linux", "aarch64") => "linux-arm64.tar.gz",
         _ => return Err("No update package for this platform."),
+    })
+}
+
+fn check_for_updates() -> Result<Option<Update>> {
+    let current = version(CURRENT).ok_or(INVALID)?;
+    let result = fetch().and_then(|bytes| select(&bytes, platform()?, current));
+    #[cfg(windows)]
+    if !matches!(result, Ok(Some(_))) && crate::startup::startup_is_older(current) {
+        return Ok(Some(Update {
+            version: current,
+            preview: false,
+            source: Source::Startup,
+        }));
+    }
+    result
+}
+
+fn digest(value: &str) -> Option<[u8; 32]> {
+    download::decode_hex(value.strip_prefix("sha256:")?.as_bytes()).ok()
+}
+
+fn install(update: Update) -> Result<PathBuf> {
+    let hash = match update.source {
+        Source::GitHub(Some(hash)) => hash,
+        Source::GitHub(None) => return Err("This release has no verified download."),
+        #[cfg(windows)]
+        Source::Startup => return crate::startup::sync_startup(update.version),
     };
-    select(&fetch()?, platform, version(CURRENT).ok_or(INVALID)?)
+    if update.version <= version(CURRENT).ok_or(INVALID)? {
+        return Err("Only newer versions can be installed.");
+    }
+    #[cfg(windows)]
+    let path = crate::startup::update_executable().ok_or("Update from a local RFlow folder.")?;
+    #[cfg(target_os = "linux")]
+    let path = std::env::current_exe().map_err(|_| "Can’t find this copy of RFlow.")?;
+    let tag = update.tag();
+    let file = format!("RFlow-{tag}-{}", platform()?);
+    let bytes = download::package(&tag, &file, &hash)?;
+    #[cfg(windows)]
+    {
+        let exe = archive::windows_exe(&bytes)?;
+        crate::startup::install_update(&path, &exe, update.version)?;
+    }
+    #[cfg(target_os = "linux")]
+    linux::install(&bytes, update.version)?;
+    Ok(path)
 }
 
 // RFlow previews use plain vX.Y.Z tags with GitHub's prerelease flag.
@@ -145,6 +321,7 @@ fn select(bytes: &[u8], platform: &str, current: [u32; 3]) -> Result<Option<Upda
     struct Asset {
         name: String,
         state: String,
+        digest: Option<String>,
     }
     if bytes.len() > LIMIT {
         return Err(INVALID);
@@ -158,8 +335,9 @@ fn select(bytes: &[u8], platform: &str, current: [u32; 3]) -> Result<Option<Upda
             let expected = format!("RFlow-{}-{platform}", r.tag_name);
             r.assets
                 .iter()
-                .any(|a| a.state == "uploaded" && a.name == expected)
-                .then_some(Update {
+                .find(|a| a.state == "uploaded" && a.name == expected)
+                .map(|a| Update {
+                    source: Source::GitHub(a.digest.as_deref().and_then(digest)),
                     version,
                     preview: r.prerelease,
                 })
@@ -430,6 +608,84 @@ mod tests {
         assert!(!state.busy() && !state.poll() && !state.available());
         state.open_release();
         assert!(!state.available());
+    }
+
+    #[test]
+    fn only_a_matching_uploaded_asset_with_a_sha256_can_be_installed() {
+        let valid = format!("sha256:{}", "ab".repeat(32));
+        for (hash, allowed) in [
+            (valid.as_str(), true),
+            ("sha256:zz", false),
+            ("md5:55", false),
+            ("", false),
+        ] {
+            let body = serde_json::json!([{"tag_name":"v1.1.1","draft":false,"prerelease":false,
+                "assets":[{"name":"RFlow-v1.1.1-linux-arm64.tar.gz","state":"uploaded","digest":valid},
+                          {"name":"RFlow-v1.1.1-windows-x64.zip","state":"uploaded","digest":hash}]}]);
+            let mut s = State {
+                update: select(body.to_string().as_bytes(), WIN, [1, 1, 0]).unwrap(),
+                ..Default::default()
+            };
+            assert!(s.available());
+            assert_eq!(s.can_install(), allowed);
+            if !allowed {
+                s.install();
+                assert!(!s.busy());
+            }
+        }
+    }
+
+    #[test]
+    fn install_failure_is_retryable_and_success_prevents_double_install() {
+        let mut state = State::default();
+        state.offer_for_test();
+        state.installer = Some(std::thread::spawn(|| Err("Download failed")));
+        state.check();
+        state.install();
+        assert!(state.installing() && !state.can_install() && state.task.is_none());
+        while state.busy() {
+            state.poll();
+            std::thread::yield_now();
+        }
+        assert!(state.can_install() && state.failed());
+        assert_eq!(state.message(), "Download failed");
+        state.installer = Some(std::thread::spawn(|| Ok(PathBuf::from("installed"))));
+        while state.busy() {
+            state.poll();
+            std::thread::yield_now();
+        }
+        assert!(state.installed() && !state.available() && !state.reopening);
+        state.install();
+        state.check();
+        assert!(!state.busy());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn startup_only_update_needs_no_download_or_restart() {
+        let mut state = State {
+            task: Some(std::thread::spawn(|| {
+                Ok(Some(Update {
+                    version: version(CURRENT).unwrap(),
+                    preview: false,
+                    source: Source::Startup,
+                }))
+            })),
+            ..State::default()
+        };
+        while state.busy() {
+            state.poll();
+            std::thread::yield_now();
+        }
+        assert!(state.startup_only() && state.can_install());
+        assert!(state.message().contains("older copy"));
+        state.installer = Some(std::thread::spawn(|| Ok(PathBuf::from("installed"))));
+        while state.busy() {
+            state.poll();
+            std::thread::yield_now();
+        }
+        assert!(state.message().contains("next sign-in"));
+        assert!(!state.installed() && !state.available() && !state.reopening);
     }
 
     #[test]
