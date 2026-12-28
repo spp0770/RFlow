@@ -4,7 +4,7 @@ use crate::{
     paint::{Box2, Pos, inside},
     profile,
 };
-use rflow::{CHANNELS, Controller, Curve, LIMITS, Profiles, Reading, demo};
+use rflow::{CHANNELS, Controller, Curve, LIMITS, Profiles, Reading};
 use std::{collections::VecDeque, time::Instant};
 
 pub const WIDTH: f32 = 1040.;
@@ -33,9 +33,6 @@ pub enum Action {
     Channel(usize),
     Save,
     Revert,
-    Spike,
-    Heat,
-    Load,
     Connect,
     Cancel,
     Scan,
@@ -125,10 +122,6 @@ pub struct App {
     stream_status: (bool, bool, bool),
     pub hover: Action,
     pub zones: Vec<(Box2, Action)>,
-    pub load: bool,
-    pub spike: u8,
-    pub heat: u8,
-    t: f32,
     last: Instant,
 }
 
@@ -141,7 +134,7 @@ impl App {
             ""
         };
         let saved = saved.unwrap_or_default();
-        let mut a = Self {
+        Self {
             #[cfg(windows)]
             access: Default::default(),
             guide: Default::default(),
@@ -154,7 +147,7 @@ impl App {
             machine: Machine::default(),
             hub: Default::default(),
             ctl: Controller::default(),
-            history: VecDeque::with_capacity(SAMPLES),
+            history: VecDeque::new(),
             modal: Modal::None,
             link: None,
             scan: None,
@@ -169,14 +162,8 @@ impl App {
             stream_status: (false, false, false),
             hover: Action::Nothing,
             zones: Vec::new(),
-            load: false,
-            spike: 0,
-            heat: 0,
-            t: 0.,
             last: Instant::now(),
-        };
-        a.restart();
-        a
+        }
     }
     pub fn initialize(&mut self, interactive: bool) {
         self.machine = crate::machine();
@@ -251,14 +238,9 @@ impl App {
         self.history.clear();
         self.rpm = 0;
         self.applied = 0;
-        self.load = false;
-        self.spike = 0;
-        self.heat = 0;
-        self.t = 0.;
-        if self.link.is_none() {
-            for _ in 0..SAMPLES {
-                self.simulate();
-            }
+        self.smoothing = false;
+        if self.link.is_some() {
+            self.history.reserve(SAMPLES);
         }
     }
     fn push(&mut self, r: Reading) {
@@ -266,22 +248,6 @@ impl App {
             self.history.pop_front();
         }
         self.history.push_back(r);
-    }
-    fn simulate(&mut self) {
-        let temp = if self.heat > 0 {
-            self.heat -= 1;
-            84.
-        } else if self.spike > 0 {
-            self.spike -= 1;
-            77.
-        } else if self.load {
-            74. + self.t.sin()
-        } else {
-            demo(self.t)
-        };
-        self.t += 0.5;
-        let r = self.ctl.tick(&self.curve(), temp, 0.5).unwrap();
-        self.push(r);
     }
     // Poll workers on every heartbeat, but skip painting idle log and setup screens.
     pub fn refresh(&mut self) -> bool {
@@ -304,9 +270,11 @@ impl App {
             || changed
             || self.active() != controlling
             || self.modal != modal
-            || self.modal == Modal::Guide && matches!(self.guide.step, 1 | 4)
+            || self.modal == Modal::Guide && matches!(self.guide.step, 1 | crate::guide::FINAL_STEP)
             || self.modal == Modal::Arm
-            || self.modal == Modal::None && matches!(self.hub.tab, Tab::Curves | Tab::Live)
+            || self.modal == Modal::None
+                && (self.hub.tab == Tab::Live
+                    || (self.hub.tab == Tab::Curves && self.link.is_some()))
     }
     pub fn tick(&mut self) {
         #[cfg(windows)]
@@ -328,9 +296,6 @@ impl App {
             return;
         }
         if self.link.is_none() {
-            if self.hub.tab == crate::hub::Tab::Curves {
-                self.simulate();
-            }
             return;
         }
         if let Err(e) = self.live_tick() {
@@ -432,7 +397,7 @@ impl App {
                 Cancel => Command::Skip,
                 _ => return,
             };
-            let speeds = self.hub.live.count(crate::logs::Unit::Rpm) > 0;
+            let speeds = self.hub.live.ready() && self.hub.live.count(crate::logs::Unit::Rpm) > 0;
             if let Some(tab) = self.guide.handle(cmd, speeds) {
                 self.modal = Modal::None;
                 self.hub.nav(crate::hub::Nav::Tab(tab));
@@ -556,9 +521,6 @@ impl App {
                 self.drag = act;
                 self.selected = act;
             }
-            Spike if self.link.is_none() => self.spike = 2,
-            Heat if self.link.is_none() => self.heat = 4,
-            Load if self.link.is_none() => self.load = !self.load,
             Connect if self.link.is_none() => {
                 self.machine = crate::machine();
                 self.modal = Modal::Setup;
@@ -690,7 +652,8 @@ mod tests {
         assert!(a.refresh());
         a.hub.live.pending = false;
         a.hub.tab = Tab::Curves;
-        assert!(a.refresh());
+        assert!(!a.refresh());
+        assert!(a.history.is_empty());
     }
 
     #[test]
@@ -774,7 +737,7 @@ mod tests {
     use std::{path::PathBuf, thread, time::Duration};
 
     #[test]
-    fn preview_actions_cannot_arm_or_cross_headers() {
+    fn editing_without_a_fan_never_generates_readings_or_arms_control() {
         let mut a = App::new();
         a.profiles = Profiles::default();
         a.hub.tab = crate::hub::Tab::Curves;
@@ -785,10 +748,13 @@ mod tests {
         assert_eq!(a.curve().points[2], [63, 48]);
         assert_eq!(a.profiles.curves[0], Curve::preset(0));
         a.action(Action::Arm);
-        a.action(Action::Heat);
-        a.tick();
-        assert!(a.ctl.reading.guard && !a.active());
-        assert_eq!(a.ctl.reading.duty, 100.);
+        for _ in 0..SAMPLES {
+            a.tick();
+        }
+        assert!(!a.active());
+        assert!(a.history.is_empty());
+        assert_eq!((a.rpm, a.applied), (0, 0));
+        assert_eq!(a.ctl.reading.duty, 0.);
     }
 
     #[test]
@@ -819,6 +785,9 @@ mod tests {
         a.action(Action::Arm);
         assert!(!a.active());
         a.stop();
+        a.tick();
+        assert!(a.history.is_empty());
+        assert_eq!((a.rpm, a.applied), (0, 0));
     }
 
     #[test]

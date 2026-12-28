@@ -112,7 +112,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    /// Start an actual handoff at full speed. Simulations can instead use Default.
+    /// Begin a control handoff at full speed.
     pub fn takeover() -> Self {
         Self {
             reading: Reading {
@@ -181,18 +181,8 @@ impl Controller {
     }
 }
 
-/// A repeatable temperature trace for the editor and regression tests.
-pub fn demo(t: f32) -> f32 {
-    let wave = t.rem_euclid(60.);
-    let pulse = |center: f32, width: f32| (1. - (wave - center).abs() / width).max(0.);
-    55.0 + 1.5 * (t * 0.68).sin()
-        + 0.7 * (t * 2.7).sin()
-        + 19. * pulse(8., 1.4)
-        + 15. * pulse(18., 1.)
-        + 20. * pulse(22., 1.7)
-        + 16. * (pulse(40., 12.) * 1.7).min(1.)
-        + 17. * pulse(55., 1.5)
-}
+#[cfg(test)]
+mod test_trace;
 
 #[cfg(test)]
 mod tests {
@@ -272,7 +262,10 @@ mod tests {
             let mut s = Controller::default();
             let mut prev = s.tick(&c, 55., 0.5).unwrap().duty;
             for step in 0..240 {
-                let v = s.tick(&c, demo(step as f32 / 2.), 0.5).unwrap().duty;
+                let v = s
+                    .tick(&c, test_trace::temperature(step as f32 / 2.), 0.5)
+                    .unwrap()
+                    .duty;
                 assert!((40.0..=100.0).contains(&v));
                 assert!(
                     v - prev <= c.response[2] as f32 / 2. + 0.001

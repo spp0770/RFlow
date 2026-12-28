@@ -99,6 +99,8 @@ fn tray(hwnd: HWND, action: u32) -> bool {
     let tip = APP.with_borrow(|a| {
         if a.hub.live.busy() {
             "RFlow   Sensor log".into()
+        } else if a.active() && a.applied == 0 {
+            format!("RFlow   {}   Starting control…", a.header())
         } else if a.active() {
             format!(
                 "RFlow   {}   {:.0}°C   {}%   {} RPM",

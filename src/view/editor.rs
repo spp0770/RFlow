@@ -1,4 +1,4 @@
-//! Keep the curve visible while switching between preview and response controls.
+//! Edit the saved curve independently of hardware. Only a connected fan has readings.
 use super::*;
 
 impl View<'_> {
@@ -10,7 +10,7 @@ impl View<'_> {
             c.line(&[[350., 118.], [355., 123.], [360., 118.]], 1.6, DIM);
             c.text(
                 [401., 100., 388., 40.],
-                "Simulation   ·   No fan changes",
+                "Editing only   ·   No fan selected",
                 15.,
                 GOLD,
                 true,
@@ -24,7 +24,7 @@ impl View<'_> {
                 if a.active() {
                     "Control active"
                 } else {
-                    "Live preview"
+                    "Read only"
                 },
                 15.,
                 MINT,
@@ -53,7 +53,7 @@ impl View<'_> {
             if a.active() {
                 "Restore and stop control before editing."
             } else {
-                "Choose a preset or drag the points to change the speed."
+                "Drag a point up for more speed or down for less."
             },
             14.,
             DIM,
@@ -93,8 +93,7 @@ impl View<'_> {
         points[6..].copy_from_slice(&[[x + w, y], [x + w, y + h], [x, y + h]]);
         c.area(&points, y, y + h);
         c.line(&points[..7], 3., MINT);
-        let r = a.ctl.reading;
-        if !a.history.is_empty() {
+        if let Some(r) = a.history.back() {
             let t = r.filtered.clamp(30., 90.);
             let [u, v] = xy(t, curve.duty_at(t));
             for i in (0..=((y + h - v) / 7.) as i32).rev() {
@@ -164,30 +163,42 @@ impl View<'_> {
             );
         }
         self.panel([674., 162., 334., 479.]);
-        c.rect([695., 182., 292., 45.], 10., BG);
-        self.choice(
-            [699., 186., 141., 37.],
-            "Preview",
-            Smoothing(false),
-            !a.smoothing,
-        );
-        self.choice(
-            [842., 186., 141., 37.],
-            "Smoothing",
-            Smoothing(true),
-            a.smoothing,
-        );
-        if a.smoothing {
-            self.response();
+        if a.link.is_some() {
+            c.rect([695., 182., 292., 45.], 10., BG);
+            self.choice(
+                [699., 186., 141., 37.],
+                "Readings",
+                Smoothing(false),
+                !a.smoothing,
+            );
+            self.choice(
+                [842., 186., 141., 37.],
+                "Smoothing",
+                Smoothing(true),
+                a.smoothing,
+            );
         } else {
-            self.preview();
+            c.text([698., 180., 290., 38.], "Smoothing", 19., FG, true, LEFT);
+            c.text(
+                [698., 215., 298., 26.],
+                "Reduces noise from short heat spikes.",
+                14.,
+                DIM,
+                false,
+                LEFT,
+            );
+        }
+        if let Some(link) = a.link.as_ref().filter(|_| !a.smoothing) {
+            self.readings(link.gaming);
+        } else {
+            self.response();
         }
         self.controls();
     }
 
-    fn preview(&mut self) {
+    fn readings(&self, gaming: bool) {
         let (a, c) = (self.a, self.c);
-        let r = a.ctl.reading;
+        let r = a.history.back().copied().unwrap_or_default();
         let temp = |v: f32| {
             if a.history.is_empty() {
                 "—".to_string()
@@ -202,12 +213,10 @@ impl View<'_> {
         } else {
             format!("{:.0}%", r.duty)
         };
-        let source = if a.link.as_ref().is_some_and(|l| l.gaming) {
+        let source = if gaming {
             "Hotter of CPU / GPU"
-        } else if a.link.is_some() {
-            "CPU temperature"
         } else {
-            "Sample temperature"
+            "CPU temperature"
         };
         for (j, (name, value, col)) in [
             (source, temp(r.raw), GOLD),
@@ -216,7 +225,7 @@ impl View<'_> {
                 if a.active() {
                     "Applied speed"
                 } else {
-                    "Target speed"
+                    "Curve target"
                 },
                 speed,
                 MINT,
@@ -257,71 +266,41 @@ impl View<'_> {
             LEFT,
         );
         c.text([855., 493., 130., 26.], "Now", 13., FAINT, false, RIGHT);
-        if a.link.is_none() {
-            c.text(
-                [696., 531., 290., 32.],
-                if r.guard {
-                    "Heat override active"
-                } else {
-                    "Test the curve"
-                },
-                15.,
-                if r.guard { GOLD } else { FG },
-                true,
-                LEFT,
-            );
-            for (i, (act, name, pressed)) in [
-                (Spike, "Spike", a.spike > 0),
-                (Load, if a.load { "End load" } else { "Load" }, a.load),
-                (Heat, "Heat", a.heat > 0),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                self.button(
-                    [695. + 100. * i as f32, 573., 91., 39.],
-                    name,
-                    act,
-                    if pressed { DEEP } else { EDGE },
-                );
-            }
+        c.text(
+            [696., 531., 166., 34.],
+            "Measured speed",
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        let rpm = if a.rpm == 0 {
+            "—".into()
         } else {
-            c.text(
-                [696., 531., 166., 34.],
-                "Measured speed",
-                14.,
-                DIM,
-                false,
-                LEFT,
-            );
-            let rpm = if a.rpm == 0 {
-                "—".into()
+            format!("{} RPM", a.rpm)
+        };
+        c.text([848., 531., 139., 34.], &rpm, 17., FG, true, RIGHT);
+        c.text(
+            [696., 571., 290., 36.],
+            if r.guard {
+                "Heat override active"
             } else {
-                format!("{} RPM", a.rpm)
-            };
-            c.text([848., 531., 139., 34.], &rpm, 17., FG, true, RIGHT);
-            c.text(
-                [696., 571., 290., 36.],
-                if r.guard {
-                    "Heat override active"
-                } else {
-                    CHANNELS[a.profiles.selected]
-                },
-                14.,
-                if r.guard { GOLD } else { DIM },
-                true,
-                LEFT,
-            );
-        }
+                CHANNELS[a.profiles.selected]
+            },
+            14.,
+            if r.guard { GOLD } else { DIM },
+            true,
+            LEFT,
+        );
     }
 
     fn response(&mut self) {
         let (a, c) = (self.a, self.c);
         let labels = [
-            "Smooth short spikes",
-            "Wait before slowing",
-            "Speed up",
-            "Slow down",
+            "Smoothing time",
+            "Wait before slowing down",
+            "Speed increase limit",
+            "Speed decrease limit",
         ];
         for i in 0..4 {
             let y = 248. + i as f32 * 76.;
@@ -329,9 +308,9 @@ impl View<'_> {
             let (lo, hi) = LIMITS[i];
             let ratio = (n - lo) as f32 / (hi - lo) as f32;
             let unit = if i < 2 {
-                format!("{n} s")
+                format!("{n} sec")
             } else {
-                format!("{n}% / s")
+                format!("{n}% / sec")
             };
             c.text([701., y, 200., 28.], labels[i], 15., DIM, false, LEFT);
             c.text([898., y, 84., 28.], &unit, 15., FG, true, RIGHT);
@@ -365,7 +344,7 @@ impl View<'_> {
         );
         c.text(
             [698., 590., 290., 26.],
-            "Bypasses smoothing at 78°C.",
+            "At 78°C, cooling takes priority.",
             14.,
             DIM,
             false,
@@ -381,14 +360,14 @@ impl View<'_> {
             "Press Esc to restore the previous fan setting."
         } else if let Some(l) = &a.link {
             if l.fan.writable() {
-                "Preview only. Check that the selected fan matches its reading."
+                "Monitoring only. Check that you’ve selected the right fan before enabling control."
             } else {
                 l.fan.reason.as_str()
             }
         } else if a.dirty() {
             "You have unsaved changes."
         } else {
-            ""
+            "Saving a profile won’t change fan speeds. Connect a fan to see its readings."
         };
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]

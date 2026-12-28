@@ -57,11 +57,11 @@ Run the same command again to install the version offered on the [install page](
 
 ![RFlow Overview showing a replay with example fan and temperature readings](docs/rflow.png)
 
-[Fan curve preview](docs/curve.png) · [Compare two sample recordings](docs/compare.png)
+[Fan curve editor](docs/curve.png) · [Compare two sample recordings](docs/compare.png)
 
 ## Start here
 
-For a manual install, extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. The first normal Windows launch includes an optional [sensor access check](#windows). The guide asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide shows available sensor readings and lets you try three heat patterns on a virtual fan. It never sets a fan speed, changes a curve or starts a recording.
+For a manual install, extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. The first normal Windows launch includes an optional [sensor access check](#windows). The guide asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide then suggests one next step based on your answers and the readings available. It never sets a fan speed, changes a curve or starts a recording.
 
 Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Skip guide** or **Esc** opens Overview. Revisit **Overview → Setup guide** when you’re disconnected and not recording. A possible pump label is an estimate based on speed. Answers can change tips and which tab opens, but they never identify a device or grant permission to control it.
 
@@ -73,10 +73,10 @@ On **Overview**, select **Check for updates** beside the running version. RFlow 
 
 ## Explore the dashboard
 
-1. **Overview** highlights up to three readings. Choose **Fans**, **Temperatures** or **Activity** to see all channels. Fans spinning at the first scan appear first. Use the wheel or Page Up and Page Down to browse. Click a reading to see its recent history. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the curve preview.
-2. **Fan curve** starts with a simulation. Choose **Quiet**, **Balanced** or **Cool**. Drag a green point or press Tab and use the arrow keys. Use **Spike**, **Load** and **Heat** in **Preview** to try sample temperatures. Switch to **Smoothing** to change how quickly the fan responds. Overview always uses device readings.
+1. **Overview** highlights up to three readings. Choose **Fans**, **Temperatures** or **Activity** to see all channels. Fans spinning at the first scan appear first. Use the wheel or Page Up and Page Down to browse. Click a reading to see its recent history. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the fan in the curve editor.
+2. **Fan curve** lets you edit a profile before connecting a fan. Choose **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Smoothing** to reduce sudden speed changes. Saving a profile does not start fan control.
 3. Save all four curve slots with **Ctrl+S**. Revert discards unsaved edits. Version 0.1 profiles retain their order. The four former CPU_FAN and SYS_FAN slots are now Profile 1 through Profile 4. They never bind to physical headers automatically.
-4. After the platform setup below, choose **Connect a fan → Scan hardware**. Select a fan and **Preview this fan**. The first connection is read-only. You can compare the current temperature, smoothed reading, target and speed with a game running.
+4. After the platform setup below, choose **Connect a fan → Scan hardware**. Select a fan and choose **Monitor this fan**. The **Readings** tab shows the measured speed in RPM and your curve’s target as a percentage. RFlow starts in read-only mode.
 5. For a case fan, try **Hotter of CPU and GPU** when available. It uses the maximum of the selected CPU and GPU temperature readings. CPU protection remains active. GPU fans are monitor-only. If the graphics driver exposes no supported temperature, the app offers CPU-only operation.
 
 ## Start minimized with Windows

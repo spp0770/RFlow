@@ -1,11 +1,13 @@
 //! Run with cargo run --release --example bench
-use rflow::{Controller, Curve, demo};
+#[path = "../src/test_trace.rs"]
+mod test_trace;
+use rflow::{Controller, Curve};
 use std::{hint::black_box, time::Instant};
 
 fn main() {
     let curve = Curve::preset(0);
     let mut controller = Controller::default();
-    let trace: [f32; 120] = std::array::from_fn(|i| demo(i as f32 * 0.5));
+    let trace: [f32; 120] = std::array::from_fn(|i| test_trace::temperature(i as f32 * 0.5));
     let now = Instant::now();
     for _ in 0..10000 {
         for temp in trace {

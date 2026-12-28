@@ -1,7 +1,7 @@
 //! First run and optional sensor setup share the same single-column canvas.
 use super::*;
 use crate::{
-    guide::{self, Answer, Command, Goal},
+    guide::{Answer, Command, FINAL_STEP, Goal},
     logs::Unit,
 };
 
@@ -26,7 +26,7 @@ impl View<'_> {
         } else {
             g.step + usize::from(has_setup)
         };
-        let total = 5 + usize::from(has_setup);
+        let total = FINAL_STEP + 1 + usize::from(has_setup);
         c.clear(BG);
         c.logo(49., 44., 18., MINT);
         c.text([75., 22., 106., 44.], "RFlow", 25., FG, true, LEFT);
@@ -67,7 +67,9 @@ impl View<'_> {
             return;
         }
 
-        let target = g.destination(g.step == 4 && a.hub.live.count(Unit::Rpm) > 0);
+        let target = g.destination(
+            g.step == FINAL_STEP && a.hub.live.ready() && a.hub.live.count(Unit::Rpm) > 0,
+        );
         match g.step {
             0 => {
                 self.guide_intro(
@@ -81,11 +83,11 @@ impl View<'_> {
                     ),
                     (
                         "Watch temperatures while gaming",
-                        "Record a game and check the heat afterwards.",
+                        "See how hot your PC gets while you play.",
                     ),
                     (
-                        "Learn about fan curves",
-                        "Try changing the speed of a virtual fan.",
+                        "Adjust fan speed",
+                        "Choose how fast a fan should spin as your PC gets warmer.",
                     ),
                     ("I’m not sure yet", "Show me the basics."),
                 ]);
@@ -108,7 +110,7 @@ impl View<'_> {
                 ]);
                 self.guide_note(
                     &self.pump_hint(),
-                    "Leave pumps and unidentified fans alone. Speed cannot confirm the wiring.",
+                    "Leave pumps and fans you can’t identify alone. Speed alone can’t tell them apart.",
                     GOLD,
                 );
             }
@@ -136,7 +138,6 @@ impl View<'_> {
                 };
                 self.guide_note("Only one app should control a given fan.", hint, GOLD);
             }
-            3 => self.guide_demo(),
             _ => self.recommendation(target),
         }
 
@@ -144,16 +145,15 @@ impl View<'_> {
             self.button([152., 671., 112., 46.], "Back", Guide(Command::Back), EDGE);
         }
         let hint = match g.step {
-            4 => "Your answers will be saved on this computer.",
-            3 => "This demo leaves your fans unchanged.",
+            FINAL_STEP => "Your answers stay on this computer.",
             0 => "Choose with 1–4 or ↑ ↓, then press Enter.",
             _ => "Choose with 1–3 or ↑ ↓, then press Enter.",
         };
         c.text([268., 671., 400., 46.], hint, 14., DIM, false, CENTER);
         let label = match (g.step, target) {
-            (4, Tab::Curves) => "Open Fan curve",
-            (4, Tab::Sessions) => "Open Recordings",
-            (4, _) => "Open Overview",
+            (FINAL_STEP, Tab::Curves) => "Open Fan curve",
+            (FINAL_STEP, Tab::Sessions) => "Open Recordings",
+            (FINAL_STEP, _) => "Open Overview",
             _ => "Continue",
         };
         self.button(
@@ -325,93 +325,13 @@ impl View<'_> {
         c.text([174., 580., 714., 29.], body, 15., DIM, false, LEFT);
     }
 
-    fn guide_demo(&mut self) {
-        self.guide_intro(
-            "Try a virtual fan",
-            "A curve sets fan speed for each temperature. Try the Quiet preset.",
-        );
-        let c = self.c;
-        let example = self.a.guide.example;
-        for (i, name) in ["Brief spike", "Sustained load", "High heat"]
-            .iter()
-            .enumerate()
-        {
-            self.button(
-                [152. + i as f32 * 248., 228., 240., 42.],
-                name,
-                Guide(Command::Pick(i)),
-                if i == example { MINT } else { EDGE },
-            );
-        }
-        let trace = guide::simulation(example);
-        self.panel([152., 287., 736., 240.]);
-        for (i, (label, suffix, color, min, max)) in [
-            ("Peak temperature", "°C", GOLD, 45., 90.),
-            ("Peak fan target", "%", MINT, 35., 105.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 307. + i as f32 * 94.;
-            let mut peak = 0f32;
-            let mut j = 0;
-            let points = trace.map(|r| {
-                let v = if i == 0 { r.raw } else { r.duty };
-                peak = peak.max(v);
-                let x = 352. + j as f32 * 6.3;
-                j += 1;
-                [x, y + 72. - (v - min) / (max - min) * 72.]
-            });
-            c.text([176., y + 2., 164., 27.], label, 15., DIM, false, LEFT);
-            c.text(
-                [174., y + 27., 170., 40.],
-                &format!("{peak:.0}{suffix}"),
-                26.,
-                color,
-                true,
-                LEFT,
-            );
-            c.rect([352., y + 72., 504., 1.], 0., LINE);
-            for k in 0..=4 {
-                let x = 352. + 126. * k as f32;
-                c.rect([x, y, 1., 72.], 0., EDGE);
-                if i == 1 {
-                    c.text(
-                        [x - 25., y + 78., 50., 26.],
-                        &format!("{} s", k * 10),
-                        13.,
-                        DIM,
-                        false,
-                        CENTER,
-                    );
-                }
-            }
-            c.line(&points, 2.5, color);
-        }
-        let (heading, body) = match example {
-            0 => (
-                "A short spike barely moves the fan.",
-                "Smoothing filters brief temperature jumps to keep the fan quiet.",
-            ),
-            1 => (
-                "The fan speeds up when the heat lasts.",
-                "The fan ramps up gradually and waits before slowing down.",
-            ),
-            _ => (
-                "At high heat the fan jumps straight to 100%.",
-                "Heat protection takes priority over smoothing.",
-            ),
-        };
-        self.guide_note(heading, body, MINT);
-    }
-
     fn recommendation(&self, target: Tab) {
         let c = self.c;
         let g = &self.a.guide;
         let live = &self.a.hub.live;
         self.guide_intro(
-            "Ready to explore",
-            "Your fans and curves are unchanged. You can revisit this guide anytime.",
+            "You’re ready to start",
+            "Setup hasn’t changed your fan speeds. You can reopen this guide from Overview.",
         );
         let (title, first, second) = match (g.goal, target) {
             (Some(Goal::Noise), Tab::Sessions) if live.gpu_only => (
@@ -440,14 +360,14 @@ impl View<'_> {
                 "For a longer game, start a recording before you play.",
             ),
             (Some(Goal::Curves), _) => (
-                "Experiment with a virtual fan",
-                "Drag a point to change the fan target. Try a short spike, then a longer load.",
-                "You can experiment without connecting a real fan.",
+                "Choose a fan curve",
+                "A fan curve sets the speed you want at each temperature.",
+                "Try Quiet for less noise or Cool for more airflow.",
             ),
             _ => (
                 "Explore your readings",
-                "Select a sensor to see its recent history. RPM means revolutions per minute.",
-                "Zero can mean a stopped fan or an unused connector.",
+                "Select a fan to see how its speed changes over time.",
+                "RPM tells you how many times the fan spins in a minute.",
             ),
         };
         c.rect([152., 228., 736., 159.], 16., DEEP);
@@ -455,7 +375,7 @@ impl View<'_> {
         c.text([178., 296., 682., 29.], first, 16., FG, false, LEFT);
         c.text([178., 326., 682., 29.], second, 16., FG, false, LEFT);
         let other = match g.other_app {
-            Some(Answer::Yes) => "Keep using your current fan app. RFlow can still record.",
+            Some(Answer::Yes) => "Keep your current app in control. RFlow can still record.",
             Some(Answer::No) => "Only one app should control a given fan.",
             _ => "Check for other cooling apps before changing a fan.",
         };

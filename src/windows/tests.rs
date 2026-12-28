@@ -193,7 +193,8 @@ fn dashboard_navigation_and_replay() {
         a.hub.live.gpu_only = false;
         a.action(a.hit([788., 694.]));
         assert!(a.access.page.is_none() && !a.access.busy());
-        for i in 0..5 {
+        use crate::guide::{Command, FINAL_STEP};
+        for i in 0..=FINAL_STEP {
             assert!(a.modal == Modal::Guide);
             assert_eq!(a.guide.step, i);
             render(&mut a, &format!("guide{i}"));
@@ -202,17 +203,30 @@ fn dashboard_navigation_and_replay() {
                     .iter()
                     .all(|(_, action)| matches!(action, Action::Guide(_)))
             );
-            if i < 3 {
+            if i < FINAL_STEP {
                 assert_eq!(a.hit([788., 694.]), Action::Nothing);
-                a.action(a.hit([411., if i == 0 { 576. } else { 478. }]));
+                // Third choice on each question opens curves with both answers unsure.
+                a.action(a.hit([411., 478.]));
                 render(&mut a, &format!("guide{i}-picked"));
-            }
-            if i == 3 {
-                for (j, x) in [520., 766.].into_iter().enumerate() {
-                    a.action(a.hit([x, 250.]));
-                    assert_eq!(a.guide.example, j + 1);
-                    render(&mut a, &format!("demo{j}"));
+            } else {
+                assert!(
+                    a.zones
+                        .iter()
+                        .all(|(_, action)| !matches!(action, Action::Guide(Command::Pick(_))))
+                );
+                assert_eq!(a.hit([411., 250.]), Action::Nothing);
+                assert_eq!(a.hit([788., 694.]), Action::Guide(Command::Next));
+                assert_eq!(a.guide.destination(false), Tab::Curves);
+                render(&mut a, "guide-curves");
+                // Go back and choose Overview. Keep the two cooling answers.
+                for _ in 0..FINAL_STEP {
+                    a.action(Action::Guide(Command::Back));
                 }
+                a.action(Action::Guide(Command::Pick(3)));
+                for _ in 0..FINAL_STEP {
+                    a.action(Action::Guide(Command::Next));
+                }
+                render(&mut a, "guide-summary");
             }
             a.action(a.hit([788., 694.]));
         }
@@ -264,19 +278,20 @@ fn dashboard_navigation_and_replay() {
         assert!(!a.turn_page(true));
         assert_eq!(a.hit([900., 121.]), Action::Connect);
         assert_eq!(a.hit([80., 709.]), Action::Startup);
-        assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
-        assert!(
-            !a.zones
-                .iter()
-                .any(|(_, act)| matches!(act, Action::Slider(_)))
-        );
-        a.action(a.hit([911., 205.]));
-        render(&mut a, "smoothing");
+        assert!(a.history.is_empty());
+        assert_eq!(a.hit([911., 205.]), Action::Nothing);
         assert_eq!(a.hit([724., 293.]), Action::Slider(0));
-        assert!(!a.zones.iter().any(|(_, act)| matches!(act, Action::Spike)));
-        a.action(a.hit([743., 205.]));
-        render(&mut a, "preview");
-        assert_eq!(a.hit([723., 590.]), Action::Spike);
+        assert_eq!(a.hit([723., 590.]), Action::Nothing);
+        assert!(
+            !a.zones.iter().any(|(_, act)| matches!(
+                act,
+                Action::Smoothing(_) | Action::Confirm | Action::Arm
+            ))
+        );
+        a.focus_next();
+        render(&mut a, "point");
+        a.selected = Action::Nothing;
+        render(&mut a, "smoothing");
         assert_eq!(a.hit([284., 120.]), Action::Pick);
         a.action(Action::Pick);
         render(&mut a, "profiles");
@@ -288,6 +303,34 @@ fn dashboard_navigation_and_replay() {
         a.action(Action::Cancel);
         render(&mut a, "curves");
         assert!(!a.active());
+        // The off-screen screenshot run also exercises the connected editor
+        // using the test worker. Never call Scan or open a hardware device.
+        if output.is_some() {
+            let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
+            a.link = Some(crate::link::Link::spawn(0, mock).unwrap());
+            a.restart();
+            render(&mut a, "waiting");
+            assert!(a.history.is_empty());
+            let start = Instant::now();
+            while a.history.len() < 3 {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+                assert!(a.refresh());
+            }
+            assert_eq!(a.rpm, 900);
+            assert_eq!(a.history.back().unwrap().raw, 53.);
+            render(&mut a, "readings");
+            assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
+            a.action(a.hit([911., 205.]));
+            render(&mut a, "connected-smoothing");
+            assert_eq!(a.hit([724., 293.]), Action::Slider(0));
+            a.action(a.hit([743., 205.]));
+            assert!(!a.smoothing && !a.active());
+            a.action(Action::Disconnect);
+            render(&mut a, "disconnected");
+            assert!(a.link.is_none() && a.history.is_empty());
+            assert_eq!(a.hit([911., 205.]), Action::Nothing);
+        }
         assert_eq!(a.hit([500., 36.]), Action::Go(Nav::Tab(Tab::Sessions)));
         // Avoid opening the user's profile folder. The replay has its own file listing.
         a.hub.tab = Tab::Sessions;

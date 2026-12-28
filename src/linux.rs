@@ -121,7 +121,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 if app.modal == Modal::Guide {
                     if app.guide.step == 0 {
                         key(&mut app, Keycode::Num4, Mod::NOMOD);
-                    } else if app.guide.step < 3 {
+                    } else if app.guide.step < crate::guide::FINAL_STEP {
                         key(&mut app, Keycode::Num3, Mod::NOMOD);
                     }
                     let step = app.guide.step;

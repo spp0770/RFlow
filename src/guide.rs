@@ -1,6 +1,5 @@
 //! First-run preferences are advice only. They are never a hardware binding.
 use crate::{hub::Tab, profile};
-use rflow::{Controller, Curve, Reading};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -33,6 +32,7 @@ pub enum Answer {
 
 const GOALS: [Goal; 4] = [Goal::Noise, Goal::Gaming, Goal::Curves, Goal::Explore];
 const ANSWERS: [Answer; 3] = [Answer::Yes, Answer::No, Answer::Unsure];
+pub const FINAL_STEP: usize = 3;
 
 // Keep answers compatible with older builds. Each release line has its own
 // marker so patch updates and switching back to a known line stay quiet.
@@ -64,7 +64,6 @@ pub struct Guide {
     pub goal: Option<Goal>,
     pub liquid: Option<Answer>,
     pub other_app: Option<Answer>,
-    pub example: usize,
     pub save_failed: bool,
 }
 
@@ -98,7 +97,6 @@ impl Guide {
 
     pub fn open(&mut self) {
         self.step = 0;
-        self.example = 0;
         (self.goal, self.liquid, self.other_app) = match self.saved {
             Some(Saved::Complete {
                 goal,
@@ -114,13 +112,12 @@ impl Guide {
             0 => GOALS.iter().position(|g| Some(*g) == self.goal),
             1 => ANSWERS.iter().position(|a| Some(*a) == self.liquid),
             2 => ANSWERS.iter().position(|a| Some(*a) == self.other_app),
-            3 => Some(self.example),
             _ => None,
         }
     }
 
     pub fn can_advance(&self) -> bool {
-        self.step == 4 || self.selection().is_some()
+        self.step == FINAL_STEP || self.selection().is_some()
     }
 
     pub fn destination(&self, speeds_available: bool) -> Tab {
@@ -155,8 +152,12 @@ impl Guide {
                 return Some(Tab::Live);
             }
             Command::Back => self.step = self.step.saturating_sub(1),
-            Command::Move(forward) if self.step < 4 => {
-                let count = if self.step == 0 { GOALS.len() } else { 3 };
+            Command::Move(forward) if self.step < FINAL_STEP => {
+                let count = if self.step == 0 {
+                    GOALS.len()
+                } else {
+                    ANSWERS.len()
+                };
                 let i = match (self.selection(), forward) {
                     (None, true) => 0,
                     (None, false) => count - 1,
@@ -170,11 +171,10 @@ impl Guide {
                 0 if i < GOALS.len() => self.goal = Some(GOALS[i]),
                 1 if i < ANSWERS.len() => self.liquid = Some(ANSWERS[i]),
                 2 if i < ANSWERS.len() => self.other_app = Some(ANSWERS[i]),
-                3 if i < 3 => self.example = i,
                 _ => {}
             },
             Command::Next if self.can_advance() => {
-                if self.step == 4 {
+                if self.step == FINAL_STEP {
                     self.save(Saved::Complete {
                         goal: self.goal?,
                         liquid: self.liquid?,
@@ -194,32 +194,16 @@ impl Guide {
             Some(Saved::Complete {
                 other_app: Answer::Yes | Answer::Unsure,
                 ..
-            }) => "Check for other fan apps first. Keep unknown fans and pumps read-only.",
+            }) => "Only one app should control a fan. Leave pumps and unfamiliar fans alone.",
             Some(Saved::Complete {
                 liquid: Answer::Yes | Answer::Unsure,
                 ..
-            }) => "Check the wiring first. Never control a pump or an unidentified fan.",
+            }) => "Check the cable first. Never choose a pump or a fan you can't identify.",
             _ => {
-                "Verify the physical PWM and RPM pairing before enabling control. Never select a pump."
+                "Check that the speed reading and control belong to the same fan. Never choose a pump."
             }
         }
     }
-}
-
-/// Forty simulated seconds of the same controller used in the curve editor.
-/// No live samples, profile changes, or device handles enter this path.
-pub fn simulation(example: usize) -> [Reading; 81] {
-    let curve = Curve::preset(0);
-    let mut ctl = Controller::default();
-    std::array::from_fn(|i| {
-        let raw = match example {
-            0 if (16..18).contains(&i) => 75.,
-            1 if (16..56).contains(&i) => 75.,
-            2 if (16..22).contains(&i) => 84.,
-            _ => 52.,
-        };
-        ctl.tick(&curve, raw, 0.5).expect("valid demo samples")
-    })
 }
 
 #[cfg(test)]
@@ -252,8 +236,7 @@ mod tests {
             g.handle(Pick(i), speeds);
             assert_eq!(g.handle(Next, speeds), None);
         }
-        assert_eq!(g.step, 3);
-        g.handle(Next, speeds);
+        assert_eq!(g.step, FINAL_STEP);
         g.handle(Next, speeds).unwrap()
     }
 
@@ -373,16 +356,33 @@ mod tests {
     }
 
     #[test]
-    fn examples_show_smoothing_and_immediate_protection() {
-        let peak = |example| {
-            simulation(example)
-                .iter()
-                .map(|r| r.duty)
-                .fold(0., f32::max)
-        };
-        assert!(peak(0) < 43.);
-        assert!(peak(1) > peak(0) + 10.);
-        let hot = simulation(2);
-        assert!(hot[16].guard && hot[16].duty == 100.);
+    fn recommendation_follows_three_questions_and_accepts_no_selection() {
+        let mut g = Guide::default();
+        for i in [2, 1, 0] {
+            g.handle(Pick(i), true);
+            assert_eq!(g.handle(Next, true), None);
+        }
+        assert_eq!(g.step, FINAL_STEP);
+        assert!(g.can_advance() && g.first_run());
+        for cmd in [Pick(1), Move(true), Move(false)] {
+            assert_eq!(g.handle(cmd, true), None);
+            assert_eq!(g.selection(), None);
+        }
+        g.handle(Back, true);
+        assert_eq!(g.step, 2);
+        assert_eq!(g.selection(), Some(0));
+        g.handle(Pick(2), true);
+        assert_eq!(g.handle(Next, true), None);
+        assert_eq!(g.step, FINAL_STEP);
+        assert!(g.first_run());
+        assert_eq!(g.handle(Next, true), Some(Tab::Curves));
+        assert_eq!(
+            g.saved,
+            Some(Saved::Complete {
+                goal: Goal::Curves,
+                liquid: Answer::No,
+                other_app: Answer::Unsure,
+            })
+        );
     }
 }

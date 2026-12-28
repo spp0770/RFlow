@@ -226,7 +226,7 @@ impl View<'_> {
         self.zones.push((panel, Nothing));
         c.text(
             [164., 103., 540., 42.],
-            "Which fan do you want to preview?",
+            "Which fan do you want to monitor?",
             23.,
             FG,
             true,
@@ -331,7 +331,7 @@ impl View<'_> {
             self.zones.push((b, Fan(j)));
         }
         let reason = match a.fan.map(|i| &s.fans[i]) {
-            None => "Choose a channel. Reading sensors will not change its speed.",
+            None => "Choose a fan. Monitoring won’t change its speed.",
             Some(f) if f.writable() => a.guide.device_advice(),
             Some(f) => &f.reason,
         };
@@ -369,7 +369,7 @@ impl View<'_> {
         }
         self.button(
             [675., 608., 202., 38.],
-            "Preview this fan",
+            "Monitor this fan",
             if a.fan.is_some() { Monitor } else { Nothing },
             MINT,
         );
@@ -483,7 +483,7 @@ impl View<'_> {
                 let m = &a.machine;
                 line(
                     222.,
-                    "Preview a fan first. You decide whether to change its speed.",
+                    "Start by checking the fan speed. You can enable control later.",
                     DIM,
                 );
                 row(0., "Motherboard", &m.board, FG);
