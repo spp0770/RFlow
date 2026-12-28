@@ -98,6 +98,9 @@ pub trait Hardware {
         })();
         // Always run the restore path, including partial writes, EOF and send failures.
         self.restore(index)?;
+        if active && let Err(e) = &result {
+            return Err(format!("RESTORED {e}"));
+        }
         result
     }
 }

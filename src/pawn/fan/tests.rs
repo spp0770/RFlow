@@ -2,6 +2,26 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+#[test]
+fn tachometer_does_not_mix_bytes_when_rolling_over() {
+    struct Counter(Cell<usize>, [u8; 9]);
+    impl Registers for Counter {
+        fn read(&self, reg: u16) -> Result<u8> {
+            let i = self.0.get();
+            assert_eq!(reg, [0x83, 0x82, 0x83][i % 3]);
+            self.0.set(i + 1);
+            Ok(self.1[i])
+        }
+        fn write(&self, _: u16, _: u8) -> Result<()> {
+            panic!("read only")
+        }
+    }
+    let read = |b| stable_count(&Counter(Cell::new(0), b), 0x82, 0x83);
+    assert_eq!(read([0, 255, 1, 1, 1, 1, 0, 0, 0]), Ok(257));
+    assert_eq!(read([1, 0, 0, 0, 254, 0, 0, 0, 0]), Ok(254));
+    assert!(read([1, 255, 0, 1, 255, 0, 1, 255, 0]).is_err());
+}
+
 #[derive(Default)]
 struct Fixture {
     data: RefCell<BTreeMap<u16, u8>>,

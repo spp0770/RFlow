@@ -102,7 +102,9 @@ impl Channel {
                 if !enabled {
                     return Ok(0);
                 }
-                let count = u16::from_le_bytes([io.read(lo)?, io.read(hi)?]) as u32;
+                // The counter can roll across a 256-count boundary while the
+                // two bytes are read. Never use a mixed sample for a guard.
+                let count = u32::from(stable_count(io, lo, hi)?);
                 if !(64..65535).contains(&count) {
                     return Ok(0);
                 }
@@ -184,6 +186,16 @@ impl Channel {
             touched: false,
         })
     }
+}
+fn stable_count(io: &impl Registers, lo: u16, hi: u16) -> Result<u16> {
+    for _ in 0..3 {
+        let upper = io.read(hi)?;
+        let lower = io.read(lo)?;
+        if upper == io.read(hi)? {
+            return Ok(u16::from_le_bytes([lower, upper]));
+        }
+    }
+    Err("Tachometer count unstable".into())
 }
 
 pub struct Output {

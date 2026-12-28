@@ -357,16 +357,49 @@ fn checked_pair(io: &Lpc, ch: Channel, manual: bool) -> Result<u32> {
     if ch.index != 0 || ch.chip != lpc::Chip::Ite(0x8696) || io.chip != ch.chip || io.slot != 0 {
         return Err("CPU_FAN mapping changed".into());
     }
-    let fan = ch.rpm(io)?;
     let opt = Channel {
         chip: ch.chip,
         index: 4,
+    };
+    confirm_pair(manual, || Ok((ch.rpm(io)?, opt.rpm(io)?)))
+}
+fn confirm_pair(manual: bool, mut read: impl FnMut() -> Result<(u32, u32)>) -> Result<u32> {
+    let (fan, opt) = read()?;
+    if valid_pair(fan, opt, manual) {
+        return Ok(fan);
     }
-    .rpm(io)?;
-    if !valid_pair(fan, opt, manual) {
-        return Err("CPU_FAN or CPU_OPT speed outside expected range".into());
+    // Reject a stopped tach immediately. For an outlier require two fresh,
+    // in-range reads before permitting any write, without widening the limits.
+    let mut latest = fan;
+    if fan > 0 && opt > 0 {
+        for _ in 0..2 {
+            let (f, p) = read()?;
+            if !valid_pair(f, p, manual) {
+                return Err(format!(
+                    "Speed check failed. CPU_FAN {f} RPM, CPU_OPT {p} RPM."
+                ));
+            }
+            latest = f;
+        }
+        return Ok(latest);
     }
-    Ok(fan)
+    Err(format!(
+        "Missing speed. CPU_FAN {fan} RPM, CPU_OPT {opt} RPM."
+    ))
+}
+#[test]
+fn outlier_requires_two_healthy_samples_and_never_ignores_stalls() {
+    let bad = (900, 1322);
+    let good = (910, 2780);
+    let verify = |samples: Vec<_>| {
+        let mut iter = samples.into_iter();
+        confirm_pair(true, || iter.next().ok_or("no data".into()))
+    };
+    assert_eq!(verify(vec![bad, good, good]), Ok(910));
+    assert!(verify(vec![bad, good, bad]).is_err());
+    assert!(verify(vec![bad, bad, good]).is_err());
+    assert!(verify(vec![(0, 2750), good, good]).is_err());
+    assert!(verify(vec![(900, 0), good, good]).is_err());
 }
 #[test]
 fn guarded_signature_rejects_reversed_missing_or_stalled_pump() {

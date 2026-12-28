@@ -277,7 +277,7 @@ fn invalid_command_or_lost_reply_restores_after_takeover() {
                 Ok(())
             },
         );
-        assert!(result.is_err());
+        assert!(result.unwrap_err().starts_with("RESTORED "));
         assert_eq!(lab.state(), ("5".into(), "255".into()));
     }
 }

@@ -199,6 +199,7 @@ impl Scan {
             healthy: 0,
             armed: false,
             expecting_write: false,
+            restored: false,
         })
     }
 }
@@ -212,6 +213,7 @@ pub struct Link {
     healthy: u8,
     pub armed: bool,
     expecting_write: bool,
+    restored: bool,
 }
 impl Link {
     #[cfg(all(test, windows))]
@@ -233,7 +235,15 @@ impl Link {
         if self.sent.elapsed().as_secs_f32() > 2. {
             return Err("Hardware sample timed out".into());
         }
-        let Some(line) = self.pipe.receive()? else {
+        let received = self.pipe.receive().map_err(|e| {
+            if let Some(reason) = e.strip_prefix("RESTORED ") {
+                self.restored = true;
+                format!("{reason} Original fan setting restored.")
+            } else {
+                e
+            }
+        })?;
+        let Some(line) = received else {
             return Ok(None);
         };
         let s = parse(&line)?;
@@ -265,6 +275,9 @@ impl Link {
         Ok(())
     }
     pub fn stop(mut self) -> Result<(), String> {
+        if self.restored {
+            return Ok(());
+        }
         let _ = self.pipe.send("STOP");
         drop(self.pipe.input);
         if !self.armed {
@@ -276,7 +289,7 @@ impl Link {
             .output
             .recv_timeout(end.saturating_duration_since(Instant::now()))
         {
-            if line == "DONE" {
+            if line == "DONE" || line.starts_with("ERROR RESTORED ") {
                 return Ok(());
             }
             parse(&line)?;
@@ -288,6 +301,33 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Build the Rust mock with cargo build --example mock first"]
+    fn fault_after_arming_reports_restore_once() {
+        let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
+        let mut link = Link::spawn(0, exe).unwrap();
+        let wait = |link: &mut Link| -> Result<Sample, String> {
+            loop {
+                if let Some(s) = link.poll()? {
+                    return Ok(s);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for i in 0..3 {
+            wait(&mut link).unwrap();
+            if i == 2 {
+                link.armed = true
+            }
+            link.request(50.).unwrap();
+        }
+        assert_eq!(wait(&mut link).unwrap().applied, 100);
+        link.pipe.send("READ").unwrap();
+        let err = wait(&mut link).unwrap_err();
+        assert!(err.contains("Original fan setting restored."));
+        assert!(link.stop().is_ok());
+    }
     #[test]
     #[cfg(windows)]
     #[ignore = "Build the Rust mock with cargo build --example mock first"]

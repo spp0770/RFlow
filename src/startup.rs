@@ -439,6 +439,21 @@ pub fn install_and_run() -> Result<()> {
         return Err("Disable monitor-only sign-in first".into());
     }
     drop(scan()?);
+    let dir = root()?;
+    if dir.join("resume.json").is_file() && our_task(&dir).unwrap_or(false) {
+        let previous: Binding =
+            serde_json::from_slice(&fs::read(dir.join("resume.json")).map_err(err)?)
+                .map_err(err)?;
+        if previous != plan {
+            return Err("Existing sign-in profile differs. Disable it in Curves first.".into());
+        }
+        let exe = std::env::current_exe().map_err(err)?;
+        if exe != dir.join("RFlow.exe") {
+            atomic_file(&dir, "RFlow.exe", &fs::read(exe).map_err(err)?)?;
+        }
+        task(&["/Run", "/TN", &task_name()?])?;
+        return Ok(());
+    }
     if let Err(e) = install(&plan) {
         if let Ok(dir) = root()
             && dir.join("RFlow.exe").is_file()
