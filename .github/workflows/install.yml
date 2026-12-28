@@ -2,9 +2,9 @@ name: Installers
 on:
   workflow_dispatch:
   push:
-    paths: ['docs/install.*', '.github/workflows/install.yml']
+    paths: ['docs/install.*', '.github/test-install.ps1', '.github/workflows/install.yml']
   pull_request:
-    paths: ['docs/install.*', '.github/workflows/install.yml']
+    paths: ['docs/install.*', '.github/test-install.ps1', '.github/workflows/install.yml']
 permissions:
   contents: read
 
@@ -19,20 +19,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Test Windows download and Start menu shortcut in an isolated profile
-        shell: ${{ matrix.shell }}
-        run: |
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Test profile\Local'
-          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'Test profile\Roaming'
-          ./docs/install.ps1
-          $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RFlow.lnk'
-          $app = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
-          if (!(Test-Path -LiteralPath $app) -or !$app.StartsWith($env:LOCALAPPDATA)) {throw 'Bad shortcut'}
-          $created = (Get-Item -LiteralPath $app).LastWriteTimeUtc
-          ./docs/install.ps1
-          if ((Get-Item -LiteralPath $app).LastWriteTimeUtc -ne $created) {throw 'Reinstalled existing app'}
-          [IO.File]::AppendAllText($app, 'tampered')
-          try { ./docs/install.ps1; throw 'Accepted modified copy' }
-          catch { if ($_.Exception.Message -notlike '*differs from this release*') { throw } }
+        shell: pwsh
+        run: '& "${{ matrix.shell }}" -NoProfile -NonInteractive -File .github/test-install.ps1'
 
   linux:
     strategy:
