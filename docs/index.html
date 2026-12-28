@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-51%20-51%20102%20102%22%20color%3D%22%235ae5bc%22%3E%3Cdefs%3E%3Cpath%20id%3D%22blade%22%20d%3D%22M%202%20-12%20C%20-5%20-24%20-2%20-47%2013%20-46%20C%2025%20-45%2039%20-33%2040%20-26%20C%2040%20-20%2026%20-26%2011%20-9%20Z%22%2F%3E%3Cg%20id%3D%22fan%22%20fill%3D%22currentColor%22%3E%3Ccircle%20r%3D%228%22%2F%3E%3Cuse%20href%3D%22%23blade%22%2F%3E%3Cuse%20href%3D%22%23blade%22%20transform%3D%22rotate(60)%22%2F%3E%3Cuse%20href%3D%22%23blade%22%20transform%3D%22rotate(120)%22%2F%3E%3Cuse%20href%3D%22%23blade%22%20transform%3D%22rotate(180)%22%2F%3E%3Cuse%20href%3D%22%23blade%22%20transform%3D%22rotate(240)%22%2F%3E%3Cuse%20href%3D%22%23blade%22%20transform%3D%22rotate(300)%22%2F%3E%3C%2Fg%3E%3C%2Fdefs%3E%3Cuse%20href%3D%22%23fan%22%2F%3E%3C%2Fsvg%3E">
+<title>Install RFlow · Windows and Linux</title>
+<meta name="description" content="Install RFlow, the open-source Rust dashboard for fan curves, temperature monitoring and session recording.">
+<style>
+:root {color-scheme:dark;--bg:#101416;--panel:#191f22;--line:#30393d;--fg:#edf4f4;--dim:#b3bfc5;--mint:#5ae5bc}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main {max-width:980px;margin:auto;padding:0 28px 30px}
+header,.brand,.head,.shell,footer,a,button {display:flex;align-items:center;gap:12px}
+header,footer,.head {justify-content:space-between}
+header {padding:24px 0;border-bottom:1px solid var(--line)}
+.brand {font-size:23px;font-weight:650;letter-spacing:-.7px}
+a {color:var(--mint);text-decoration:none;font-size:14px;font-weight:550;gap:7px}
+a:hover {text-decoration:underline}
+:focus-visible {outline:3px solid #82baff;outline-offset:4px}
+.intro {position:relative;padding:30px 0 26px;isolation:isolate}
+.intro svg {position:absolute;right:4%;top:10px;z-index:-1;opacity:.65}
+h1 {font-size:clamp(34px,6vw,48px);letter-spacing:-1.6px;line-height:1.15;margin:0 0 12px}
+p {color:var(--dim);margin:0}
+.intro p {max-width:65%;font-size:17px}
+section {padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--panel);margin-bottom:16px}
+h2 {display:flex;align-items:center;gap:12px;font-size:20px;font-weight:600;letter-spacing:-.3px;margin:0}
+.version {font-weight:500;letter-spacing:0;font-size:13px;color:var(--dim)}
+svg {flex-shrink:0}
+section p {margin:9px 0 16px;font-size:15px}
+.shell {justify-content:space-between;border-radius:10px;background:#0d1113;border:1px solid var(--line);padding:11px 12px 11px 18px}
+code {font:14px/1.65 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;user-select:all}
+button {border:0;border-radius:7px;background:var(--mint);font:600 14px system-ui;color:#101916;cursor:pointer;min-width:106px;justify-content:center;min-height:40px;padding:8px 14px;gap:8px}
+button:hover {background:#8ff2d6}
+button:active {transform:translateY(1px)}
+footer {padding-top:3px;font-size:14px;flex-wrap:wrap}
+footer a {white-space:nowrap}
+footer p {max-width:655px}
+@media (max-width:740px) {
+ main {padding:0 17px 22px}
+ header {padding:16px 0}
+ .intro {padding:26px 0}
+ .intro svg,.version {display:none}
+ .intro p {max-width:none;font-size:16px}
+ section {padding:16px}
+ .head {flex-wrap:wrap}
+ .shell {flex-direction:column;align-items:stretch;padding:13px}
+ h2 {font-size:18px;gap:7px}
+ h2 svg {width:20px}
+}
+</style>
+</head>
+<body>
+<svg style="position:absolute" width="0" height="0" aria-hidden="true">
+<defs>
+<path id="blade" d="M 2 -12 C -5 -24 -2 -47 13 -46 C 25 -45 39 -33 40 -26 C 40 -20 26 -26 11 -9 Z"/>
+<g id="fan" fill="currentColor">
+<circle r="8"/><use href="#blade"/><use href="#blade" transform="rotate(60)"/><use href="#blade" transform="rotate(120)"/><use href="#blade" transform="rotate(180)"/><use href="#blade" transform="rotate(240)"/><use href="#blade" transform="rotate(300)"/>
+</g>
+<symbol id="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
+</defs>
+</svg>
+<main>
+<header>
+<div class="brand"><svg width="35" height="35" color="#5ae5bc" viewBox="-51 -51 102 102" aria-hidden="true"><use href="#fan"/></svg>RFlow <span class="version">v0.7.0 preview</span></div>
+<a href="https://github.com/spp0770/RFlow">GitHub ↗</a>
+</header>
+<div class="intro">
+<svg width="178" height="157" viewBox="-89 -79 178 158" color="#5ae5bc" aria-hidden="true">
+<circle r="75" fill="none" stroke="#36484a" stroke-dasharray="2 7.42" stroke-width="5"/><circle r="64" fill="#152925" stroke="#2b5b51"/><use href="#fan" transform="rotate(-10)"/>
+</svg>
+<h1>Install RFlow</h1>
+<p>Monitor temperatures, tune fan curves and compare recordings. Choose your system and paste one command in a regular terminal.</p>
+</div>
+<section>
+<div class="head"><h2><svg width="24" height="24" viewBox="0 0 24 24" fill="#82baff" aria-hidden="true"><path d="M1 3.8 10.1 2.5V11H1zm10.6-1.5L23 .7V11H11.6zM1 12.5h9.1v8.7L1 20zm10.6 0H23v10.8l-11.4-1.7z"/></svg>Windows <span class="version">x64</span></h2>
+<a href="https://github.com/spp0770/RFlow/blob/main/docs/install.ps1">Read script ↗</a></div>
+<p>Use PowerShell, then open RFlow from the Start menu. The guide helps you set up sensor access.</p>
+<div class="shell"><code id="win">Invoke-RestMethod https://spp0770.github.io/RFlow/<wbr>install.ps1 | Invoke-Expression</code>
+<button data-for="win" aria-label="Copy PowerShell command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+</section>
+<section>
+<div class="head"><h2><svg width="25" height="25" fill="none" stroke="#5ae5bc" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="3" width="21" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h6"/></svg>Linux <span class="version">x64 &amp; ARM64</span></h2>
+<a href="https://github.com/spp0770/RFlow/blob/main/docs/install.sh">Read script ↗</a></div>
+<p>Use your desktop account, then open RFlow from Applications. Requires SDL2 and Cairo.</p>
+<div class="shell"><code id="linux">curl -fsSL https://spp0770.github.io/RFlow/<wbr>install.sh | sh</code>
+<button data-for="linux" aria-label="Copy Linux command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+</section>
+<footer><p>These commands run scripts from this project. Each checks the release download with SHA-256. Your fan curves, drivers and startup settings stay unchanged.</p>
+<a href="https://github.com/spp0770/RFlow/releases">Manual downloads ↗</a></footer>
+</main>
+<script>
+for (const button of document.querySelectorAll('button[data-for]')) {
+  const code = document.getElementById(button.dataset.for);
+  const label = button.querySelector('span');
+  let reset;
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      label.textContent = 'Copied';
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(code);
+      label.textContent = 'Selected';
+    }
+    clearTimeout(reset);
+    reset = setTimeout(() => { label.textContent = 'Copy'; }, 2500);
+  });
+}
+</script>
+</body>
+</html>

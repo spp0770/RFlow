@@ -2,13 +2,31 @@
 
 A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds, tune a curve, record a gaming session and compare it with a baseline. Normal launches start read-only.
 
-[Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
+[Install RFlow](https://spp0770.github.io/RFlow/) · [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
+
+## Install with one command
+
+Use a regular terminal. These commands run RFlow’s published installer for the current user. Review the [PowerShell script](docs/install.ps1) or [Linux script](docs/install.sh) before running it. Both check the release archive and executable against pinned SHA-256 values.
+
+**Windows x64** · Paste into PowerShell, then open **RFlow** from Start.
+
+```powershell
+Invoke-RestMethod https://spp0770.github.io/RFlow/install.ps1 | Invoke-Expression
+```
+
+**Linux x64 and ARM64** · Paste into a terminal, then launch **RFlow** from Applications or run `~/.local/bin/rflow`. The app uses [SDL2 and Cairo](#linux).
+
+```sh
+curl -fsSL https://spp0770.github.io/RFlow/install.sh | sh
+```
+
+Run the same command again to install the version offered on the [install page](https://spp0770.github.io/RFlow/). The installers use versioned folders under `%LOCALAPPDATA%\Programs\RFlow` or `$XDG_DATA_HOME/rflow` (default `~/.local/share/rflow`). They leave profiles, recordings, drivers and sign-in settings alone. If RFlow is already controlling a fan at sign-in, open its tray icon to use that session.
 
 ![RFlow's Quiet profile, response sliders and simulated CPU spikes](https://raw.githubusercontent.com/spp0770/RFlow/main/docs/rflow.png)
 
 ## Start here
 
-Extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. The first normal Windows launch includes an optional [sensor access check](#windows). The guide asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide shows available sensor readings and lets you try three heat patterns on a virtual fan. It never sets a fan speed, changes a curve or starts a recording.
+For a manual install, extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. The first normal Windows launch includes an optional [sensor access check](#windows). The guide asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide shows available sensor readings and lets you try three heat patterns on a virtual fan. It never sets a fan speed, changes a curve or starts a recording.
 
 Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Skip guide** or **Esc** opens Live. Revisit **Live → Setup guide** when you’re disconnected and not recording. A possible pump label is an estimate based on speed. Answers can change tips and which tab opens, but they never identify a device or grant permission to control it.
 
