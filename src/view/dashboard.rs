@@ -351,15 +351,34 @@ impl View<'_> {
             (l.hint.as_str(), DIM)
         };
         c.text([28., 663., 980., 30.], note, 15., col, false, LEFT);
-        let summary = if l.busy() {
+        let summary = if a.guide.save_failed {
+            "Couldn’t save guide answers. They’ll only last for this session.".into()
+        } else if l.busy() {
             format!("Recording   ·   {} marks   ·   Target 4 Hz", l.marks)
         } else {
             format!(
-                "{} sensor channels   ·   Recent samples stay in memory until you record",
+                "{} sensor channels   ·   History stays in memory until you record",
                 l.names.len()
             )
         };
-        c.text([28., 697., 700., 37.], &summary, 14., FAINT, false, LEFT);
+        c.text(
+            [28., 697., 575., 37.],
+            &summary,
+            14.,
+            if a.guide.save_failed { GOLD } else { FAINT },
+            false,
+            LEFT,
+        );
+        self.button(
+            [618., 697., 153., 37.],
+            "Setup guide",
+            if a.guide_available() {
+                Guide(crate::guide::Command::Open)
+            } else {
+                Nothing
+            },
+            EDGE,
+        );
         self.button(
             [781., 697., 231., 37.],
             "Recording settings",

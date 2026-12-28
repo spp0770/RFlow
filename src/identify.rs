@@ -139,13 +139,19 @@ impl Detector {
         Some((pump, fan))
     }
     pub fn message(&self) -> String {
+        self.guidance().0
+    }
+    pub fn guidance(&self) -> (String, Option<&str>) {
         if let Some((pump, fan)) = self.pair() {
-            return format!(
-                "Likely pump on {}   ·   Fan pattern on {}   ·   Estimated from RPM",
-                pump.name, fan.name
+            return (
+                format!(
+                    "Likely pump on {}   ·   Fan pattern on {}   ·   Estimated from RPM",
+                    pump.name, fan.name
+                ),
+                Some(&pump.name),
             );
         }
-        if self
+        let message = if self
             .channels
             .iter()
             .any(|h| h.rpm.high >= 8 || h.pump && h.rpm.valid > 0)
@@ -156,7 +162,8 @@ impl Detector {
             "No motherboard RPM channels in this recording.".into()
         } else {
             "No distinct pump signature yet. Keep unknown headers read-only.".into()
-        }
+        };
+        (message, None)
     }
 }
 
@@ -256,6 +263,7 @@ mod tests {
             vec![Some(3050.), fan(i), Some(3300.)]
         });
         assert_eq!(d.pair().unwrap().0.name, "CPU_FAN");
+        assert_eq!(d.guidance().1, Some("CPU_FAN"));
         let d = detect(
             &[
                 "hwmon1 it87 fan1 CPU FAN RPM",
@@ -284,6 +292,7 @@ mod tests {
                 ]
             });
             assert!(d.pair().is_none());
+            assert_eq!(d.guidance().1, None);
         }
     }
     #[test]

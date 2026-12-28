@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod guide;
 mod hub;
 mod identify;
 mod link;

@@ -1,5 +1,23 @@
 use super::*;
 use crate::logs::Log;
+
+#[test]
+fn guide_counts_available_readings_including_zero_but_ignores_stale_data() {
+    use crate::logs::Unit;
+    let mut live = Live::default();
+    live.names
+        .extend(["CPU_FAN_RPM", "fan2 RPM", "gpu_C", "temp C", "CPU_pct"].map(String::from));
+    assert_eq!(live.count(Unit::Rpm), 0);
+    live.history
+        .push_back(vec![Some(0.), None, Some(56.), Some(f64::NAN), Some(25.)]);
+    live.last = Some(Instant::now());
+    assert_eq!(live.count(Unit::Rpm), 1);
+    assert_eq!(live.count(Unit::Celsius), 1);
+    live.last = Some(Instant::now() - Duration::from_secs(10));
+    assert_eq!(live.count(Unit::Rpm), 0);
+    assert_eq!(live.count(Unit::Celsius), 0);
+}
+
 struct Probe;
 impl Sensors for Probe {
     fn columns(&self) -> Vec<String> {

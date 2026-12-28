@@ -40,7 +40,10 @@ pub fn save(p: &Profiles) -> io::Result<()> {
     if !p.valid() {
         return Err(io::Error::other("Invalid curves"));
     }
-    let path = path()?;
+    write_json(&path()?, p)
+}
+
+pub(crate) fn write_json(path: &std::path::Path, p: &impl serde::Serialize) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&temp)?;
@@ -48,7 +51,7 @@ pub fn save(p: &Profiles) -> io::Result<()> {
         file.write_all(&serde_json::to_vec_pretty(p)?)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, &path)
+        fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

@@ -60,6 +60,7 @@ mod tests;
 struct Frame {
     values: Vec<Option<f64>>,
     hint: String,
+    likely_pump: Option<String>,
     seconds: u64,
     marks: u32,
 }
@@ -222,9 +223,11 @@ fn stream(
             return Err("Sensor layout changed. Rescan to continue.".into());
         }
         detector.observe(&data);
+        let (hint, pump) = detector.guidance();
         let mut frame = Frame {
             values: data.clone(),
-            hint: detector.message(),
+            hint,
+            likely_pump: pump.map(str::to_owned),
             ..Frame::default()
         };
         if let Some(d) = &mut log {
@@ -269,6 +272,7 @@ pub struct Live {
     pub names: Vec<String>,
     pub history: VecDeque<Vec<Option<f64>>>,
     pub hint: String,
+    pub likely_pump: Option<String>,
     pub status: String,
     pub error: String,
     pub file: Option<PathBuf>,
@@ -279,6 +283,23 @@ pub struct Live {
     pub last: Option<Instant>,
 }
 impl Live {
+    /// Count available readings, not devices. A splitter may report one speed.
+    pub fn count(&self, unit: crate::logs::Unit) -> usize {
+        if self.stale() {
+            return 0;
+        }
+        let Some(row) = self.history.back() else {
+            return 0;
+        };
+        self.names
+            .iter()
+            .zip(row)
+            .filter(|(name, val)| {
+                crate::logs::Unit::parse(name) == Some(unit) && val.is_some_and(f64::is_finite)
+            })
+            .count()
+    }
+
     pub fn connect(&mut self, gpu_only: bool) {
         if self.busy() {
             return;
@@ -390,6 +411,7 @@ impl Live {
             }
             self.history.push_back(frame.values);
             self.hint = frame.hint;
+            self.likely_pump = frame.likely_pump;
             self.seconds = frame.seconds;
             self.marks = frame.marks;
         }
@@ -410,6 +432,7 @@ impl Live {
             self.status.clear();
             self.last = None;
             self.hint.clear();
+            self.likely_pump = None;
         }
         saved
     }

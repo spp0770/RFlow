@@ -301,8 +301,23 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 InvalidateRect(hwnd, null(), 0);
             }
             WM_KEYDOWN => {
+                use crate::guide::Command;
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                 APP.with_borrow_mut(|a| match wp as u16 {
+                    k if a.modal == Modal::Guide => {
+                        if lp & (1 << 30) != 0 {
+                            return;
+                        }
+                        a.action(Action::Guide(match k {
+                            VK_ESCAPE => Command::Skip,
+                            VK_LEFT | VK_BACK => Command::Back,
+                            VK_RIGHT | VK_RETURN => Command::Next,
+                            VK_UP => Command::Move(false),
+                            VK_DOWN => Command::Move(true),
+                            VK_1..=VK_4 => Command::Pick((k - VK_1) as usize),
+                            _ => return,
+                        }));
+                    }
                     VK_ESCAPE if a.active() => a.stop(),
                     VK_ESCAPE => a.action(Action::Cancel),
                     VK_LEFT => a.adjust(-1, 0),
@@ -456,7 +471,7 @@ pub fn run() {
                 .is_some_and(|s| s == "--resume-cpu");
             let tray_start = resume || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
             let minimize = APP.with_borrow_mut(|a| {
-                a.initialize();
+                a.initialize(!tray_start);
                 if let Err(e) = crate::startup::initialize(a, resume) {
                     a.error(e);
                     return false;

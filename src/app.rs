@@ -1,4 +1,5 @@
 use crate::{
+    guide::Command,
     link::{self, Link},
     paint::{Box2, Pos, inside},
     profile,
@@ -20,6 +21,7 @@ pub fn xy(t: f32, duty: f32) -> Pos {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    Guide(Command),
     Point(usize),
     Slider(usize),
     Preset(usize),
@@ -51,6 +53,7 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Modal {
     None,
+    Guide,
     Headers,
     Setup,
     Devices,
@@ -73,6 +76,7 @@ impl Machine {
 }
 
 pub struct App {
+    pub guide: crate::guide::Guide,
     #[cfg(windows)]
     pub startup: crate::startup::State,
     pub profiles: Profiles,
@@ -111,6 +115,7 @@ impl App {
         };
         let saved = saved.unwrap_or_default();
         let mut a = Self {
+            guide: Default::default(),
             #[cfg(windows)]
             startup: Default::default(),
             saved,
@@ -141,10 +146,27 @@ impl App {
         a.restart();
         a
     }
-    pub fn initialize(&mut self) {
+    pub fn initialize(&mut self, interactive: bool) {
         self.machine = crate::machine();
         self.hub
             .init(cfg!(windows) && (!self.machine.ready() || link::legacy()));
+        self.guide = crate::guide::Guide::load();
+        self.offer_guide(interactive);
+    }
+    fn offer_guide(&mut self, interactive: bool) {
+        if interactive && self.guide.first_run() {
+            self.action(Action::Guide(Command::Open));
+        }
+    }
+    pub fn guide_available(&self) -> bool {
+        #[cfg(windows)]
+        if self.startup.job.is_some() || self.startup.guard.is_some() {
+            return false;
+        }
+        self.modal == Modal::None
+            && self.link.is_none()
+            && self.scan.is_none()
+            && !self.hub.live.busy()
     }
     pub fn editing(&self) -> bool {
         self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
@@ -291,6 +313,20 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
+        if self.modal == Modal::Guide {
+            let cmd = match act {
+                Guide(cmd) => cmd,
+                Cancel => Command::Skip,
+                _ => return,
+            };
+            let speeds = self.hub.live.count(crate::logs::Unit::Rpm) > 0;
+            if let Some(tab) = self.guide.handle(cmd, speeds) {
+                self.modal = Modal::None;
+                self.hub.nav(crate::hub::Nav::Tab(tab));
+            }
+            self.zones.clear();
+            return;
+        }
         #[cfg(windows)]
         if self.startup.guard.is_some() && !self.active() {
             match act {
@@ -303,6 +339,13 @@ impl App {
             }
         }
         match act {
+            Guide(Command::Open) if self.guide_available() => {
+                self.drag = Nothing;
+                self.selected = Nothing;
+                self.guide.open();
+                self.modal = Modal::Guide;
+                self.zones.clear();
+            }
             #[cfg(windows)]
             Startup if self.modal == Modal::None => {
                 if let Err(e) = crate::startup::toggle(self) {
@@ -477,6 +520,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_only_opens_on_an_idle_interactive_first_launch() {
+        let mut a = App::new();
+        a.offer_guide(false);
+        assert!(a.modal == Modal::None);
+        a.hub.live.pending = true;
+        a.action(Action::Guide(Command::Open));
+        assert!(a.modal == Modal::None);
+        a.hub.live.pending = false;
+        a.offer_guide(true);
+        assert!(a.modal == Modal::Guide);
+        let profiles = a.profiles;
+        for action in [
+            Action::Connect,
+            Action::Record,
+            Action::Arm,
+            Action::Preset(2),
+            Action::Channel(3),
+        ] {
+            a.action(action);
+            assert!(a.modal == Modal::Guide);
+            assert!(a.link.is_none() && a.scan.is_none() && !a.hub.live.busy());
+            assert_eq!(profiles, a.profiles);
+        }
+        a.action(Action::Cancel);
+        a.offer_guide(true);
+        assert!(a.modal == Modal::None);
+        a.action(Action::Guide(Command::Open));
+        assert!(a.modal == Modal::Guide);
+    }
     #[cfg(windows)]
     use std::{path::PathBuf, thread, time::Duration};
 
@@ -559,6 +632,8 @@ mod tests {
         a.action(Action::Confirm);
         a.action(Action::Arm);
         assert!(a.active());
+        a.action(Action::Guide(Command::Open));
+        assert!(a.active() && a.modal == Modal::None);
         a.action(Action::Preset(2));
         a.action(Action::Channel(2));
         assert_eq!(a.profiles, Profiles::default());

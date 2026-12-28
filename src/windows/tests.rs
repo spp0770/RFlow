@@ -98,6 +98,42 @@ fn dashboard_navigation_and_replay() {
             }
         };
         render(&mut a, "live");
+        let original = a.profiles;
+        let open = a.hit([671., 715.]);
+        assert_eq!(open, Action::Guide(crate::guide::Command::Open));
+        a.action(open);
+        for i in 0..5 {
+            assert!(a.modal == Modal::Guide);
+            assert_eq!(a.guide.step, i);
+            render(&mut a, &format!("guide{i}"));
+            assert!(
+                a.zones
+                    .iter()
+                    .all(|(_, action)| matches!(action, Action::Guide(_)))
+            );
+            if i < 3 {
+                assert_eq!(a.hit([946., 709.]), Action::Nothing);
+                a.action(a.hit([411., if i == 0 { 576. } else { 478. }]));
+                render(&mut a, &format!("guide{i}-picked"));
+            }
+            if i == 3 {
+                for (j, x) in [601., 864.].into_iter().enumerate() {
+                    a.action(a.hit([x, 250.]));
+                    assert_eq!(a.guide.example, j + 1);
+                    render(&mut a, &format!("demo{j}"));
+                }
+            }
+            a.action(a.hit([946., 709.]));
+        }
+        assert!(a.modal == Modal::None);
+        assert_eq!(a.hub.tab, Tab::Live);
+        assert_eq!(original, a.profiles);
+        assert!(a.link.is_none() && !a.hub.live.busy());
+        a.action(open);
+        assert_eq!(a.guide.selection(), Some(3));
+        a.action(Action::Cancel);
+        a.guide = Default::default();
+        render(&mut a, "live");
         if output.is_some() {
             a.action(a.hit([140., 209.]));
             assert!(a.hub.detail.is_some());

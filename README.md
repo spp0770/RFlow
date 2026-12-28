@@ -8,7 +8,15 @@ A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds
 
 ## Start here
 
-1. Extract the archive and run **RFlow.exe** on Windows or **./rflow** on Linux. **Live** discovers available sensors at launch. Click a row for recent history, minimum, mean and maximum. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the curve preview. Passive monitoring pauses while minimized unless recording.
+Extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. On the first normal launch, including after upgrading from an older build without the guide, RFlow asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide shows available sensor readings and lets you try three heat patterns on a virtual fan. It never sets a fan speed, changes a curve or starts a recording.
+
+Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Skip guide** or **Esc** opens Live. Revisit **Live → Setup guide** when you’re disconnected and not recording. A possible pump label is an estimate based on speed. Answers can change tips and which tab opens, but they never identify a device or grant permission to control it.
+
+Finishing saves just the three answers in `guide.json` beside `profiles.json`. Skipping on first use saves only a skip marker. Closing a replay discards edits. Exiting the app midway leaves the previous file alone. Sign-in launches and command-line tasks bypass the walkthrough.
+
+## Explore the dashboard
+
+1. **Live** discovers available sensors at launch. Click a row for recent history, minimum, mean and maximum. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the curve preview. Passive monitoring pauses while minimized unless recording.
 2. In **Curves**, select a profile and try **Quiet**, **Balanced** or **Cool**. Drag the green points or press Tab and use the arrow keys. Use **Test spike**, **Test load** and **Test heat** to compare how the curve reacts. The simulation uses sample data. **Live** always uses device readings.
 3. Save all four curve slots with **Ctrl+S**. Revert discards unsaved edits. Version 0.1 profiles retain their order. The four former CPU_FAN and SYS_FAN slots are now Profile 1 through Profile 4. They never bind to physical headers automatically.
 4. After the platform setup below, choose **Connect hardware → Scan hardware**. Select a fan and **Monitor selection**. The first connection is read-only. You can compare the current temperature, smoothed reading, target and speed with a game running.

@@ -2,6 +2,7 @@ use crate::hub::Tab;
 use crate::{app::*, paint::*};
 use Action::*;
 mod dashboard;
+mod welcome;
 use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
 const BG: u32 = 0xff101416;
@@ -25,6 +26,11 @@ pub fn draw(app: &mut App, c: &Canvas) {
         a: app,
     };
     v.zones.clear();
+    if app.modal == Modal::Guide {
+        v.welcome();
+        app.zones = v.zones;
+        return;
+    }
     v.header();
     match app.hub.tab {
         Tab::Live => v.overview(),
@@ -552,9 +558,7 @@ impl View<'_> {
         }
         let reason = match a.fan.map(|i| &s.fans[i]) {
             None => "Choose a channel. Reading sensors will not change its speed.",
-            Some(f) if f.writable() => {
-                "Verify the physical PWM and RPM pairing before enabling control. Never select a pump."
-            }
+            Some(f) if f.writable() => a.guide.device_advice(),
             Some(f) => &f.reason,
         };
         c.text([163., 511., 714., 36.], reason, 14., DIM, false, LEFT);

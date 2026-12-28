@@ -30,6 +30,22 @@ pub fn machine() -> Machine {
 }
 
 fn key(a: &mut App, key: Keycode, mods: Mod) {
+    use crate::guide::Command;
+    if a.modal == Modal::Guide {
+        a.action(Action::Guide(match key {
+            Keycode::Escape => Command::Skip,
+            Keycode::Left | Keycode::Backspace => Command::Back,
+            Keycode::Right | Keycode::Return => Command::Next,
+            Keycode::Up => Command::Move(false),
+            Keycode::Down => Command::Move(true),
+            Keycode::Num1 => Command::Pick(0),
+            Keycode::Num2 => Command::Pick(1),
+            Keycode::Num3 => Command::Pick(2),
+            Keycode::Num4 => Command::Pick(3),
+            _ => return,
+        }));
+        return;
+    }
     match key {
         Keycode::Escape if a.active() => a.stop(),
         Keycode::Escape => a.action(Action::Cancel),
@@ -74,8 +90,10 @@ pub fn run(smoke: bool) -> Result<(), String> {
         ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
     let pitch = surface.stride() as u32;
     let mut app = App::new();
-    if !smoke {
-        app.initialize();
+    if smoke {
+        app.action(Action::Guide(crate::guide::Command::Open));
+    } else {
+        app.initialize(true);
     }
     let mut events = sdl.event_pump()?;
     let mut deadline = Instant::now() + Duration::from_millis(500);
@@ -102,6 +120,20 @@ pub fn run(smoke: bool) -> Result<(), String> {
             screen.update_window()?;
             redraw = false;
             if smoke {
+                if app.modal == Modal::Guide {
+                    if app.guide.step == 0 {
+                        key(&mut app, Keycode::Num4, Mod::NOMOD);
+                    } else if app.guide.step < 3 {
+                        key(&mut app, Keycode::Num3, Mod::NOMOD);
+                    }
+                    let step = app.guide.step;
+                    key(&mut app, Keycode::Return, Mod::NOMOD);
+                    if app.modal == Modal::Guide && app.guide.step == step {
+                        return Err("Setup guide did not advance".into());
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if app.modal == Modal::Setup {
                     if app.hit([280., 540.]) != Action::Cancel {
                         return Err("Missing setup dialog".into());
@@ -200,8 +232,9 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 Event::KeyDown {
                     keycode: Some(k),
                     keymod,
+                    repeat,
                     ..
-                } => {
+                } if !repeat || app.modal != Modal::Guide => {
                     key(&mut app, k, keymod);
                     redraw = true;
                 }
