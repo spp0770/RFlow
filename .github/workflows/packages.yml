@@ -47,8 +47,26 @@ jobs:
             if ((Get-FileHash $link).Hash -ne '3407676727D123C6819E43F798254B722AF7837BF49E42E1F5724FDC8EF0BBF5') {
               throw 'The installed executable does not match the release'
             }
-            winget.exe uninstall --id spp0770.RFlow --exact --source winget --accept-source-agreements --disable-interactivity
+            winget.exe uninstall --manifest $path --accept-source-agreements --disable-interactivity
             if (Test-Path $link) { throw 'WinGet did not remove the alias' }
           } finally {
             winget.exe settings --disable LocalManifestFiles
           }
+
+
+  apt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends apt-utils desktop-file-utils
+          bash packaging/apt/build.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-apt
+          path: dist/apt
+          if-no-files-found: error

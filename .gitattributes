@@ -4,3 +4,5 @@
 *.png binary
 *.sh text eol=lf
 vendor/pawnio/** -text -whitespace linguist-vendored
+*.gpg binary
+docs/apt/** -text -whitespace linguist-vendored
