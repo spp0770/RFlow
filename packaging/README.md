@@ -15,6 +15,8 @@ The source uses [Signed-By](https://wiki.debian.org/DebianRepository/UseThirdPar
 
 ## Release checklist
 
+For new WinGet manifests and Debian packages, describe RFlow as a lightweight fan curve manager. The default **Fan curve** tab lets users tune fan response. **Sensors** shows live fan speeds and temperatures. Keep published package descriptions with their original versions.
+
 - For the official Windows ZIP, use `./Build.ps1 -SignRelease` from a reviewed checkout in elevated PowerShell 7 under the signing account. The default development build is unsigned and will be ignored by the sign-in helper. The maintainer's P-256 private key is stored outside Git and CI in a DPAPI-protected, administrator-readable file. Keep a secure backup independent of the public verification key in `windows/release.pub`.
 - The last 70 bytes of a signed executable hold three little-endian 16-bit version numbers and a 64-byte P1363 signature over the domain separator, version and executable. This RFlow signature is independent of Windows Authenticode. Verify the archive hash before launching the extracted binary. Its `--verify-release` self-test must return exit code 0. Check the installed file under WinGet's default package root before publishing the manifest.
 

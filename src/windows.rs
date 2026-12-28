@@ -97,9 +97,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         ..Default::default()
     };
     let tip = APP.with_borrow(|a| {
-        if a.hub.live.busy() {
-            "RFlow   Sensor log".into()
-        } else if a.active() && a.applied == 0 {
+        if a.active() && a.applied == 0 {
             format!("RFlow   {}   Starting control…", a.header())
         } else if a.active() {
             format!(
@@ -112,7 +110,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         } else if a.link.is_some() {
             format!("RFlow   {}   Read only", a.header())
         } else {
-            "RFlow   Dashboard".into()
+            "RFlow   Fan curve".into()
         }
     });
     for (out, ch) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
@@ -209,7 +207,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let (error, idle, repaint) = APP.with_borrow_mut(|a| {
                     let repaint = if !hidden
                         || a.link.is_some()
-                        || a.hub.live.busy()
                         || a.updates.installing()
                         || a.startup.job.is_some()
                         || a.access.busy()
@@ -221,7 +218,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     (
                         a.modal == Modal::Error,
                         a.link.is_none()
-                            && !a.hub.live.busy()
                             && a.startup.job.is_none()
                             && !a.updates.installing()
                             && !a.access.busy(),
@@ -242,28 +238,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     InvalidateRect(hwnd, null(), 0);
                 }
             }
-            WM_DROPFILES => {
-                use std::os::windows::ffi::OsStringExt;
-                let drop = wp as HDROP;
-                for i in 0..DragQueryFileW(drop, u32::MAX, null_mut(), 0).min(2) {
-                    let len = DragQueryFileW(drop, i, null_mut(), 0);
-                    if len > 32767 {
-                        continue;
-                    }
-                    let mut buf = vec![0; len as usize + 1];
-                    if DragQueryFileW(drop, i, buf.as_mut_ptr(), len + 1) == len {
-                        let path = std::ffi::OsString::from_wide(&buf[..len as usize]);
-                        APP.with_borrow_mut(|a| {
-                            if a.modal == Modal::None {
-                                a.drag = Action::Nothing;
-                                a.hub.drop_file(path.into())
-                            }
-                        });
-                    }
-                }
-                DragFinish(drop);
-                InvalidateRect(hwnd, null(), 0);
-            }
             WM_MOUSEWHEEL => {
                 let delta = (wp >> 16) as i16;
                 if delta != 0 && APP.with_borrow_mut(|a| a.turn_page(delta < 0)) {
@@ -283,9 +257,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 if matches!(act, Action::Point(_) | Action::Slider(_)) {
                     SetCapture(hwnd);
                 }
-                if act == Action::Record {
-                    SetTimer(hwnd, 1, 500, None);
-                }
                 if APP.with_borrow(|a| a.updates.reopening) {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
@@ -304,9 +275,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     a.hover = a.hit(p);
                     a.drag_to(p);
                     (
-                        (a.modal == Modal::None && a.hub.mouse(p[0], p[1]))
-                            || prev != a.hover
-                            || a.drag != Action::Nothing,
+                        prev != a.hover || a.drag != Action::Nothing,
                         a.hover != Action::Nothing,
                     )
                 });
@@ -353,7 +322,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             VK_RIGHT | VK_RETURN => Command::Next,
                             VK_UP => Command::Move(false),
                             VK_DOWN => Command::Move(true),
-                            VK_1..=VK_4 => Command::Pick((k - VK_1) as usize),
+                            VK_1..=VK_3 => Command::Pick((k - VK_1) as usize),
                             _ => return,
                         }));
                     }
@@ -380,7 +349,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     APP.with_borrow(|a| a.hub.live.pause(true));
                     if APP.with_borrow(|a| {
                         a.link.is_none()
-                            && !a.hub.live.busy()
                             && a.startup.job.is_none()
                             && !a.updates.installing()
                             && !a.access.busy()
@@ -526,7 +494,6 @@ pub fn run(setup: Option<crate::access::Origin>) {
                 }
                 tray_start
             });
-            DragAcceptFiles(hwnd, 1);
             if minimize && tray(hwnd, NIM_ADD) {
                 APP.with_borrow(|a| a.hub.live.pause(true));
             } else {

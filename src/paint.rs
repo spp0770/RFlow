@@ -133,17 +133,6 @@ impl Canvas {
             GdipFillEllipse(self.g, self.fill(color), x - r, y - r, 2. * r, 2. * r);
         }
     }
-    pub fn arc(&self, [x, y]: Pos, r: f32, start: f32, sweep: f32, width: f32, color: u32) {
-        if sweep == 0. || r <= 0. || width <= 0. {
-            return;
-        }
-        self.stroke(width, color);
-        unsafe {
-            GdipSetPenLineCap197819(self.pen, LineCapRound, LineCapRound, DashCapFlat);
-            GdipDrawArc(self.g, self.pen, x - r, y - r, 2. * r, 2. * r, start, sweep);
-            GdipSetPenLineCap197819(self.pen, LineCapFlat, LineCapFlat, DashCapFlat);
-        }
-    }
     pub fn line(&self, points: &[Pos], width: f32, color: u32) {
         if points.len() < 2 {
             return;

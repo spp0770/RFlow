@@ -2,7 +2,6 @@
 use crate::{
     app::*,
     hub::{Nav, Tab},
-    logs::Unit,
     paint::*,
 };
 use Action::*;
@@ -10,7 +9,6 @@ use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
 mod dashboard;
 mod editor;
-mod recordings;
 #[cfg(windows)]
 mod sensor_access;
 mod welcome;
@@ -29,29 +27,6 @@ const BLUE: u32 = 0xffaba8ff;
 const GOLD: u32 = 0xffffbe80;
 const ALERT: u32 = 0xffff948f;
 
-fn tone(unit: Unit) -> u32 {
-    match unit {
-        Unit::Rpm => MINT,
-        Unit::Percent => BLUE,
-        Unit::Celsius => GOLD,
-    }
-}
-fn bounds(lo: f32, hi: f32, unit: Unit) -> (f32, f32) {
-    let pad = ((hi - lo) * 0.1).max(match unit {
-        Unit::Rpm => 100.,
-        Unit::Percent => 5.,
-        Unit::Celsius => 2.,
-    });
-    (
-        if lo >= 0. {
-            (lo - pad).max(0.)
-        } else {
-            lo - pad
-        },
-        hi + pad,
-    )
-}
-
 pub fn draw(app: &mut App, c: &Canvas) {
     app.hub.sensors.sync(&app.hub.live);
     let mut v = View {
@@ -67,10 +42,8 @@ pub fn draw(app: &mut App, c: &Canvas) {
     }
     v.header();
     match app.hub.tab {
-        Tab::Live => v.overview(),
+        Tab::Live => v.sensors(),
         Tab::Curves => v.editor(),
-        Tab::Sessions => v.sessions(),
-        Tab::Compare => v.compare(),
     }
     if app.modal != Modal::None {
         v.zones.clear();
@@ -148,25 +121,18 @@ impl View<'_> {
     }
 
     fn header(&mut self) {
-        use crate::live::clock;
         let (a, c) = (self.a, self.c);
         c.clear(BG);
         c.logo(49., 37., 19., MINT);
         c.text([76., 15., 89., 43.], "RFlow", 25., FG, true, LEFT);
         c.rect([0., 75., WIDTH, 1.], 0., EDGE);
-        let current = if a.hub.tab == Tab::Compare {
-            Tab::Sessions
-        } else {
-            a.hub.tab
-        };
         for (tab, name, x, w) in [
-            (Tab::Live, "Overview", 185., 122.),
-            (Tab::Curves, "Fan curve", 311., 119.),
-            (Tab::Sessions, "Recordings", 434., 132.),
+            (Tab::Curves, "Fan curve", 181., 124.),
+            (Tab::Live, "Sensors", 308., 113.),
         ] {
             let action = Go(Nav::Tab(tab));
             let b = [x, 16., w, 42.];
-            let on = current == tab;
+            let on = a.hub.tab == tab;
             if a.hover == action {
                 c.rect(b, 10., PANEL);
             }
@@ -176,51 +142,33 @@ impl View<'_> {
             }
             self.zones.push((b, action));
         }
-        let live = &a.hub.live;
         if a.active() {
             self.restore_button();
-        } else {
-            let (col, state) = if live.stale() {
-                (GOLD, "Stale data")
-            } else if live.ready() {
-                (MINT, "Monitoring")
-            } else if !live.history.is_empty() && live.last.is_none() {
-                (BLUE, "Replay")
-            } else if live.names.is_empty() && live.error.is_empty() {
-                (FAINT, "Detecting")
-            } else {
-                (FAINT, "Offline")
-            };
-            let x = if live.busy() { 623. } else { 701. };
-            c.dot([x, 37.], 4., col);
-            c.text([x + 12., 16., 108., 42.], state, 14., col, true, LEFT);
         }
-        if live.busy() {
-            self.button(
-                [748., 18., 112., 38.],
-                "Mark burst",
-                if live.pending { Nothing } else { MarkBurst },
-                DEEP,
-            );
-            self.button(
-                [870., 18., 138., 38.],
-                &format!("Stop  {}", clock(live.seconds)),
-                if live.pending { Nothing } else { Record },
-                ALERT,
-            );
+        let version = [750., 19., 78., 36.];
+        self.c.text(
+            version,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            14.,
+            if a.hover == Updates { MINT } else { FAINT },
+            false,
+            CENTER,
+        );
+        self.zones.push((version, Updates));
+        let (label, action, color) = if a.updates.installing() {
+            ("Updating…", Updates, DEEP)
+        } else if a.updates.installed() {
+            ("Update installed", Updates, DEEP)
+        } else if a.updates.busy() {
+            ("Checking…", Updates, EDGE)
+        } else if a.updates.failed() {
+            ("Review update", Updates, EDGE)
+        } else if a.updates.available() {
+            ("Update available", Updates, DEEP)
         } else {
-            let duration = if a.hub.duration == crate::hub::DURATIONS.len() - 1 {
-                "24 h max"
-            } else {
-                crate::hub::DURATION_NAMES[a.hub.duration]
-            };
-            self.button(
-                [836., 17., 172., 40.],
-                &format!("Record  ·  {duration}"),
-                if live.ready() { Record } else { Nothing },
-                DEEP,
-            );
-        }
+            ("Check for updates", CheckUpdates, EDGE)
+        };
+        self.button([834., 19., 174., 36.], label, action, color);
     }
 
     fn devices(&mut self) {
@@ -562,8 +510,7 @@ impl View<'_> {
         self.zones.push((panel, Nothing));
         let title = match a.modal {
             Modal::Arm => "Enable fan control?",
-            Modal::Error => "RFlow needs your attention",
-            _ => "Connect hardware",
+            _ => "RFlow needs your attention",
         };
         c.text([244., 183., 540., 42.], title, 24., FG, true, LEFT);
         let row = |i: f32, label: &str, value: &str, col| {
@@ -574,93 +521,6 @@ impl View<'_> {
         let line =
             |y: f32, v: &str, color| c.text([244., y, 550., 29.], v, 14., color, false, LEFT);
         match a.modal {
-            Modal::Setup => {
-                let m = &a.machine;
-                line(
-                    222.,
-                    "Start by checking the fan speed. You can enable control later.",
-                    DIM,
-                );
-                row(0., "Motherboard", &m.board, FG);
-                row(1., "Processor", &m.cpu, FG);
-                row(2., "Profile", a.header(), MINT);
-                if cfg!(target_os = "linux") {
-                    row(3., "Hardware adapter", "Linux hwmon", FG);
-                    row(
-                        4.,
-                        "Sensor interface",
-                        &m.driver,
-                        if m.ready() { MINT } else { GOLD },
-                    );
-                    row(5., "Permissions", "Checked for each fan", DIM);
-                    line(
-                        481.,
-                        "Read-only devices stay available for monitoring.",
-                        DIM,
-                    );
-                } else {
-                    row(
-                        3.,
-                        "Hardware adapter",
-                        if !crate::link::legacy() {
-                            "Built-in Rust worker"
-                        } else if m.installed {
-                            "LibreHardwareMonitor 0.9.6"
-                        } else {
-                            "Missing"
-                        },
-                        if m.installed { FG } else { GOLD },
-                    );
-                    row(
-                        4.,
-                        "PawnIO driver",
-                        if m.driver.is_empty() {
-                            "Not installed"
-                        } else {
-                            &m.driver
-                        },
-                        if m.driver.is_empty() { GOLD } else { FG },
-                    );
-                    row(
-                        5.,
-                        "Administrator",
-                        if m.admin { "Yes" } else { "No" },
-                        if m.admin { FG } else { GOLD },
-                    );
-                    let hint = if !m.installed {
-                        "Legacy adapter missing. Reopen RFlow without --legacy."
-                    } else if !m.ready() && crate::link::legacy() {
-                        "Open the native RFlow app to set up sensor access."
-                    } else if !m.ready() {
-                        "Use Sensor access to check PawnIO and Windows permissions."
-                    } else {
-                        "Close other fan controllers. Verify the header before taking control."
-                    };
-                    line(481., hint, GOLD);
-                }
-                if m.ready() {
-                    self.button([611., 523., 182., 39.], "Scan hardware", Scan, MINT);
-                }
-                #[cfg(windows)]
-                if !m.ready() && !crate::link::legacy() {
-                    self.button(
-                        [581., 523., 212., 39.],
-                        if a.updates.installing() {
-                            "Wait for update"
-                        } else if a.hub.live.busy() {
-                            "Stop recording first"
-                        } else {
-                            "Sensor access"
-                        },
-                        if a.updates.installing() || a.hub.live.busy() {
-                            Nothing
-                        } else {
-                            Access(crate::access::Request::Show)
-                        },
-                        DEEP,
-                    );
-                }
-            }
             Modal::Arm => {
                 line(
                     226.,

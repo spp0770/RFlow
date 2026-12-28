@@ -49,24 +49,6 @@ impl Canvas {
         self.0.arc(x as f64, y as f64, r as f64, 0., TAU);
         let _ = self.0.fill();
     }
-    pub fn arc(&self, [x, y]: Pos, r: f32, start: f32, sweep: f32, width: f32, color: u32) {
-        if sweep == 0. || r <= 0. || width <= 0. {
-            return;
-        }
-        let c = &self.0;
-        self.color(color);
-        c.set_line_width(width as f64);
-        c.set_line_cap(cairo::LineCap::Round);
-        let a = f64::from(start).to_radians();
-        let b = a + f64::from(sweep).to_radians();
-        if sweep > 0. {
-            c.arc(x as f64, y as f64, r as f64, a, b);
-        } else {
-            c.arc_negative(x as f64, y as f64, r as f64, a, b);
-        }
-        let _ = c.stroke();
-        c.set_line_cap(cairo::LineCap::Butt);
-    }
     fn path(&self, points: &[Pos]) {
         for [x, y] in points {
             self.0.line_to(*x as f64, *y as f64);

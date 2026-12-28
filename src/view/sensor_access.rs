@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     access::{self, Origin, Probe, Request},
     guide::Command,
-    logs::Unit,
+    units::Unit,
 };
 
 impl View<'_> {
@@ -25,7 +25,7 @@ impl View<'_> {
             } else {
                 "Sensor access"
             },
-            "PawnIO is an optional driver for supported CPU and motherboard sensors.",
+            "PawnIO is an optional driver for supported sensors and motherboard fans.",
         );
 
         // Keep the current state separate from actions and permission prompts.
@@ -43,8 +43,8 @@ impl View<'_> {
         let reading = if limited {
             "Limited access".into()
         } else if !live.error.is_empty() || live.stale() {
-            "Check Overview".into()
-        } else if live.history.is_empty() {
+            "Check Sensors".into()
+        } else if live.values.is_empty() {
             "Scanning…".into()
         } else {
             format!(
@@ -115,8 +115,8 @@ impl View<'_> {
         } else {
             (
                 "Sensor access is ready",
-                "You can monitor your PC without changing fan speeds.",
-                "Available readings depend on the hardware and how fans are connected.",
+                "You can design a curve without changing any fan speeds.",
+                "RFlow only controls a fan after you connect it and confirm.",
             )
         };
         c.text([150., 363., 740., 40.], title, 23., FG, true, LEFT);
@@ -163,7 +163,7 @@ impl View<'_> {
             (note.as_str(), if busy || !limited { MINT } else { GOLD })
         } else if request == Some(Request::Elevate) {
             (
-                "This preview is unsigned. Check RFlow’s location in the Windows prompt.",
+                "Windows may show an unknown publisher. Check RFlow’s location first.",
                 GOLD,
             )
         } else if limited {
@@ -189,7 +189,7 @@ impl View<'_> {
             Origin::Guide if limited => "Continue with limited access",
             Origin::Guide => "Continue",
             Origin::Curves => "Back to Fan curve",
-            Origin::Live => "Open Overview",
+            Origin::Live => "Open Sensors",
         };
         self.button(
             [634., 671., 254., 46.],

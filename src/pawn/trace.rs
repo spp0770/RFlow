@@ -1,4 +1,4 @@
-//! Capture all channels under one clock. Group reads by controller so each board
+//! Sample all channels under one clock. Group reads by controller so each board
 //! monitor requires only one ISA lock, regardless of the number of fans.
 use super::{
     Inventory, Lpc, Result, Source,
@@ -6,8 +6,7 @@ use super::{
     lpc::{Chip, Registers},
     radeon::Radeon,
 };
-use crate::record::Sensors;
-use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+use crate::sensors::Sensors;
 
 pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
     if gpu_only {
@@ -23,7 +22,6 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
             ccd: vec![],
             amd,
             boards: vec![],
-            last_cpu: None,
         });
     }
     let inv = Inventory::detect(
@@ -68,7 +66,6 @@ pub fn sensors(gpu_only: bool) -> Result<impl Sensors> {
         ccd,
         amd,
         boards,
-        last_cpu: None,
     })
 }
 
@@ -146,7 +143,7 @@ fn x870_acquisition_keeps_failed_channels_and_never_writes() {
             }
         }
         fn write(&self, _: u16, _: u8) -> Result<()> {
-            panic!("recording must not write fan settings")
+            panic!("sensor reads must not write fan settings")
         }
     }
     let mut row = vec![];
@@ -184,23 +181,6 @@ struct Trace {
     ccd: Vec<(String, u64)>,
     amd: Vec<Option<Radeon>>,
     boards: Vec<Board>,
-    last_cpu: Option<(u64, u64)>,
-}
-fn busy(last: &mut Option<(u64, u64)>) -> Option<f64> {
-    let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
-    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
-        return None;
-    }
-    let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
-    let total = ticks(kernel) + ticks(user);
-    let idle = ticks(idle);
-    let (t0, i0) = last.replace((total, idle))?;
-    let dt = total.checked_sub(t0)?;
-    let used = dt.checked_sub(idle.checked_sub(i0)?)?;
-    if dt == 0 {
-        return None;
-    }
-    Some(100. * used as f64 / dt as f64)
 }
 
 impl Sensors for Trace {
@@ -209,7 +189,6 @@ impl Sensors for Trace {
         if self.cpu.is_some() {
             names.push("CPU_package_C".into());
         }
-        names.push("CPU_busy_pct".into());
         names.extend(self.ccd.iter().map(|(name, _)| name.clone()));
         for b in &self.boards {
             names.extend(b.temps.iter().map(|(n, _)| n.to_string()));
@@ -222,16 +201,13 @@ impl Sensors for Trace {
                 names.push(format!("{id} SoC_C"));
             }
             if gpu.nvidia.is_some() {
-                names.extend(
-                    ["hotspot_C", "memory_junction_C", "busy_pct"].map(|n| format!("{id} {n}")),
-                );
+                names.extend(["hotspot_C", "memory_junction_C"].map(|n| format!("{id} {n}")));
             }
             for fan in &self.fans {
                 match fan.source {
                     Source::Nvidia(idx, _) if idx == i => {
                         let fan_label = fan.name.rsplit(" / ").next().unwrap();
                         names.push(format!("{id} {fan_label}_RPM"));
-                        names.push(format!("{id} {fan_label}_pct"));
                     }
                     Source::Gpu(idx) if idx == i => names.push(format!("{id} fan_RPM")),
                     _ => {}
@@ -244,7 +220,6 @@ impl Sensors for Trace {
         if let Some(cpu) = &self.cpu {
             out.push(cpu.read().ok().map(|t| t as f64 / 1000.));
         }
-        out.push(busy(&mut self.last_cpu));
         for (_, reg) in &self.ccd {
             out.push(self.cpu.as_ref().and_then(|cpu| cpu.ccd(*reg)));
         }
@@ -262,7 +237,6 @@ impl Sensors for Trace {
             }
             let status = gpu.nvidia.as_ref().and_then(|nv| {
                 out.extend(nv.temperatures());
-                out.push(nv.load());
                 nv.readings()
             });
             for fan in &self.fans {
@@ -270,7 +244,6 @@ impl Sensors for Trace {
                     Source::Nvidia(idx, id) if idx == i => {
                         let f = status.as_ref().and_then(|s| s.get(id));
                         out.push(f.map(|(rpm, _)| rpm as f64));
-                        out.push(f.and_then(|(_, pct)| pct.map(f64::from)));
                     }
                     Source::Gpu(idx) if idx == i => out.push(base.map(|s| s.1 as f64)),
                     _ => {}

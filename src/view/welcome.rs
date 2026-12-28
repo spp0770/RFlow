@@ -1,9 +1,7 @@
 //! First run and optional sensor setup share the same single-column canvas.
 use super::*;
-use crate::{
-    guide::{Answer, Command, FINAL_STEP, Goal},
-    logs::Unit,
-};
+use crate::guide::{Answer, Command, FINAL_STEP};
+use crate::units::Unit;
 
 impl View<'_> {
     pub(super) fn welcome(&mut self) {
@@ -67,32 +65,8 @@ impl View<'_> {
             return;
         }
 
-        let target = g.destination(
-            g.step == FINAL_STEP && a.hub.live.ready() && a.hub.live.count(Unit::Rpm) > 0,
-        );
         match g.step {
             0 => {
-                self.guide_intro(
-                    "What brings you to RFlow?",
-                    "Choose a starting point. Your answers stay on this computer.",
-                );
-                self.choices(&[
-                    (
-                        "Find a noisy fan",
-                        "See which fan speeds up when you hear a burst.",
-                    ),
-                    (
-                        "Watch temperatures while gaming",
-                        "See how hot your PC gets while you play.",
-                    ),
-                    (
-                        "Adjust fan speed",
-                        "Choose how fast a fan should spin as your PC gets warmer.",
-                    ),
-                    ("I’m not sure yet", "Show me the basics."),
-                ]);
-            }
-            1 => {
                 self.guide_intro(
                     "Does your PC use liquid cooling?",
                     "Look for two tubes leading to a radiator. You may also know it as an AIO.",
@@ -110,11 +84,11 @@ impl View<'_> {
                 ]);
                 self.guide_note(
                     &self.pump_hint(),
-                    "Leave pumps and fans you can’t identify alone. Speed alone can’t tell them apart.",
+                    "Leave pumps and unfamiliar fans alone. Speed alone can’t tell them apart.",
                     GOLD,
                 );
             }
-            2 => {
+            1 => {
                 self.guide_intro(
                     "Does another app control your fans?",
                     "Include apps that came with your PC. You can ignore the built-in BIOS settings.",
@@ -129,16 +103,14 @@ impl View<'_> {
                 ]);
                 let hint = match g.other_app {
                     Some(Answer::Yes) => {
-                        "Keep your current app in charge. You can still record with RFlow."
+                        "Keep that app in charge while you design your curve in RFlow."
                     }
-                    Some(Answer::No) => {
-                        "You can check readings before deciding whether to change anything."
-                    }
-                    _ => "Keep your current settings while you explore. No need to close anything.",
+                    Some(Answer::No) => "You can build and save a curve before connecting a fan.",
+                    _ => "Check for other cooling apps before enabling fan control.",
                 };
                 self.guide_note("Only one app should control a given fan.", hint, GOLD);
             }
-            _ => self.recommendation(target),
+            _ => self.curve_tips(),
         }
 
         if step > 0 {
@@ -146,15 +118,13 @@ impl View<'_> {
         }
         let hint = match g.step {
             FINAL_STEP => "Your answers stay on this computer.",
-            0 => "Choose with 1–4 or ↑ ↓, then press Enter.",
             _ => "Choose with 1–3 or ↑ ↓, then press Enter.",
         };
         c.text([268., 671., 400., 46.], hint, 14., DIM, false, CENTER);
-        let label = match (g.step, target) {
-            (FINAL_STEP, Tab::Curves) => "Open Fan curve",
-            (FINAL_STEP, Tab::Sessions) => "Open Recordings",
-            (FINAL_STEP, _) => "Open Overview",
-            _ => "Continue",
+        let label = if g.step == FINAL_STEP {
+            "Open Fan curve"
+        } else {
+            "Continue"
         };
         self.button(
             [684., 671., 204., 46.],
@@ -200,20 +170,15 @@ impl View<'_> {
             c.rect(rect, 14., border);
             c.rect([153., y + 1., 734., 86.], 13., bg);
             let cy = y + 44.;
-            let x = match self.a.guide.step {
-                0 => {
-                    self.goal_icon(i, cy, if on { MINT } else { BLUE });
-                    236.
+            let x = if self.a.guide.step == 0 {
+                if i < 2 {
+                    self.cooler_icon(cy, i == 0);
+                } else {
+                    c.text([194., cy - 25., 48., 48.], "?", 28., BLUE, true, CENTER);
                 }
-                1 => {
-                    if i < 2 {
-                        self.cooler_icon(cy, i == 0);
-                    } else {
-                        c.text([194., cy - 25., 48., 48.], "?", 28., BLUE, true, CENTER);
-                    }
-                    284.
-                }
-                _ => 177.,
+                284.
+            } else {
+                177.
             };
             c.text(
                 [x, y + 12., 816. - x, 31.],
@@ -238,33 +203,6 @@ impl View<'_> {
                 c.dot([848., cy], 9.5, bg);
             }
             self.zones.push((rect, act));
-        }
-    }
-
-    fn goal_icon(&self, goal: usize, y: f32, color: u32) {
-        let c = self.c;
-        c.rect([174., y - 22., 44., 44.], 12., BG);
-        match goal {
-            0 => {
-                for (i, h) in [7., 13., 23., 16., 8.].into_iter().enumerate() {
-                    c.rect([184.5 + i as f32 * 5., y - h / 2., 3., h], 1.5, color);
-                }
-            }
-            1 => {
-                c.rect([182., y - 9., 28., 18.], 7., color);
-                c.rect([186., y - 1., 8., 2.], 1., BG);
-                c.rect([189., y - 4., 2., 8.], 1., BG);
-                c.dot([200., y + 2.], 1.7, BG);
-                c.dot([204., y - 2.], 1.7, BG);
-            }
-            2 => {
-                let points = [[185., y + 8.], [195., y + 4.], [206., y - 9.]];
-                c.line(&points, 2., color);
-                for p in points {
-                    c.dot(p, 3., color);
-                }
-            }
-            _ => c.text([174., y - 23., 44., 44.], "?", 23., color, true, CENTER),
         }
     }
 
@@ -312,6 +250,9 @@ impl View<'_> {
                 format!("{name} runs like a pump, but may be a fast fan.")
             }
             (_, Some(name)) => format!("Possible pump on {name}, based on its speed pattern."),
+            _ if live.ready() && live.count(Unit::Rpm) == 0 => {
+                "No fan speeds are visible yet. A pump may still be connected.".into()
+            }
             (Some(Answer::Yes), _) => "Your pump may have no visible speed reading.".into(),
             (Some(Answer::No), _) => "A fast fan can look like a pump in the readings.".into(),
             _ => "Your PC may have a pump even if RFlow can’t see it.".into(),
@@ -325,85 +266,47 @@ impl View<'_> {
         c.text([174., 580., 714., 29.], body, 15., DIM, false, LEFT);
     }
 
-    fn recommendation(&self, target: Tab) {
+    fn curve_tips(&self) {
         let c = self.c;
-        let g = &self.a.guide;
-        let live = &self.a.hub.live;
         self.guide_intro(
-            "You’re ready to start",
-            "Setup hasn’t changed your fan speeds. You can reopen this guide from Overview.",
+            "Choose how your fan responds",
+            "On the next screen, pick a preset and drag the points to adjust the speed.",
         );
-        let (title, first, second) = match (g.goal, target) {
-            (Some(Goal::Noise), Tab::Sessions) if live.gpu_only => (
-                "Check your graphics card fans",
-                "RFlow can currently see only graphics card fans.",
-                "Start a recording and mark the moment you hear a burst.",
-            ),
-            (Some(Goal::Noise), Tab::Sessions) => (
-                "Find the fan behind a burst",
-                "Start a recording and mark the moment you hear the noise.",
-                "Look for a jump in fan speed at that time.",
-            ),
-            (Some(Goal::Noise), _) => (
-                "Check for fan speeds",
-                "No fan speeds are visible yet. Try scanning again in Overview.",
-                "Once speeds appear, start a recording and mark any bursts.",
-            ),
-            (Some(Goal::Gaming), _) if live.count(Unit::Celsius) == 0 => (
-                "Check for temperatures",
-                "No temperatures are visible yet. Try scanning again in Overview.",
-                "When readings appear, start a recording before playing.",
-            ),
-            (Some(Goal::Gaming), _) => (
-                "Follow temperatures during a game",
-                "Select a temperature in Overview to see its recent history.",
-                "For a longer game, start a recording before you play.",
-            ),
-            (Some(Goal::Curves), _) => (
-                "Choose a fan curve",
-                "A fan curve sets the speed you want at each temperature.",
-                "Try Quiet for less noise or Cool for more airflow.",
-            ),
-            _ => (
-                "Explore your readings",
-                "Select a fan to see how its speed changes over time.",
-                "RPM tells you how many times the fan spins in a minute.",
-            ),
-        };
-        c.rect([152., 228., 736., 159.], 16., DEEP);
-        c.text([177., 246., 684., 44.], title, 23., MINT, true, LEFT);
-        c.text([178., 296., 682., 29.], first, 16., FG, false, LEFT);
-        c.text([178., 326., 682., 29.], second, 16., FG, false, LEFT);
-        let other = match g.other_app {
-            Some(Answer::Yes) => "Keep your current app in control. RFlow can still record.",
-            Some(Answer::No) => "Only one app should control a given fan.",
-            _ => "Check for other cooling apps before changing a fan.",
-        };
-        let access = if live.gpu_only {
-            "Use Sensor access in Overview for more readings.".into()
-        } else if !live.ready() {
-            "Check Overview for the latest readings.".into()
-        } else {
-            format!(
-                "{} speed readings   ·   {} temperatures",
-                live.count(Unit::Rpm),
-                live.count(Unit::Celsius)
-            )
-        };
-        for (i, (label, body)) in [
-            ("Cooling", self.pump_hint().as_str()),
-            ("Other apps", other),
-            ("Sensors", access.as_str()),
+        self.panel([152., 226., 736., 279.]);
+        // Draw the same six settings as the editor. These are presets, never sensor samples.
+        for (i, caption) in [
+            "Waits longer before speeding up.",
+            "Builds speed steadily as your PC warms up.",
+            "Speeds up sooner for more airflow.",
         ]
         .into_iter()
         .enumerate()
         {
-            let y = 412. + i as f32 * 68.;
-            c.text([153., y, 132., 65.], label, 15., DIM, true, LEFT);
-            c.text([288., y, 601., 65.], body, 16., FG, false, LEFT);
+            let y = 273. + i as f32 * 92.;
+            let color = [MINT, BLUE, GOLD][i];
+            let points = Curve::preset(i).points.map(|[temp, duty]| {
+                [
+                    182. + (temp as f32 - 30.) * 1.4,
+                    y + 18. - (duty - rflow::MIN_DUTY) as f32 * 0.6,
+                ]
+            });
+            c.line(&points, 2.5, color);
+            for point in points {
+                c.dot(point, 3., color);
+            }
+            c.text([286., y - 21., 122., 42.], PRESETS[i], 18., FG, true, LEFT);
+            c.text([409., y - 21., 462., 42.], caption, 16., DIM, false, LEFT);
             if i < 2 {
-                c.rect([152., y + 66., 736., 1.], 0., LINE);
+                c.rect([177., y + 45., 686., 1.], 0., LINE);
             }
         }
+        let caution = match (self.a.guide.other_app, self.a.guide.liquid) {
+            (Some(Answer::No), Some(Answer::No)) => {
+                "Connect a fan you recognize and check its speed before enabling control."
+            }
+            (Some(Answer::No), _) => "Only connect a fan you can identify. Leave the pump alone.",
+            _ => "Check that no other app controls the same fan. Leave pumps alone.",
+        };
+        self.guide_note("Saving a curve won’t change fan speeds.", caution, MINT);
     }
 }

@@ -5,11 +5,11 @@ mod hub;
 mod identify;
 mod link;
 mod live;
-mod logs;
 mod profile;
-mod record;
+mod sensors;
 #[cfg(windows)]
 mod startup;
+mod units;
 mod updates;
 mod view;
 mod worker;
@@ -42,8 +42,8 @@ fn main() {
         .as_deref()
         .and_then(|v| v.to_str())
     {
-        Some("--record" | "--record-gpus" | "--sensors" | "--identify") => {
-            if let Err(e) = record::run(std::env::args_os().skip(1).collect()) {
+        Some("--sensors") if std::env::args_os().len() == 2 => {
+            if let Err(e) = sensors::list() {
                 println!("ERROR {e}");
                 std::process::exit(1);
             }
@@ -88,13 +88,11 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
-        Some("--record" | "--sensors" | "--identify") => {
-            record::run(std::env::args_os().skip(1).collect())
-        }
+        Some("--sensors") if std::env::args_os().len() == 2 => sensors::list(),
         Some("--discover") => hwmon::run(false),
         Some("--list") => hwmon::run(true),
         Some("--smoke-test") => linux::run(true),
-        Some(_) => Err("Usage: rflow [--list | --sensors | --record SECONDS NEW_FILE.csv]".into()),
+        Some(_) => Err("Usage: rflow [--list | --sensors | --discover | --smoke-test]".into()),
         None => linux::run(false),
     }
 }

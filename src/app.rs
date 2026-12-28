@@ -5,14 +5,13 @@ use crate::{
     profile,
 };
 use rflow::{CHANNELS, Controller, Curve, LIMITS, Profiles, Reading};
-use std::{collections::VecDeque, time::Instant};
+use std::time::Instant;
 
 pub const WIDTH: f32 = 1040.;
 pub const HEIGHT: f32 = 754.;
 pub const PLOT: Box2 = [108., 293., 517., 250.];
 pub const SLIDER_X: f32 = 710.;
 pub const SLIDER_W: f32 = 266.;
-pub const SAMPLES: usize = 121;
 
 pub fn xy(t: f32, duty: f32) -> Pos {
     let [x, y, w, h] = PLOT;
@@ -37,17 +36,14 @@ pub enum Action {
     Revert,
     Connect,
     Cancel,
-    Scan,
     Fan(usize),
     Mode(bool),
     Page(usize),
     Monitor,
     #[cfg(windows)]
     Access(crate::access::Request),
-    Record,
     #[cfg(windows)]
     Startup,
-    MarkBurst,
     Go(crate::hub::Nav),
     Disconnect,
     Confirm,
@@ -60,7 +56,6 @@ pub enum Modal {
     Guide,
     Updates,
     Headers,
-    Setup,
     Devices,
     Arm,
     Error,
@@ -109,7 +104,7 @@ pub struct App {
     pub machine: Machine,
     pub hub: crate::hub::Hub,
     pub ctl: Controller,
-    pub history: VecDeque<Reading>,
+    pub latest: Option<Reading>,
     pub modal: Modal,
     pub link: Option<Link>,
     pub scan: Option<link::Scan>,
@@ -149,7 +144,7 @@ impl App {
             machine: Machine::default(),
             hub: Default::default(),
             ctl: Controller::default(),
-            history: VecDeque::new(),
+            latest: None,
             modal: Modal::None,
             link: None,
             scan: None,
@@ -187,7 +182,6 @@ impl App {
             && self.link.is_none()
             && self.scan.is_none()
             && !self.updates.installing()
-            && !self.hub.live.busy()
     }
 
     // Both the buttons and the action handler use these checks. The live
@@ -199,9 +193,6 @@ impl App {
             } else {
                 "Save or revert your changes on the Fan curve tab first."
             });
-        }
-        if self.hub.live.busy() {
-            return Some("Finish recording first.");
         }
         if self.scan.is_some() {
             return Some("Finish the hardware scan first.");
@@ -234,9 +225,6 @@ impl App {
         }
         if self.link.is_some() {
             return Some("Disconnect the fan on the Fan curve tab before restarting.");
-        }
-        if self.hub.reading() {
-            return Some("Wait for your recordings to finish loading.");
         }
         if cfg!(windows) && self.machine.admin {
             return Some("Close RFlow and open it again to use the new version.");
@@ -283,9 +271,7 @@ impl App {
         }
         let next = self.zones.iter().find_map(|(_, action)| {
             let (page, current) = match *action {
-                Action::Go(Nav::LivePage(p)) => (p, self.hub.live_page),
-                Action::Go(Nav::ListPage(p)) => (p, self.hub.page),
-                Action::Go(Nav::PickPage(p)) => (p, self.hub.pick_page),
+                Action::Go(Nav::LivePage(k, p)) => (p, *self.hub.pages.get(k)?),
                 _ => return None,
             };
             (page != current && (page > current) == forward).then_some(*action)
@@ -299,26 +285,15 @@ impl App {
     }
     pub fn restart(&mut self) {
         self.ctl = Controller::default();
-        self.history.clear();
+        self.latest = None;
         self.rpm = 0;
         self.applied = 0;
         self.smoothing = false;
-        if self.link.is_some() {
-            self.history.reserve(SAMPLES);
-        }
     }
-    fn push(&mut self, r: Reading) {
-        if self.history.len() == SAMPLES {
-            self.history.pop_front();
-        }
-        self.history.push_back(r);
-    }
-    // Poll workers on every heartbeat, but skip painting idle log and setup screens.
+    // Poll workers on every heartbeat, but skip painting an idle editor.
     pub fn refresh(&mut self) -> bool {
         use crate::hub::Tab;
-        let updating = self.hub.reading()
-            || self.hub.live.busy()
-            || self.scan.as_ref().is_some_and(|s| !s.ready);
+        let updating = self.scan.as_ref().is_some_and(|s| !s.ready);
         let controlling = self.active();
         let modal = self.modal;
         #[cfg(windows)]
@@ -334,7 +309,7 @@ impl App {
             || changed
             || self.active() != controlling
             || self.modal != modal
-            || self.modal == Modal::Guide && matches!(self.guide.step, 1 | crate::guide::FINAL_STEP)
+            || self.modal == Modal::Guide && self.guide.step == 0
             || self.modal == Modal::Arm
             || self.modal == Modal::None
                 && (self.hub.tab == Tab::Live
@@ -346,10 +321,7 @@ impl App {
         #[cfg(windows)]
         crate::startup::poll(self);
         self.update_curve();
-        self.hub.poll(
-            self.ctl.reading.filtered,
-            if self.active() { self.applied } else { 0 },
-        );
+        self.hub.live.poll();
     }
     fn update_curve(&mut self) {
         if let Some(scan) = self.scan.as_mut() {
@@ -389,7 +361,7 @@ impl App {
         self.applied = s.applied;
         let r = self.ctl.tick(&curve, s.raw, dt)?;
         link.request(r.duty)?;
-        self.push(r);
+        self.latest = Some(r);
         Ok(())
     }
     pub fn stop(&mut self) {
@@ -397,7 +369,6 @@ impl App {
             self.modal = Modal::None;
         }
         let Some(link) = self.link.take() else { return };
-        self.hub.live.meter(0., 0);
         self.modal = Modal::None;
         self.message.clear();
         let was_active = link.armed;
@@ -477,8 +448,7 @@ impl App {
                 Cancel => Command::Skip,
                 _ => return,
             };
-            let speeds = self.hub.live.ready() && self.hub.live.count(crate::logs::Unit::Rpm) > 0;
-            if let Some(tab) = self.guide.handle(cmd, speeds) {
+            if let Some(tab) = self.guide.handle(cmd) {
                 self.modal = Modal::None;
                 self.hub.nav(crate::hub::Nav::Tab(tab));
             }
@@ -492,7 +462,7 @@ impl App {
                     self.stop();
                     return;
                 }
-                Go(_) | Record | MarkBurst => {}
+                Go(_) => {}
                 _ => return,
             }
         }
@@ -509,23 +479,8 @@ impl App {
                 self.zones.clear();
             }
             #[cfg(windows)]
-            Access(crate::access::Request::Show)
-                if !link::legacy()
-                    && !self.updates.installing()
-                    && (self.guide_available()
-                        || (self.modal == Modal::Setup
-                            && !self.hub.live.busy()
-                            && self.link.is_none()
-                            && self.scan.is_none()
-                            && self.startup.job.is_none()
-                            && self.startup.guard.is_none())) =>
-            {
-                let origin = if self.modal == Modal::Setup {
-                    crate::access::Origin::Curves
-                } else {
-                    crate::access::Origin::Live
-                };
-                crate::access::show(self, origin);
+            Access(crate::access::Request::Show) if !link::legacy() && self.guide_available() => {
+                crate::access::show(self, crate::access::Origin::Live);
             }
             #[cfg(windows)]
             Go(crate::hub::Nav::Rescan) if self.guide_available() => {
@@ -545,12 +500,7 @@ impl App {
                 self.selected = Nothing;
                 self.hub.nav(nav);
             }
-            Record if self.modal == Modal::None => self
-                .hub
-                .live
-                .toggle(crate::hub::DURATIONS[self.hub.duration]),
-            MarkBurst if self.modal == Modal::None => self.hub.live.mark(),
-            Cancel if self.modal == Modal::None => self.hub.nav(crate::hub::Nav::Back),
+            Cancel if self.modal == Modal::None => {}
             Cancel => {
                 self.scan = None;
                 self.modal = Modal::None;
@@ -602,20 +552,17 @@ impl App {
                 self.drag = act;
                 self.selected = act;
             }
-            Connect if self.link.is_none() => {
+            Connect if self.guide_available() => {
                 self.machine = crate::machine();
-                self.modal = Modal::Setup;
-            }
-            Scan if self.machine.ready() && self.link.is_none() => {
-                match link::Scan::spawn(link::adapter()) {
-                    Ok(scan) => {
-                        self.scan = Some(scan);
-                        self.page = 0;
-                        self.gaming = false;
-                        self.fan = None;
-                        self.modal = Modal::Devices;
+                if self.machine.ready() {
+                    self.start_scan(link::adapter());
+                } else {
+                    #[cfg(windows)]
+                    if !link::legacy() {
+                        crate::access::show(self, crate::access::Origin::Curves);
+                        return;
                     }
-                    Err(e) => self.error(e),
+                    self.error("Fan controls are unavailable. Check your hardware and permissions on Sensors.".into());
                 }
             }
             Fan(id)
@@ -661,6 +608,23 @@ impl App {
             _ => {}
         }
     }
+    // Scanning never selects a header. Monitoring and enabling control
+    // both require separate choices, even if only one fan is available.
+    pub(crate) fn start_scan(&mut self, path: std::path::PathBuf) {
+        match link::Scan::spawn(path) {
+            Ok(scan) => {
+                self.scan = Some(scan);
+                self.page = 0;
+                self.gaming = false;
+                self.fan = None;
+                self.drag = Action::Nothing;
+                self.zones.clear();
+                self.modal = Modal::Devices;
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
     // Tab cycles through handles and reveals the matching side of the editor.
     pub fn focus_next(&mut self) {
         use Action::*;
@@ -721,20 +685,16 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn quiet_pages_sleep_and_live_charts_refresh() {
+    fn editor_sleeps_until_needed_and_sensors_refresh() {
         use crate::hub::Tab;
         let mut a = App::new();
-        assert!(a.refresh());
-        a.hub.tab = Tab::Sessions;
+        assert_eq!(a.hub.tab, Tab::Curves);
         assert!(!a.refresh());
-        a.hub.tab = Tab::Compare;
-        assert!(!a.refresh());
-        a.hub.live.pending = true;
+        a.hub.tab = Tab::Live;
         assert!(a.refresh());
-        a.hub.live.pending = false;
         a.hub.tab = Tab::Curves;
         assert!(!a.refresh());
-        assert!(a.history.is_empty());
+        assert!(a.latest.is_none());
     }
 
     #[test]
@@ -766,8 +726,6 @@ mod tests {
         assert!(a.update_blocker().is_some());
         a.action(Action::InstallUpdate);
         assert!(!a.updates.busy());
-        a.profiles = original;
-        a.hub.live.pending = true;
         a.updates.fail_for_test();
         a.action(Action::InstallUpdate);
         assert!(a.updates.failed() && !a.updates.busy());
@@ -776,7 +734,7 @@ mod tests {
         assert!(a.restart_blocker().is_some());
         a.action(Action::RestartUpdated);
         assert!(!a.updates.reopening && !a.updates.failed());
-        a.hub.live.pending = false;
+        a.profiles = original;
         assert!(a.restart_blocker().is_none());
         a.action(Action::Cancel);
         a.action(Action::RestartUpdated);
@@ -805,24 +763,21 @@ mod tests {
     }
 
     #[test]
-    fn update_panel_keeps_existing_recording_and_settings() {
+    fn update_panel_leaves_curve_and_controller_status_untouched() {
         let mut a = App::new();
         let profiles = a.profiles;
-        a.hub.live.pending = true;
         a.message = "Existing controller status".into();
         a.action(Action::Updates);
         assert!(a.modal == Modal::Updates && !a.updates.busy());
         for action in [
-            Action::Record,
             Action::Channel(2),
-            Action::Go(crate::hub::Nav::Tab(crate::hub::Tab::Curves)),
+            Action::Go(crate::hub::Nav::Tab(crate::hub::Tab::Live)),
             Action::Guide(Command::Open),
         ] {
             a.action(action);
             assert!(a.modal == Modal::Updates);
-            assert!(a.hub.live.pending);
             assert_eq!(a.profiles, profiles);
-            assert_eq!(a.hub.tab, crate::hub::Tab::Live);
+            assert_eq!(a.hub.tab, crate::hub::Tab::Curves);
         }
         a.action(Action::Cancel);
         assert!(a.modal == Modal::None);
@@ -837,24 +792,19 @@ mod tests {
         let mut a = App::new();
         a.offer_guide(false);
         assert!(a.modal == Modal::None);
-        a.hub.live.pending = true;
-        a.action(Action::Guide(Command::Open));
-        assert!(a.modal == Modal::None);
-        a.hub.live.pending = false;
         a.offer_guide(true);
         assert!(a.modal == Modal::Guide);
         let profiles = a.profiles;
         for action in [
             Action::Updates,
             Action::Connect,
-            Action::Record,
             Action::Arm,
             Action::Preset(2),
             Action::Channel(3),
         ] {
             a.action(action);
             assert!(a.modal == Modal::Guide);
-            assert!(a.link.is_none() && a.scan.is_none() && !a.hub.live.busy());
+            assert!(a.link.is_none() && a.scan.is_none());
             assert_eq!(profiles, a.profiles);
         }
         a.action(Action::Cancel);
@@ -878,11 +828,11 @@ mod tests {
         assert_eq!(a.curve().points[2], [63, 48]);
         assert_eq!(a.profiles.curves[0], Curve::preset(0));
         a.action(Action::Arm);
-        for _ in 0..SAMPLES {
+        for _ in 0..120 {
             a.tick();
         }
         assert!(!a.active());
-        assert!(a.history.is_empty());
+        assert!(a.latest.is_none());
         assert_eq!((a.rpm, a.applied), (0, 0));
         assert_eq!(a.ctl.reading.duty, 0.);
     }
@@ -893,8 +843,8 @@ mod tests {
     fn gaming_selection_cannot_arm_a_monitor_only_output() {
         let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
         let mut a = App::new();
-        a.scan = Some(link::Scan::spawn(fake).unwrap());
-        a.modal = Modal::Devices;
+        a.start_scan(fake);
+        assert!(a.modal == Modal::Devices && a.fan.is_none());
         while !a.scan.as_ref().unwrap().ready {
             a.tick();
             thread::sleep(Duration::from_millis(10));
@@ -904,7 +854,7 @@ mod tests {
         a.action(Action::Fan(1));
         a.action(Action::Mode(true));
         a.action(Action::Monitor);
-        while a.history.len() < 3 {
+        while a.link.as_ref().unwrap().reads < 3 {
             thread::sleep(Duration::from_millis(20));
             a.live_tick().unwrap();
         }
@@ -916,7 +866,7 @@ mod tests {
         assert!(!a.active());
         a.stop();
         a.tick();
-        assert!(a.history.is_empty());
+        assert!(a.latest.is_none());
         assert_eq!((a.rpm, a.applied), (0, 0));
     }
 
@@ -933,11 +883,11 @@ mod tests {
         a.action(Action::Arm);
         assert!(!a.active());
         let wait = |a: &mut App| {
-            let len = a.history.len();
+            let len = a.link.as_ref().unwrap().reads;
             for _ in 0..100 {
                 thread::sleep(Duration::from_millis(20));
                 a.live_tick().unwrap();
-                if a.history.len() > len {
+                if a.link.as_ref().unwrap().reads > len {
                     return;
                 }
             }

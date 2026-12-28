@@ -41,7 +41,6 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
             Keycode::Num1 => Command::Pick(0),
             Keycode::Num2 => Command::Pick(1),
             Keycode::Num3 => Command::Pick(2),
-            Keycode::Num4 => Command::Pick(3),
             _ => return,
         }));
         return;
@@ -99,6 +98,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
     let mut redraw = true;
     let pos = |x: i32, y: i32| [x as f32 / scale, y as f32 / scale];
     let mut closing = false;
+    let mut visited_sensors = false;
     loop {
         if app.updates.reopening || closing && !app.updates.installing() {
             break;
@@ -123,9 +123,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
             redraw = false;
             if smoke {
                 if app.modal == Modal::Guide {
-                    if app.guide.step == 0 {
-                        key(&mut app, Keycode::Num4, Mod::NOMOD);
-                    } else if app.guide.step < crate::guide::FINAL_STEP {
+                    if app.guide.step < crate::guide::FINAL_STEP {
                         key(&mut app, Keycode::Num3, Mod::NOMOD);
                     }
                     let step = app.guide.step;
@@ -136,18 +134,20 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     redraw = true;
                     continue;
                 }
-                if app.modal == Modal::Setup {
-                    if app.hit([280., 540.]) != Action::Cancel {
-                        return Err("Missing setup dialog".into());
+                if app.modal == Modal::Devices {
+                    if app.hit([198., 622.]) != Action::Cancel {
+                        return Err("Missing fan picker".into());
                     }
                     break;
                 }
                 use crate::hub::{Nav, Tab};
-                if app.hub.tab != Tab::Curves {
-                    let dest = match app.hub.tab {
-                        Tab::Live => Tab::Sessions,
-                        _ => Tab::Curves,
+                if !visited_sensors || app.hub.tab != Tab::Curves {
+                    let dest = if visited_sensors {
+                        Tab::Curves
+                    } else {
+                        Tab::Live
                     };
+                    visited_sensors = true;
                     let act = Action::Go(Nav::Tab(dest));
                     if !app.zones.iter().any(|(_, a)| *a == act) {
                         return Err("Missing navigation link".into());
@@ -159,7 +159,8 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 if app.hit([900., 121.]) != Action::Connect {
                     return Err("Missing connection button".into());
                 }
-                app.action(Action::Connect);
+                // Exercise the picker without launching a hardware adapter.
+                app.modal = Modal::Devices;
                 redraw = true;
                 continue;
             }
@@ -222,17 +223,10 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     mouse_btn: MouseButton::Left,
                     ..
                 } => app.drag = Action::Nothing,
-                Event::DropFile { filename, .. } if app.modal == Modal::None => {
-                    app.drag = Action::Nothing;
-                    app.hub.drop_file(filename.into());
-                    redraw = true;
-                }
                 Event::MouseMotion { x, y, .. } => {
                     let p = pos(x, y);
                     let hit = app.hit(p);
-                    redraw |= (app.modal == Modal::None && app.hub.mouse(p[0], p[1]))
-                        || app.hover != hit
-                        || app.drag != Action::Nothing;
+                    redraw |= app.hover != hit || app.drag != Action::Nothing;
                     app.hover = hit;
                     app.drag_to(p);
                 }
@@ -249,12 +243,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            if !hidden
-                || app.link.is_some()
-                || app.scan.is_some()
-                || app.hub.live.busy()
-                || app.updates.installing()
-            {
+            if !hidden || app.link.is_some() || app.scan.is_some() || app.updates.installing() {
                 redraw |= app.refresh();
             }
             if hidden && app.modal == Modal::Error {

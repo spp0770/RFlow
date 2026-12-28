@@ -304,7 +304,7 @@ pub fn handle(a: &mut App, act: Action) {
                     a.action(Action::Guide(Command::Skip))
                 }
             } else if origin == Origin::Curves {
-                a.modal = Modal::Setup
+                a.modal = Modal::None;
             } else {
                 a.modal = Modal::None;
                 a.hub.nav(Nav::Tab(Tab::Live))
@@ -418,17 +418,17 @@ mod tests {
     fn shortcut_and_guide_are_safe_to_leave_without_granting_access() {
         let mut a = App::new();
         let original = a.profiles;
-        a.hub.live.pending = true;
+        a.modal = Modal::Error;
         a.action(Action::Access(Request::Show));
         assert!(a.access.page.is_none());
-        a.hub.live.pending = false;
+        a.modal = Modal::None;
         for origin in [Origin::Live, Origin::Curves, Origin::Guide] {
             show(&mut a, origin);
             for cmd in [
                 Action::Arm,
-                Action::Scan,
+                Action::Connect,
                 Action::Startup,
-                Action::Record,
+                Action::InstallUpdate,
                 Action::Guide(Command::Pick(2)),
             ] {
                 a.action(cmd);
@@ -437,7 +437,7 @@ mod tests {
                     a.link.is_none()
                         && a.scan.is_none()
                         && a.startup.job.is_none()
-                        && !a.hub.live.busy()
+                        && !a.updates.busy()
                 );
             }
             a.action(Action::Guide(Command::Next));
@@ -445,8 +445,7 @@ mod tests {
             assert!(
                 a.modal
                     == match origin {
-                        Origin::Live => Modal::None,
-                        Origin::Curves => Modal::Setup,
+                        Origin::Live | Origin::Curves => Modal::None,
                         Origin::Guide => Modal::Guide,
                     }
             );

@@ -1,7 +1,5 @@
 //! Passive classification only. Tachometers have no device ID. No finding grants
 //! write access, binds a channel, or emits a trial PWM command.
-use crate::worker::Result;
-use std::{io::BufRead, path::Path};
 
 #[derive(Default)]
 struct Range {
@@ -138,9 +136,6 @@ impl Detector {
         }
         Some((pump, fan))
     }
-    pub fn message(&self) -> String {
-        self.guidance().0
-    }
     pub fn guidance(&self) -> (String, Option<&str>) {
         if let Some((pump, fan)) = self.pair() {
             return (
@@ -159,89 +154,12 @@ impl Detector {
             "Possible pump or high-speed fan. Wiring unresolved. Keep unknown headers read-only."
                 .into()
         } else if self.channels.is_empty() {
-            "No motherboard RPM channels in this recording.".into()
+            "No motherboard fan speeds detected.".into()
         } else {
             "No distinct pump signature yet. Keep unknown headers read-only.".into()
         };
         (message, None)
     }
-}
-
-pub(crate) fn header(line: &str) -> Result<Vec<String>> {
-    let mut fields = vec![];
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                field.push('"');
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => fields.push(std::mem::take(&mut field)),
-            c if c.is_control() => return Err("Invalid column name".into()),
-            _ => field.push(c),
-        }
-    }
-    fields.push(field);
-    if quoted || !line.starts_with("unix_ms,elapsed_ms,scan_ms,") || fields.len() > 1024 {
-        return Err("Expected an RFlow CSV".into());
-    }
-    Ok(fields)
-}
-
-pub fn report(path: &Path) -> Result<String> {
-    let io_err = |e: std::io::Error| e.to_string();
-    let file = std::fs::File::open(path).map_err(io_err)?;
-    let meta = file.metadata().map_err(io_err)?;
-    if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
-        return Err("Choose an RFlow log below 128 MiB".into());
-    }
-    let mut lines = std::io::BufReader::new(file).lines();
-    let names = header(&lines.next().ok_or("Missing CSV header")?.map_err(io_err)?)?;
-    let mut detector = Detector::new(&names);
-    let mut values = Vec::with_capacity(names.len());
-    let mut previous = None;
-    for line in lines {
-        let line = line.map_err(io_err)?;
-        values.clear();
-        for field in line.split(',') {
-            values.push(if field.is_empty() {
-                None
-            } else {
-                Some(
-                    field
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|n| n.is_finite())
-                        .ok_or("Invalid number")?,
-                )
-            });
-            if values.len() > names.len() {
-                return Err("Unexpected field".into());
-            }
-        }
-        if values.len() != names.len() {
-            return Err("Incomplete CSV row".into());
-        }
-        let time = values[1].ok_or("Missing timestamp")?;
-        if previous.is_some_and(|p| !(150.0..=850.0).contains(&(time - p))) {
-            return Err("Expected a continuous 4 Hz RFlow log".into());
-        }
-        previous = Some(time);
-        detector.observe(&values);
-    }
-    let mut out = format!("{} samples\n{}\n", detector.samples, detector.message());
-    for h in &detector.channels {
-        let r = &h.rpm;
-        out.push_str(&format!(
-            "{}  {}-{} RPM  {} spinning samples  {} rises\n",
-            h.name, r.min, r.max, r.valid, r.peaks
-        ));
-    }
-    out.push_str("Estimates only. A splitter can hide devices. No hardware commands issued.\n");
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -294,11 +212,5 @@ mod tests {
             assert!(d.pair().is_none());
             assert_eq!(d.guidance().1, None);
         }
-    }
-    #[test]
-    fn csv_quoted_fields_stay_aligned() {
-        let cols = header("unix_ms,elapsed_ms,scan_ms,\"X, Y\",\"CPU_OPT_RPM\"").unwrap();
-        assert_eq!(cols[4], "CPU_OPT_RPM");
-        assert!(header("unix_ms,elapsed_ms,scan_ms,\"x").is_err());
     }
 }

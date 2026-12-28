@@ -391,33 +391,9 @@ pub fn run(list: bool) -> Result<()> {
 enum InputKind {
     Temperature,
     Tach,
-    GpuBusy,
-    CpuBusy(Option<(u64, u64)>),
-}
-fn busy(line: &str, last: &mut Option<(u64, u64)>) -> Option<f64> {
-    let mut fields = line.split_whitespace();
-    if fields.next()? != "cpu" {
-        return None;
-    }
-    let mut total = 0u64;
-    let mut idle = 0u64;
-    for i in 0..8 {
-        let value = fields.next()?.parse().ok()?;
-        total = total.checked_add(value)?;
-        if i == 3 || i == 4 {
-            idle = idle.checked_add(value)?;
-        }
-    }
-    let (t, i) = last.replace((total, idle))?;
-    let dt = total.checked_sub(t)?;
-    let used = dt.checked_sub(idle.checked_sub(i)?)?;
-    if dt == 0 {
-        return None;
-    }
-    Some(100. * used as f64 / dt as f64)
 }
 struct Inputs(Vec<(String, File, InputKind)>);
-impl crate::record::Sensors for Inputs {
+impl crate::sensors::Sensors for Inputs {
     fn columns(&self) -> Vec<String> {
         self.0.iter().map(|(name, _, _)| name.clone()).collect()
     }
@@ -433,15 +409,13 @@ impl crate::record::Sensors for Inputs {
             values.push(match (kind, s.trim().parse::<i64>().ok()) {
                 (InputKind::Temperature, Some(t @ -50000..=150000)) => Some(t as f64 / 1000.),
                 (InputKind::Tach, Some(rpm @ 0..=100000)) => Some(rpm as f64),
-                (InputKind::GpuBusy, Some(v @ 0..=100)) => Some(v as f64),
-                (InputKind::CpuBusy(last), _) => busy(s.lines().next().unwrap_or_default(), last),
                 _ => None,
             });
         }
     }
 }
-// The recorder opens only input attributes, including channels ineligible for control.
-pub fn sensors(root: &Path) -> Result<impl crate::record::Sensors> {
+// Read only input attributes, including channels ineligible for control.
+pub fn sensors(root: &Path) -> Result<impl crate::sensors::Sensors> {
     let system = root == Path::new("/sys/class/hwmon");
     let mut sources = vec![];
     let mut dirs: Vec<_> = fs::read_dir(root)
@@ -476,48 +450,33 @@ pub fn sensors(root: &Path) -> Result<impl crate::record::Sensors> {
     if system {
         // Some SoCs and laptops expose thermal zones independently of hwmon.
         // Keep the source name visible, even when two drivers read the same die.
-        append_platform_inputs(
-            Path::new("/sys/class"),
-            Path::new("/proc/stat"),
-            &mut sources,
-        );
+        append_thermal_zones(Path::new("/sys/class/thermal"), &mut sources);
     }
     Ok(Inputs(sources))
 }
 
-fn append_platform_inputs(root: &Path, stat: &Path, sources: &mut Vec<(String, File, InputKind)>) {
-    for (folder, prefix) in [("thermal", "thermal_zone"), ("drm", "card")] {
-        let mut dirs: Vec<_> = fs::read_dir(root.join(folder))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let name = dir.file_name().unwrap().to_string_lossy();
-            if name
-                .strip_prefix(prefix)
-                .and_then(|s| s.parse::<u32>().ok())
-                .is_none()
-            {
-                continue;
-            }
-            if folder == "thermal" {
-                if let Ok(file) = File::open(dir.join("temp")) {
-                    sources.push((
-                        format!("{name} {} C", text(&dir.join("type"))),
-                        file,
-                        InputKind::Temperature,
-                    ));
-                }
-            } else if let Ok(file) = File::open(dir.join("device/gpu_busy_percent")) {
-                sources.push((format!("GPU {name} busy_pct"), file, InputKind::GpuBusy));
-            }
+fn append_thermal_zones(root: &Path, sources: &mut Vec<(String, File, InputKind)>) {
+    let mut dirs: Vec<_> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let name = dir.file_name().unwrap().to_string_lossy();
+        if name
+            .strip_prefix("thermal_zone")
+            .and_then(|s| s.parse::<u32>().ok())
+            .is_some()
+            && let Ok(file) = File::open(dir.join("temp"))
+        {
+            sources.push((
+                format!("{name} {} C", text(&dir.join("type"))),
+                file,
+                InputKind::Temperature,
+            ));
         }
-    }
-    if let Ok(file) = File::open(stat) {
-        sources.push(("CPU_busy_pct".into(), file, InputKind::CpuBusy(None)));
     }
 }
 

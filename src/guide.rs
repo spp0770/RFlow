@@ -13,9 +13,11 @@ pub enum Command {
     Skip,
 }
 
+// Older versions require this field. Preserve it when editing saved answers,
+// but never let it choose a screen or change the user's curve.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Goal {
+enum LegacyGoal {
     Noise,
     Gaming,
     Curves,
@@ -30,9 +32,8 @@ pub enum Answer {
     Unsure,
 }
 
-const GOALS: [Goal; 4] = [Goal::Noise, Goal::Gaming, Goal::Curves, Goal::Explore];
 const ANSWERS: [Answer; 3] = [Answer::Yes, Answer::No, Answer::Unsure];
-pub const FINAL_STEP: usize = 3;
+pub const FINAL_STEP: usize = 2;
 
 // Keep answers compatible with older builds. Each release line has its own
 // marker so patch updates and switching back to a known line stay quiet.
@@ -49,7 +50,7 @@ const SEEN_FILE: &str = concat!(
 enum Saved {
     Skipped,
     Complete {
-        goal: Goal,
+        goal: LegacyGoal,
         liquid: Answer,
         other_app: Answer,
     },
@@ -61,7 +62,6 @@ pub struct Guide {
     saved: Option<Saved>,
     seen: bool,
     pub step: usize,
-    pub goal: Option<Goal>,
     pub liquid: Option<Answer>,
     pub other_app: Option<Answer>,
     pub save_failed: bool,
@@ -97,35 +97,25 @@ impl Guide {
 
     pub fn open(&mut self) {
         self.step = 0;
-        (self.goal, self.liquid, self.other_app) = match self.saved {
+        (self.liquid, self.other_app) = match self.saved {
             Some(Saved::Complete {
-                goal,
-                liquid,
-                other_app,
-            }) => (Some(goal), Some(liquid), Some(other_app)),
-            _ => (None, None, None),
+                liquid, other_app, ..
+            }) => (Some(liquid), Some(other_app)),
+            _ => (None, None),
         };
     }
 
     pub fn selection(&self) -> Option<usize> {
-        match self.step {
-            0 => GOALS.iter().position(|g| Some(*g) == self.goal),
-            1 => ANSWERS.iter().position(|a| Some(*a) == self.liquid),
-            2 => ANSWERS.iter().position(|a| Some(*a) == self.other_app),
-            _ => None,
-        }
+        let answer = match self.step {
+            0 => self.liquid?,
+            1 => self.other_app?,
+            _ => return None,
+        };
+        ANSWERS.iter().position(|a| *a == answer)
     }
 
     pub fn can_advance(&self) -> bool {
         self.step == FINAL_STEP || self.selection().is_some()
-    }
-
-    pub fn destination(&self, speeds_available: bool) -> Tab {
-        match self.goal {
-            Some(Goal::Noise) if speeds_available => Tab::Sessions,
-            Some(Goal::Curves) => Tab::Curves,
-            _ => Tab::Live,
-        }
     }
 
     fn save(&mut self, value: Saved) {
@@ -142,45 +132,43 @@ impl Guide {
     }
 
     /// The only possible effect on the dashboard is navigation.
-    pub fn handle(&mut self, cmd: Command, speeds_available: bool) -> Option<Tab> {
+    pub fn handle(&mut self, cmd: Command) -> Option<Tab> {
         match cmd {
             Command::Open => {}
             Command::Skip => {
                 if self.first_run() {
                     self.save(Saved::Skipped);
                 }
-                return Some(Tab::Live);
+                return Some(Tab::Curves);
             }
             Command::Back => self.step = self.step.saturating_sub(1),
             Command::Move(forward) if self.step < FINAL_STEP => {
-                let count = if self.step == 0 {
-                    GOALS.len()
-                } else {
-                    ANSWERS.len()
-                };
+                let count = ANSWERS.len();
                 let i = match (self.selection(), forward) {
                     (None, true) => 0,
                     (None, false) => count - 1,
                     (Some(i), true) => (i + 1) % count,
                     (Some(i), false) => (i + count - 1) % count,
                 };
-                return self.handle(Command::Pick(i), speeds_available);
+                return self.handle(Command::Pick(i));
             }
             Command::Move(_) => {}
             Command::Pick(i) => match self.step {
-                0 if i < GOALS.len() => self.goal = Some(GOALS[i]),
-                1 if i < ANSWERS.len() => self.liquid = Some(ANSWERS[i]),
-                2 if i < ANSWERS.len() => self.other_app = Some(ANSWERS[i]),
+                0 if i < ANSWERS.len() => self.liquid = Some(ANSWERS[i]),
+                1 if i < ANSWERS.len() => self.other_app = Some(ANSWERS[i]),
                 _ => {}
             },
             Command::Next if self.can_advance() => {
                 if self.step == FINAL_STEP {
                     self.save(Saved::Complete {
-                        goal: self.goal?,
+                        goal: match self.saved {
+                            Some(Saved::Complete { goal, .. }) => goal,
+                            _ => LegacyGoal::Curves,
+                        },
                         liquid: self.liquid?,
                         other_app: self.other_app?,
                     });
-                    return Some(self.destination(speeds_available));
+                    return Some(Tab::Curves);
                 }
                 self.step += 1;
             }
@@ -214,47 +202,40 @@ mod tests {
     #[test]
     fn all_answers_are_optional_until_explicitly_chosen() {
         let mut g = Guide::default();
-        for index in 0..3 {
+        for index in 0..FINAL_STEP {
             assert_eq!(g.selection(), None);
-            g.handle(Pick(4), false);
-            g.handle(Next, false);
+            g.handle(Pick(3));
+            g.handle(Next);
             assert_eq!(g.step, index);
-            g.handle(Move(false), false);
-            assert_eq!(g.selection(), Some(if index == 0 { 3 } else { 2 }));
-            g.handle(Next, false);
+            g.handle(Move(false));
+            assert_eq!(g.selection(), Some(2));
+            g.handle(Next);
         }
-        g.handle(Back, false);
+        g.handle(Back);
         assert_eq!(g.other_app, Some(Answer::Unsure));
-        g.handle(Move(true), false);
+        g.handle(Move(true));
         assert_eq!(g.other_app, Some(Answer::Yes));
         assert_eq!(g.liquid, Some(Answer::Unsure));
     }
 
-    fn complete(g: &mut Guide, picks: [usize; 3], speeds: bool) -> Tab {
+    fn complete(g: &mut Guide, picks: [usize; 2]) -> Tab {
         g.open();
         for i in picks {
-            g.handle(Pick(i), speeds);
-            assert_eq!(g.handle(Next, speeds), None);
+            g.handle(Pick(i));
+            assert_eq!(g.handle(Next), None);
         }
         assert_eq!(g.step, FINAL_STEP);
-        g.handle(Next, speeds).unwrap()
+        g.handle(Next).unwrap()
     }
 
     #[test]
-    fn every_answer_combination_leads_to_an_inactive_dashboard_tab() {
-        for (i, goal) in GOALS.iter().enumerate() {
-            for j in 0..3 {
-                for k in 0..3 {
-                    for speeds in [true, false] {
-                        let tab = complete(&mut Guide::default(), [i, j, k], speeds);
-                        let expected = match goal {
-                            Goal::Curves => Tab::Curves,
-                            Goal::Noise if speeds => Tab::Sessions,
-                            _ => Tab::Live,
-                        };
-                        assert_eq!(tab, expected);
-                    }
-                }
+    fn every_answer_combination_leads_to_the_curve_editor() {
+        for liquid in 0..3 {
+            for other in 0..3 {
+                assert_eq!(
+                    complete(&mut Guide::default(), [liquid, other]),
+                    Tab::Curves
+                );
             }
         }
     }
@@ -287,22 +268,29 @@ mod tests {
         assert!(load().first_run());
         let mut g = load();
         g.open();
-        assert_eq!(g.goal, Some(Goal::Gaming));
         assert_eq!(g.liquid, Some(Answer::Yes));
         assert_eq!(g.other_app, Some(Answer::Unsure));
         assert!(!current.exists() && load().first_run());
-        g.handle(Pick(2), true);
-        g.handle(Skip, true);
+        g.handle(Pick(2));
+        g.handle(Skip);
         assert_eq!(fs::read(&file).unwrap(), legacy);
         assert!(old.exists() && current.exists());
         assert!(!load().first_run());
+        assert_eq!(complete(&mut g, [1, 0]), Tab::Curves);
+        assert!(matches!(
+            load().saved,
+            Some(Saved::Complete {
+                goal: LegacyGoal::Gaming,
+                ..
+            })
+        ));
 
         // A previous skip also needs an explicit decision on this line.
         fs::remove_file(&current).unwrap();
         fs::write(&file, br#""skipped""#).unwrap();
         let mut g = load();
         assert!(g.first_run() && g.saved == Some(Saved::Skipped));
-        complete(&mut g, [1, 0, 2], true);
+        complete(&mut g, [0, 2]);
         assert!(!load().first_run());
         assert_eq!(load().saved, g.saved);
 
@@ -321,24 +309,23 @@ mod tests {
         let load = || Guide::from_path(Some(file.clone()));
         let mut g = load();
         g.open();
-        g.handle(Pick(2), false);
+        g.handle(Pick(2));
         assert!(!file.exists() && g.first_run());
-        g.handle(Skip, false);
+        assert_eq!(g.handle(Skip), Some(Tab::Curves));
         assert_eq!(load().saved, Some(Saved::Skipped));
         assert!(!load().first_run());
 
         let mut g = load();
-        complete(&mut g, [0, 0, 2], true);
+        complete(&mut g, [0, 2]);
         assert!(!g.save_failed);
-        let mut replay = load();
-        replay.open();
-        assert_eq!(replay.goal, Some(Goal::Noise));
-        assert_eq!(replay.liquid, Some(Answer::Yes));
-        assert_eq!(replay.other_app, Some(Answer::Unsure));
-        replay.handle(Pick(2), true);
-        replay.handle(Skip, true);
+        let mut reopened = load();
+        reopened.open();
+        assert_eq!(reopened.liquid, Some(Answer::Yes));
+        assert_eq!(reopened.other_app, Some(Answer::Unsure));
+        reopened.handle(Pick(2));
+        reopened.handle(Skip);
         assert_eq!(load().saved, g.saved);
-        complete(&mut replay, [2, 1, 1], false);
+        complete(&mut reopened, [1, 1]);
         assert_ne!(load().saved, g.saved);
         assert_eq!(fs::read(&profiles).unwrap(), b"unchanged");
 
@@ -347,7 +334,7 @@ mod tests {
         fs::write(&file, [b' '; 4097]).unwrap();
         assert!(load().first_run());
         let mut blocked = Guide::from_path(Some(profiles.join("guide.json")));
-        assert_eq!(complete(&mut blocked, [3, 2, 2], false), Tab::Live);
+        assert_eq!(complete(&mut blocked, [2, 2]), Tab::Curves);
         assert!(blocked.save_failed && !blocked.first_run());
         fs::remove_file(profiles).unwrap();
         fs::remove_file(file).unwrap();
@@ -356,30 +343,30 @@ mod tests {
     }
 
     #[test]
-    fn recommendation_follows_three_questions_and_accepts_no_selection() {
+    fn curve_tips_follow_two_questions_and_accept_no_selection() {
         let mut g = Guide::default();
-        for i in [2, 1, 0] {
-            g.handle(Pick(i), true);
-            assert_eq!(g.handle(Next, true), None);
+        for i in [1, 0] {
+            g.handle(Pick(i));
+            assert_eq!(g.handle(Next), None);
         }
         assert_eq!(g.step, FINAL_STEP);
         assert!(g.can_advance() && g.first_run());
         for cmd in [Pick(1), Move(true), Move(false)] {
-            assert_eq!(g.handle(cmd, true), None);
+            assert_eq!(g.handle(cmd), None);
             assert_eq!(g.selection(), None);
         }
-        g.handle(Back, true);
-        assert_eq!(g.step, 2);
+        g.handle(Back);
+        assert_eq!(g.step, 1);
         assert_eq!(g.selection(), Some(0));
-        g.handle(Pick(2), true);
-        assert_eq!(g.handle(Next, true), None);
+        g.handle(Pick(2));
+        assert_eq!(g.handle(Next), None);
         assert_eq!(g.step, FINAL_STEP);
         assert!(g.first_run());
-        assert_eq!(g.handle(Next, true), Some(Tab::Curves));
+        assert_eq!(g.handle(Next), Some(Tab::Curves));
         assert_eq!(
             g.saved,
             Some(Saved::Complete {
-                goal: Goal::Curves,
+                goal: LegacyGoal::Curves,
                 liquid: Answer::No,
                 other_app: Answer::Unsure,
             })

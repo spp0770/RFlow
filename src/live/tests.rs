@@ -1,15 +1,12 @@
 use super::*;
-use crate::logs::Log;
 
 #[test]
-fn guide_counts_available_readings_including_zero_but_ignores_stale_data() {
-    use crate::logs::Unit;
+fn counts_available_readings_including_zero_but_ignores_stale_data() {
     let mut live = Live::default();
     live.names
         .extend(["CPU_FAN_RPM", "fan2 RPM", "gpu_C", "temp C", "CPU_pct"].map(String::from));
     assert_eq!(live.count(Unit::Rpm), 0);
-    live.history
-        .push_back(vec![Some(0.), None, Some(56.), Some(f64::NAN), Some(25.)]);
+    live.values = vec![Some(0.), None, Some(56.), Some(f64::NAN), Some(25.)];
     live.last = Some(Instant::now());
     assert_eq!(live.count(Unit::Rpm), 1);
     assert_eq!(live.count(Unit::Celsius), 1);
@@ -18,59 +15,74 @@ fn guide_counts_available_readings_including_zero_but_ignores_stale_data() {
     assert_eq!(live.count(Unit::Celsius), 0);
 }
 
-struct Probe;
+struct Probe(Sender<usize>, usize);
 impl Sensors for Probe {
     fn columns(&self) -> Vec<String> {
         vec!["CPU_package_C".into(), "CPU_FAN_RPM".into()]
     }
     fn read(&mut self, values: &mut Vec<Option<f64>>) {
-        values.extend([Some(63.), Some(1850.)]);
+        self.1 += 1;
+        values.extend([Some(63.), Some(1800. + self.1 as f64)]);
+        self.0.send(self.1).unwrap();
     }
 }
 
 #[test]
-fn background_recorder_flushes_markers_and_actual_control_only() {
-    let dir = std::env::temp_dir().join(format!("rflow-stream-{}-{}", std::process::id(), now()));
-    let (send, commands) = mpsc::channel();
-    let (notify, events) = mpsc::channel();
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            stream(
-                &mut Probe,
-                commands,
-                notify,
-                &Mutex::new(None),
-                &AtomicU32::new(0),
-                Ok(dir.clone()),
-            )
-        });
-        let event = || events.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(matches!(event(), Event::Ready(_)));
-        send.send(Command::Pause(true)).unwrap();
-        send.send(Command::Start(300)).unwrap();
-        let Event::Started(path) = event() else {
-            panic!("missing recording")
-        };
-        send.send(Command::Mark).unwrap();
-        send.send(Command::Stop).unwrap();
-        assert!(matches!(event(),Event::Saved(p) if p==path));
-        drop(send);
-        worker.join().unwrap().unwrap();
-        let log = Log::open(&path).unwrap();
-        assert_eq!(log.marks.len(), 1);
-        assert_eq!(log.signals.len(), 2);
-        assert_eq!(log.signals[1].bursts, 1);
-        std::fs::remove_file(path).unwrap();
-    });
-    let mut disk = Disk::open(&Probe.columns(), 300, &dir).unwrap();
-    let mut data = vec![Some(64.), Some(1900.)];
-    disk.row(Instant::now(), now(), 100, &mut data, (6250 << 8) | 43)
-        .unwrap();
-    assert_eq!(data.len(), 2);
-    drop(disk.file);
-    let log = Log::open(&disk.path).unwrap();
-    assert_eq!(log.signals[2].max, 62.5);
-    assert_eq!(log.signals[3].max, 43.);
-    std::fs::remove_file(disk.path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
+fn paused_worker_sleeps_and_only_publishes_the_latest_frame() {
+    let (pause, commands) = mpsc::channel();
+    pause.send(true).unwrap();
+    let (notify, reads) = mpsc::channel();
+    let newest = Arc::new(Mutex::new(Latest::default()));
+    let out = newest.clone();
+    let worker = std::thread::spawn(move || stream(&mut Probe(notify, 0), commands, &out));
+    let mut live = Live {
+        source: Some(Source {
+            pause,
+            newest,
+            worker,
+        }),
+        ..Live::default()
+    };
+    assert_eq!(
+        reads.recv_timeout(Duration::from_millis(40)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    for n in 1..=2 {
+        live.pause(false);
+        assert_eq!(reads.recv_timeout(Duration::from_secs(2)), Ok(n));
+        live.pause(true);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        live.poll();
+        if live.values.get(1) == Some(&Some(1802.)) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(live.ready());
+    assert_eq!(live.count(Unit::Rpm), 1);
+    assert_eq!(live.values, [Some(63.), Some(1802.)]);
+    live.shutdown();
+    assert!(!live.ready());
+    assert_eq!(
+        reads.recv_timeout(Duration::from_secs(2)),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn changed_layout_stops_without_publishing_misaligned_values() {
+    struct Changed;
+    impl Sensors for Changed {
+        fn columns(&self) -> Vec<String> {
+            vec!["CPU_FAN_RPM".into()]
+        }
+        fn read(&mut self, _: &mut Vec<Option<f64>>) {}
+    }
+    let (_pause, commands) = mpsc::channel();
+    let latest = Mutex::new(Latest::default());
+    assert!(stream(&mut Changed, commands, &latest).is_err());
+    assert!(latest.lock().unwrap().frame.is_none());
 }

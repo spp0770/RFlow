@@ -2,28 +2,24 @@ use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[test]
-fn platform_inputs_work_without_pwm_or_hwmon() {
-    use crate::record::Sensors;
+fn thermal_zones_work_without_pwm_or_hwmon() {
+    use crate::sensors::Sensors;
     let lab = Lab::new();
     fs::create_dir_all(lab.0.join("thermal/thermal_zone0")).unwrap();
-    fs::create_dir_all(lab.0.join("drm/card1/device")).unwrap();
+    fs::create_dir_all(lab.0.join("thermal/cooling_device0")).unwrap();
     lab.put("thermal/thermal_zone0/temp", "53250");
     lab.put("thermal/thermal_zone0/type", "soc");
-    lab.put("drm/card1/device/gpu_busy_percent", "92");
-    lab.put("stat", "cpu 100 0 0 100 0 0 0 0");
+    lab.put("thermal/cooling_device0/temp", "45000");
     let mut trace = Inputs(vec![]);
-    append_platform_inputs(&lab.0, &lab.0.join("stat"), &mut trace.0);
+    append_thermal_zones(&lab.0.join("thermal"), &mut trace.0);
+    assert_eq!(trace.columns(), ["thermal_zone0 soc C"]);
     let mut v = vec![];
     trace.read(&mut v);
-    assert_eq!(v, [Some(53.25), Some(92.), None]);
-    lab.put("stat", "cpu 110 0 0 130 0 0 0 0");
+    assert_eq!(v, [Some(53.25)]);
     lab.put("thermal/thermal_zone0/temp", "err");
     v.clear();
     trace.read(&mut v);
-    assert_eq!(v, [None, Some(92.), Some(25.)]);
-    v.clear();
-    trace.read(&mut v);
-    assert_eq!(v[2], None);
+    assert_eq!(v, [None]);
 }
 
 struct Lab(PathBuf);
@@ -283,8 +279,8 @@ fn invalid_command_or_lost_reply_restores_after_takeover() {
 }
 
 #[test]
-fn recording_includes_extra_temperatures_and_preserves_zero_rpm() {
-    use crate::record::Sensors;
+fn live_inputs_include_extra_temperatures_and_preserve_zero_rpm() {
+    use crate::sensors::Sensors;
     let lab = Lab::new();
     lab.put("hwmon4/temp2_input", "58625");
     lab.put("hwmon4/temp2_label", "Tccd1");

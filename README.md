@@ -1,10 +1,12 @@
 # RFlow
 
-A small native Rust app for Windows and Linux. See which fan speeds up, smooth short spikes and compare two recordings. Normal launches start read-only.
+RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. Use **Fan curve** to set how a fan responds to temperature. Open **Sensors** to see live fan speeds and temperatures. RFlow starts read-only on a normal launch.
 
 [Install RFlow](https://spp0770.github.io/RFlow/) · [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
 ## Get RFlow
+
+This guide covers the two-tab interface in v0.8.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -28,7 +30,7 @@ Install RFlow and its dependencies with the usual command.
 sudo apt install rflow
 ```
 
-Launch **RFlow** from Applications or run `rflow`. Update with your system packages. To uninstall the app and remove the package source, use `sudo apt purge rflow rflow-repo`. This leaves your own settings and recordings in place.
+Launch **RFlow** from Applications or run `rflow`. Update with your system packages. To uninstall the app and remove the package source, use `sudo apt purge rflow rflow-repo`. This leaves your settings and saved curves in place.
 
 | Build | Minimum glibc | Standalone package without repository setup |
 | --- | --- | --- |
@@ -53,38 +55,48 @@ Invoke-RestMethod https://spp0770.github.io/RFlow/install.ps1 | Invoke-Expressio
 curl -fsSL https://spp0770.github.io/RFlow/install.sh | sh
 ```
 
-Run the same command again to install the version offered on the [install page](https://spp0770.github.io/RFlow/). The installers use versioned folders under `%LOCALAPPDATA%\Programs\RFlow` or `$XDG_DATA_HOME/rflow` (default `~/.local/share/rflow`). They leave profiles, recordings, drivers and sign-in settings alone. If RFlow is already controlling a fan at sign-in, open its tray icon to use that session.
-
-![RFlow Overview showing a replay with example fan and temperature readings](docs/rflow.png)
-
-[Fan curve editor](docs/curve.png) · [Compare two sample recordings](docs/compare.png)
+Run the same command again to install the version offered on the [install page](https://spp0770.github.io/RFlow/). The installers use versioned folders under `%LOCALAPPDATA%\Programs\RFlow` or `$XDG_DATA_HOME/rflow` (default `~/.local/share/rflow`). They leave profiles, drivers and sign-in settings alone. If RFlow already starts with Windows, open it from the notification area.
 
 ## Start here
 
-For a manual install, extract the archive and open **RFlow.exe** on Windows or **./rflow** on Linux. The first normal Windows launch includes an optional [sensor access check](#windows). The guide asks what you want to do, whether your PC uses liquid cooling and whether another app controls your fans. Choose **I’m not sure** whenever you need to. The guide then suggests one next step based on your answers and the readings available. It never sets a fan speed, changes a curve or starts a recording.
+Open **RFlow.exe** on Windows or **./rflow** on Linux. The setup guide asks whether your PC uses liquid cooling and whether another app controls your fans. If you don’t know, choose **I’m not sure**. Your answers help RFlow suggest what to check before you connect a fan. They never enable control or change a curve. On Windows, the guide also checks [PawnIO and sensor access](#windows).
 
-Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Skip guide** or **Esc** opens Overview. Revisit **Overview → Setup guide** when you’re disconnected and not recording. A possible pump label is an estimate based on speed. Answers can change tips and which tab opens, but they never identify a device or grant permission to control it.
+Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Open Fan curve** and **Skip guide** both take you to the editor. To revisit setup, disconnect the fan in RFlow and choose **Sensors → Setup guide**.
 
 The first normal launch of a major or minor release opens setup, even if an older release saved answers. RFlow fills in those answers from `guide.json`. Finish or skip once to save `guide-seen-<major>.<minor>.json` beside `profiles.json`. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
 
-### Check for updates
+## Fan curve
 
-On **Overview**, choose **Check for updates**. When GitHub has a newer build for your computer, including a preview, choose **Update now**. RFlow downloads the archive, checks its SHA-256 digest and replaces the app. You keep your settings, saved curves and recordings. Updates run only when requested. Versions through 0.8.2 need one manual upgrade to a build with this button.
+**Fan curve** opens by default. You can edit and save a profile before connecting a fan.
 
-Save any edits and finish recording first. Choose **Restart now** when RFlow is idle, or keep using the current session until you reopen the app. Updating never stops a running fan curve. The previous executable is kept alongside the new one.
+1. Choose one of four profiles and start with **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Tab** and the arrow keys to fine-tune.
+2. Use **Smoothing** to keep a brief temperature spike from causing a sudden burst of fan noise. Adjust how quickly the fan speeds up and how long it waits before slowing down.
+3. Choose **Save profile** or press **Ctrl+S** to save all four profiles. **Revert** discards unsaved edits. Saving a profile doesn’t link it to a physical fan.
+4. Choose **Connect a fan**, select a fan and choose **Monitor this fan**. This connection is read-only. **Readings** shows the measured speed in RPM and your curve’s target as a percentage.
+5. To apply the curve, [check the fan and cooling limits](#before-enabling-control) first. Use **Enable control** only after you’ve verified the selected fan. Leave pumps and unknown connectors alone.
+
+For a case fan, **Hotter of CPU and GPU** uses the higher temperature when both readings are available. CPU protection stays active. GPU fans are read-only.
+
+![RFlow Fan curve editor with the temperature curve and presets](docs/curve.png)
+
+## Sensors
+
+Open **Sensors** for two live lists. **Fans** shows speeds in revolutions per minute (RPM), with spinning fans listed first at the initial scan. **Temperatures** shows readings in °C. Use the page arrows to browse either list.
+
+A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disabled speed sensor or an unused connector. A [likely pump](#passive-pump-detection) label is an estimate. To refresh the list, disconnect any selected fan in **Fan curve** and choose **Sensors → Rescan**.
+
+![RFlow Sensors showing live fan speeds and temperatures](docs/rflow.png)
+
+## Check for updates
+
+Choose **Check for updates** at the top right of either tab. When GitHub has a newer build for your computer, including a preview, choose **Update now**. RFlow downloads the archive, checks its SHA-256 digest and replaces the app. You keep your settings and saved curves. Updates run only when requested. Versions through 0.8.2 need one manual upgrade to a build with this button.
+
+Save any edits first. Choose **Restart now** when RFlow is idle, or keep using the current version until you reopen the app. Updating leaves a running curve active. RFlow keeps the previous executable alongside the new one.
 
 After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older CPU_FAN copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
 
 - **Windows** also checks RFlow’s release signature and version. If you enabled CPU_FAN at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curve run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
 - **Linux** can update a portable copy you own using `curl`, `sha256sum`, `tar` and `gzip`. For an APT or system installation, use your software manager.
-
-## Explore the dashboard
-
-1. **Overview** highlights up to three readings. Choose **Fans**, **Temperatures** or **Activity** to see all channels. Fans spinning at the first scan appear first. Use the wheel or Page Up and Page Down to browse. Click a reading to see its recent history. A dash means no reading. Use **Rescan** after changing hardware, once you have stopped recording and disconnected the fan in the curve editor.
-2. **Fan curve** lets you edit a profile before connecting a fan. Choose **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Smoothing** to reduce sudden speed changes. Saving a profile does not start fan control.
-3. Save all four curve slots with **Ctrl+S**. Revert discards unsaved edits. Version 0.1 profiles retain their order. The four former CPU_FAN and SYS_FAN slots are now Profile 1 through Profile 4. They never bind to physical headers automatically.
-4. After the platform setup below, choose **Connect a fan → Scan hardware**. Select a fan and choose **Monitor this fan**. The **Readings** tab shows the measured speed in RPM and your curve’s target as a percentage. RFlow starts in read-only mode.
-5. For a case fan, try **Hotter of CPU and GPU** when available. It uses the maximum of the selected CPU and GPU temperature readings. CPU protection remains active. GPU fans are monitor-only. If the graphics driver exposes no supported temperature, the app offers CPU-only operation.
 
 ## Start minimized with Windows
 
@@ -100,45 +112,11 @@ Starting with 0.8.1, the CPU_FAN task runs a short local check before starting t
 
 Tasks created before 0.8.1 lack this helper. To migrate one manually, disable the old sign-in entry, restore and exit, then enable sign-in from a verified newer build with your saved CPU_FAN curve running. Recheck the selected profile before enabling it.
 
-## Record a fan burst
-
-Choose **Record** from any tab. In **Recordings**, click the duration to cycle between 5, 15, 30 and 60 minutes or manual stop with a 24-hour limit. You can switch tabs or minimize RFlow while recording. **Stop** saves early. Recording never enables control. If a curve is already controlling a fan, it keeps running. The GUI logs the latest filtered temperature and applied duty reported by that controller, leaving those columns blank otherwise.
-
-Files stay local in `%LOCALAPPDATA%\RFlow\logs` or `$XDG_CONFIG_HOME/rflow/logs` (default `~/.config/rflow/logs`). On Windows, full recording requires PawnIO and an administrator session. Without them the GUI still reads available GPU telemetry and CPU activity.
-
-For a custom duration, use a fresh filename and an existing directory. Redirect Windows output through the PowerShell pipeline to wait for the GUI executable and see any errors.
-
-```powershell
-.\RFlow.exe --sensors | Out-Host
-.\RFlow.exe --record 300 .\session.csv | Out-Host
-.\RFlow.exe --record-gpus 120 .\graphics.csv | Out-Host
-```
-
-```sh
-./rflow --sensors
-./rflow --record 300 ./session.csv
-```
-
-- **Timing**. Each row begins with Unix time in milliseconds, monotonic elapsed milliseconds and the time spent reading that row in milliseconds. RFlow aims for one scan every 250 ms. Devices can update more slowly. A blank means unavailable. Zero RPM can mean a stopped fan, a disabled tachometer or an empty header. The first CPU usage value needs a second sample.
-- **Windows**. RFlow checks CPU package temperature, supported [AMD CCDs](https://github.com/torvalds/linux/blob/master/drivers/hwmon/k10temp.c), board RPM and graphics telemetry. On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
-- **Graphics**. RFlow queries the installed drivers for Radeon SoC temperature and NVIDIA utilization, individual fan RPM and percentages. [Extended NVIDIA temperature queries](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Gpu/NvidiaGpu.cs) are best effort on selected RTX families. Hot spot and memory junction are diagnostic readings only.
-- **Linux**. The recorder reads accessible hwmon temperature and fan inputs, [thermal zones](https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-class-thermal), [CPU usage counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html) and [GPU activity](https://docs.kernel.org/gpu/amdgpu/thermal.html) when available. Two drivers may expose the same physical sensor. No graphical session is needed for either command.
-
-When you hear the noise, click **Mark burst** or note the time. The desktop recorder counts clicks in the next row’s `burst_marker` field. Look for an RPM increase around that time, then compare temperatures in the preceding seconds. Check whether the pattern repeats. A temperature peak alone cannot identify the source of a sound.
-
-## Compare recordings
-
-1. Open **Recordings**. Click one file for **View recording** or choose a second for **Compare recordings**. Click a selected row again to clear it. **Compare latest two** opens the two most recently modified CSVs in this folder, older first. **Browse files** lets you open another folder. You can also drop CSV files into RFlow.
-2. In **Compare recordings**, hover to inspect both charts at the same elapsed time. **Next mark** visits a marked sample and **Zoom at cursor** enlarges the surrounding interval. **Full session** resets the view. A and B use a shared scale for each chart. Select the sensor buttons to change channels. Identical labels pair automatically. For different PCs, pick the A sensor first, then choose a corresponding B sensor in the same unit.
-3. Check whole-run minimum, mean, maximum and burst counts. A burst here is a group of readings at or above 1,800 RPM with gaps of at most two seconds. A sustained high-speed pump can count as one group. Compare equivalent workloads and fan models before drawing conclusions.
-
-The viewer accepts RFlow sensor CSVs up to 512 MiB and retains up to 4,096 marker positions per file. It calculates statistics from all available readings and keeps bounded chart data. Long recordings group samples into wider time intervals, preserving low and high values. The cursor shows the last available reading in its interval. The CSV keeps the original samples.
-
 ## Passive pump detection
 
-**Overview** and **Compare recordings** automatically compare motherboard RPM channels without sending a test pulse. To check a previous RFlow recording offline, use `.\RFlow.exe --identify .\session.csv | Out-Host` in PowerShell or `./rflow --identify ./session.csv` on Linux. Reading a CSV needs no administrator privileges or driver access.
+**Sensors** watches how motherboard fan speeds change to flag a possible pump. It never sends a test pulse or changes the speed of a fan.
 
-The first detector covers common AIO layouts with a roughly 2,100 RPM radiator fan group and a separate, faster pump. It looks for a unique pair of named CPU or pump headers, a sustained high speed on one channel and two distinct low-to-high transitions on the other. It needs at least 120 samples. The roles can be reversed. Missing data, competing candidates and overlapping ranges can leave the result unresolved. See the [matching rules](src/identify.rs).
+RFlow looks for a common liquid cooling setup with radiator fans rated around 2,100 RPM and a separate, faster pump. It needs at least 120 readings and a unique pair of CPU or pump headers. One must stay fast while the other speeds up from a low baseline at least twice. Missing readings, several possible pumps or overlapping speed ranges can leave the result unresolved. See the [matching rules](src/identify.rs).
 
 **Estimates cannot verify wiring.** Tachometers report speed. A splitter can hide other devices, a fast fan can resemble a pump and a slower pump may go undetected. The detector never grants control. The native worker keeps headers observed at 2,400 RPM or more during discovery or passive monitoring read-only for that connection, including fast fans. Reserved header protections still apply. An unknown connector must stay read-only.
 
@@ -153,19 +131,21 @@ The first detector covers common AIO layouts with a roughly 2,100 RPM radiator f
 
 **Monitor only** means RFlow will decline writes. Reasons include missing PWM access, conflicting names, an existing manual setting on Linux or a reserved header. Many laptops, USB hubs, embedded controllers, virtual machines and vendor-specific boards restrict access. Drivers can expose generic names or number fan and PWM channels differently. A matching number alone cannot confirm physical wiring. Never use an unidentified header or a pump.
 
-On Windows, board and graphics discovery can still work when CPU temperature is unavailable. For selected recognized chips without a board-specific temperature map, **Overview** labels common [ITE](https://github.com/torvalds/linux/blob/master/drivers/hwmon/it87.c) and [Nuvoton](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c) inputs by index. These inputs can be unconnected, duplicate another sensor or have unknown placement. They are for observation only. Automatic discovery never expands the supported set of writable outputs.
+On Windows, board and graphics discovery can still work when CPU temperature is unavailable. For selected chips without a board-specific temperature map, **Sensors** labels common [ITE](https://github.com/torvalds/linux/blob/master/drivers/hwmon/it87.c) and [Nuvoton](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c) inputs by index. These inputs can be unconnected, duplicate another sensor or have unknown placement. They are for observation only. Automatic discovery never expands the supported set of writable outputs.
 
 ### Windows
 
 On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. The default build uses the installed drivers directly. It needs no .NET runtime, PowerShell setup, extra monitoring application or background RFlow service. Recent releases carry RFlow’s own update signature. They have no Windows Authenticode certificate, so Windows may show an unknown publisher.
 
-1. Extract the ZIP into a trusted folder and open RFlow. **Sensor access** checks the [PawnIO driver](https://pawnio.eu/), the current app permissions and whether RFlow can open the device. You can continue with limited readings at any time before setup. If you finished the guide in an earlier build, use **Overview → Sensor access** when readings are limited, or reopen **Overview → Setup guide**.
+1. Extract the ZIP into a trusted folder and open RFlow. **Sensor access** checks the [PawnIO driver](https://pawnio.eu/), the current app permissions and whether RFlow can open the device. You can continue with limited readings. If you finished the guide in an earlier build, use **Sensors → Sensor access** when readings are limited, or reopen **Sensors → Setup guide**.
 2. If prompted, save or revert unsaved curve edits first. Choose **Reopen as administrator** and review the Windows prompt for your copy of RFlow. Approving reopens the entire app with administrator rights for this session and scans again. Canceling leaves the original window open. Using credentials for a different Windows account opens that account’s settings. There is no automatic permission prompt at normal launch.
 3. If PawnIO is missing, choose **Install PawnIO** to install the signed driver for all users on this computer. Other applications can also use this driver. RFlow downloads the [official 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) over HTTPS, verifies its size, pinned SHA-256 and Windows signature, then runs the [standard install command](https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/namazso/PawnIO/2.2.0/namazso.PawnIO.installer.yaml) without a second wizard. You can cancel the download before installation starts. RFlow does not install the unrestricted edition, replace an existing driver or restart Windows.
 4. RFlow rescans after setup. If a restart is requested, restart Windows when convenient. Use **Check again** after a manual install or repair. A working driver does not guarantee every sensor is exposed. Windows setup is separate from Linux hardware discovery and the optional sign-in task.
 5. To consider fan control, close competing controllers, use **Fan curve → Connect a fan** and compare readings with the firmware and your wiring. Scanning selects configuration devices and register banks but never changes fan settings. RFlow embeds the [signed hardware modules](vendor/pawnio).
 
-**Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories live sensors with PawnIO. Each F row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
+**Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. Use `.\RFlow.exe --sensors | Out-Host` for a single set of readings. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories fan headers with PawnIO. Each F row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
+
+On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
 
 The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. Gaming mode uses the hottest reading across the CPU and reporting adapters. If a selected temperature disappears, the worker ends the session and attempts to restore control.
 
@@ -183,7 +163,7 @@ These are candidate routes based on [published motherboard mappings](https://git
 
 The desktop app uses SDL2 and Cairo with a graphical session (X11 or Wayland as supported by SDL). On Debian or Ubuntu, install the runtime libraries with `sudo apt install libsdl2-2.0-0 libcairo2`. The binaries are built on Ubuntu 22.04 x64 and Ubuntu 24.04 ARM64. Build from source for older or different distributions if needed.
 
-Use `./rflow --list` for a read-only inventory without a display. The first line lists CPU and GPU sources. Each fan line lists a temporary index, device, RPM and reason for read-only access. A dash in the last field means eligible for manual confirmation. Indexes expire after each scan.
+Use `./rflow --sensors` for a single set of readings or `./rflow --list` for a read-only inventory. Neither requires a display. The inventory lists CPU and GPU sources first. Each fan line lists a temporary index, device, RPM and reason for read-only access. A dash in the last field means eligible for manual confirmation. Indexes expire after each scan.
 
 Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-interface.html) under `/sys/class/hwmon`. Real control requires read and write access to the selected device's `pwmN` and `pwmN_enable` files. Have the administrator grant access only to the verified channel using a device-specific rule. Keep the GUI unprivileged. Never grant global write access to sysfs. The adapter holds open device files to avoid following renumbered devices and requests an advisory lock before taking control. Existing manual modes and unknown control protocols are left alone.
 
@@ -198,7 +178,7 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 
 Every 500 ms the controller takes the median of three temperature readings and applies a seven-second exponential filter. It interpolates six curve points and limits changes to five percentage points per second going up and two going down. After an increase, it waits eight seconds before slowing down. A one-point deadband reduces small downward corrections.
 
-Raw heat overrides acoustic settings. These are fixed RFlow defaults, not hardware-specific limits. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Native Windows does the same for an Intel thermal target below 89°C. Other thresholds may be unavailable.
+Raw heat overrides acoustic settings. RFlow uses the same fixed thresholds across hardware. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Native Windows does the same for an Intel thermal target below 89°C. Other thresholds may be unavailable.
 
 | Raw temperature | Minimum requested duty |
 | --- | --- |
@@ -221,7 +201,7 @@ cargo run --release --example bench
 
 On Windows, `./Build.ps1` checks the pinned modules, runs all tests including a Rust pipe fixture, and produces the portable ZIP. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
 
-The controller, UI state and protocol are shared Rust code. One background thread supplies Overview and the CSV recorder. The dashboard retains at most 120 display samples per channel. Connecting a curve launches a separate copy of the executable for the control watchdog. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. No embedded browser or remote telemetry.
+Both platforms share the controller, UI state and protocol in Rust. A background thread supplies the latest sensor readings every half second. Connecting a fan launches a separate copy of the executable for the control watchdog. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. RFlow has no embedded browser or remote telemetry.
 
 ## License
 

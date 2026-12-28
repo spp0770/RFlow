@@ -4,19 +4,39 @@ use super::*;
 impl View<'_> {
     pub(super) fn editor(&mut self) {
         let (a, c) = (self.a, self.c);
-        c.text([32., 96., 171., 46.], "Fan curve", 28., FG, true, LEFT);
+        c.text(
+            [32., 96., 171., 46.],
+            if a.link.is_some() {
+                "Your fan"
+            } else {
+                "Fan curve"
+            },
+            28.,
+            FG,
+            true,
+            LEFT,
+        );
         if a.link.is_none() {
             self.button([206., 100., 176., 40.], a.header(), Pick, EDGE);
             c.line(&[[350., 118.], [355., 123.], [360., 118.]], 1.6, DIM);
             c.text(
                 [401., 100., 388., 40.],
-                "Editing only   ·   No fan selected",
+                "No fan selected",
                 15.,
-                GOLD,
-                true,
+                DIM,
+                false,
                 LEFT,
             );
-            self.button([819., 99., 189., 42.], "Connect a fan", Connect, DEEP);
+            self.button(
+                [819., 99., 189., 42.],
+                "Connect a fan",
+                if a.guide_available() {
+                    Connect
+                } else {
+                    Nothing
+                },
+                MINT,
+            );
         } else {
             c.text([204., 96., 454., 46.], a.header(), 19., FG, true, LEFT);
             c.text(
@@ -38,15 +58,19 @@ impl View<'_> {
         self.panel([32., 162., 626., 479.]);
         let curve = a.curve();
         c.text([56., 183., 181., 44.], "Fan speed", 19., FG, true, LEFT);
-        c.rect([264., 182., 370., 45.], 10., BG);
-        for (i, preset) in PRESETS.iter().enumerate() {
-            let b = [268. + 121. * i as f32, 186., 120., 37.];
-            self.choice(
-                b,
-                preset,
-                if a.active() { Nothing } else { Preset(i) },
-                curve == Curve::preset(i),
-            );
+        if a.link.is_some() && !a.active() {
+            c.rect([264., 182., 370., 45.], 10., BG);
+            for (i, preset) in PRESETS.iter().enumerate() {
+                let b = [268. + 121. * i as f32, 186., 120., 37.];
+                self.choice(b, preset, Preset(i), curve == Curve::preset(i));
+            }
+        } else {
+            let name = PRESETS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| curve == Curve::preset(*i))
+                .map_or("Custom", |(_, name)| *name);
+            c.text([401., 183., 229., 44.], name, 16., MINT, true, RIGHT);
         }
         c.text(
             [56., 237., 580., 30.],
@@ -93,7 +117,7 @@ impl View<'_> {
         points[6..].copy_from_slice(&[[x + w, y], [x + w, y + h], [x, y + h]]);
         c.area(&points, y, y + h);
         c.line(&points[..7], 3., MINT);
-        if let Some(r) = a.history.back() {
+        if let Some(r) = a.latest {
             let t = r.filtered.clamp(30., 90.);
             let [u, v] = xy(t, curve.duty_at(t));
             for i in (0..=((y + h - v) / 7.) as i32).rev() {
@@ -163,50 +187,99 @@ impl View<'_> {
             );
         }
         self.panel([674., 162., 334., 479.]);
-        if a.link.is_some() {
-            c.rect([695., 182., 292., 45.], 10., BG);
-            self.choice(
-                [699., 186., 141., 37.],
-                "Readings",
-                Smoothing(false),
-                !a.smoothing,
-            );
-            self.choice(
-                [842., 186., 141., 37.],
-                "Smoothing",
-                Smoothing(true),
-                a.smoothing,
-            );
-        } else {
-            c.text([698., 180., 290., 38.], "Smoothing", 19., FG, true, LEFT);
-            c.text(
-                [698., 215., 298., 26.],
-                "Reduces noise from short heat spikes.",
-                14.,
-                DIM,
-                false,
-                LEFT,
-            );
-        }
-        if let Some(link) = a.link.as_ref().filter(|_| !a.smoothing) {
+        c.rect([695., 182., 292., 45.], 10., BG);
+        self.choice(
+            [699., 186., 141., 37.],
+            if a.link.is_some() {
+                "Readings"
+            } else {
+                "Presets"
+            },
+            Smoothing(false),
+            !a.smoothing,
+        );
+        self.choice(
+            [842., 186., 141., 37.],
+            "Smoothing",
+            Smoothing(true),
+            a.smoothing,
+        );
+        if a.smoothing {
+            self.response();
+        } else if let Some(link) = &a.link {
             self.readings(link.gaming);
         } else {
-            self.response();
+            self.presets();
         }
         self.controls();
     }
 
+    fn presets(&mut self) {
+        let c = self.c;
+        for (i, caption) in [
+            "Filters out short heat spikes.",
+            "Builds speed steadily.",
+            "Speeds up sooner.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let action = Preset(i);
+            let on = self.a.curve() == Curve::preset(i);
+            let y = 247. + i as f32 * 94.;
+            let b = [695., y, 292., 83.];
+            let color = [MINT, BLUE, GOLD][i];
+            let bg = if on {
+                DEEP
+            } else if action == self.a.hover {
+                LIT
+            } else {
+                EDGE
+            };
+            c.rect(b, 12., bg);
+            c.dot([717., y + 26.], 7., if on { MINT } else { FAINT });
+            c.dot([717., y + 26.], 5.5, bg);
+            if on {
+                c.dot([717., y + 26.], 3.7, MINT);
+            }
+            c.text([735., y + 12., 156., 28.], PRESETS[i], 17., FG, true, LEFT);
+            c.text([712., y + 43., 263., 26.], caption, 14., DIM, false, LEFT);
+            let pts = Curve::preset(i)
+                .points
+                .map(|[t, d]| [908. + (t - 30) as f32, y + 37. - (d - 40) as f32 * 0.36]);
+            c.line(&pts, 2., color);
+            self.zones.push((b, action));
+        }
+        c.text([698., 541., 288., 31.], "Smoothing", 15., FG, true, LEFT);
+        c.text(
+            [698., 573., 290., 27.],
+            "Use it to limit sudden changes in",
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        c.text(
+            [698., 597., 290., 27.],
+            "fan speed when temperatures jump.",
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+    }
+
     fn readings(&self, gaming: bool) {
         let (a, c) = (self.a, self.c);
-        let r = a.history.back().copied().unwrap_or_default();
+        let r = a.latest.unwrap_or_default();
         let temp = |v: f32| {
-            if a.history.is_empty() {
+            if a.latest.is_none() {
                 "—".to_string()
             } else {
                 format!("{v:.1}°C")
             }
         };
-        let speed = if a.history.is_empty() || a.active() && a.applied == 0 {
+        let speed = if a.latest.is_none() || a.active() && a.applied == 0 {
             "—".into()
         } else if a.active() {
             format!("{}%", a.applied)
@@ -239,35 +312,10 @@ impl View<'_> {
             c.text([719., y, 174., 36.], name, 15., DIM, false, LEFT);
             c.text([888., y, 96., 36.], &value, 19., col, true, RIGHT);
         }
-        let [x, y, w, h] = [703., 390., 276., 96.];
-        for j in 0..=2 {
-            let v = y + h * j as f32 / 2.;
-            c.line(&[[x, v], [x + w, v]], 1., LINE);
-        }
-        let mut points = [[0.; 2]; SAMPLES];
-        for (k, col) in [GOLD, BLUE, MINT].into_iter().enumerate() {
-            for (j, s) in a.history.iter().enumerate() {
-                let u = (SAMPLES - a.history.len() + j) as f32 / (SAMPLES - 1) as f32;
-                let v = [s.raw, s.filtered, s.duty][k];
-                points[j] = [x + w * u, y + h * (1. - ((v - 30.) / 70.).clamp(0., 1.))];
-            }
-            let trace = &points[..a.history.len()];
-            c.line(trace, 1.9, col);
-            if let Some(&p) = trace.last() {
-                c.dot(p, 3., col);
-            }
-        }
+        c.rect([698., 389., 286., 133.], 14., DEEP);
+        c.logo(751., 455., 30., MINT);
         c.text(
-            [697., 493., 145., 26.],
-            "60 seconds ago",
-            13.,
-            FAINT,
-            false,
-            LEFT,
-        );
-        c.text([855., 493., 130., 26.], "Now", 13., FAINT, false, RIGHT);
-        c.text(
-            [696., 531., 166., 34.],
+            [802., 407., 171., 34.],
             "Measured speed",
             14.,
             DIM,
@@ -279,7 +327,7 @@ impl View<'_> {
         } else {
             format!("{} RPM", a.rpm)
         };
-        c.text([848., 531., 139., 34.], &rpm, 17., FG, true, RIGHT);
+        c.text([801., 440., 180., 54.], &rpm, 26., MINT, true, LEFT);
         c.text(
             [696., 571., 290., 36.],
             if r.guard {
@@ -367,7 +415,7 @@ impl View<'_> {
         } else if a.dirty() {
             "You have unsaved changes."
         } else {
-            "Saving a profile won’t change fan speeds. Connect a fan to see its readings."
+            "Connect a fan when you’re ready. You’ll confirm before its speed changes."
         };
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]
@@ -439,7 +487,12 @@ impl View<'_> {
                 if a.dirty() { Revert } else { Nothing },
                 EDGE,
             );
-            self.button([841., 685., 167., 43.], "Save profile", Save, MINT);
+            self.button(
+                [841., 685., 167., 43.],
+                "Save profile",
+                Save,
+                if a.dirty() { MINT } else { EDGE },
+            );
         }
     }
 }
