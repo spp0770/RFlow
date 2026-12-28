@@ -426,6 +426,36 @@ mod tests {
     #[test]
     #[cfg(windows)]
     #[ignore = "Uses only the mock executable compiled by Build.ps1"]
+    fn gaming_selection_cannot_arm_a_monitor_only_output() {
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
+        let mut a = App::new();
+        a.scan = Some(link::Scan::spawn(fake).unwrap());
+        a.modal = Modal::Devices;
+        while !a.scan.as_ref().unwrap().ready {
+            a.tick();
+            thread::sleep(Duration::from_millis(10));
+        }
+        a.action(Action::Monitor);
+        assert!(a.link.is_none(), "No automatic fan selection");
+        a.action(Action::Fan(1));
+        a.action(Action::Mode(true));
+        a.action(Action::Monitor);
+        while a.history.len() < 3 {
+            thread::sleep(Duration::from_millis(20));
+            a.live_tick().unwrap();
+        }
+        assert_eq!(a.header(), "GPU fan");
+        assert_eq!(a.ctl.reading.raw, 79.);
+        assert!(a.link.as_ref().unwrap().gaming);
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        assert!(!a.active());
+        a.stop();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Uses only the mock executable compiled by Build.ps1"]
     fn full_session_with_fake_fan() {
         let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
         let mut a = App::new();

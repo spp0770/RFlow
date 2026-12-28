@@ -65,24 +65,14 @@ pub fn run(smoke: bool) -> Result<(), String> {
         (WIDTH * scale).round() as u32,
         (HEIGHT * scale).round() as u32,
     );
-    let window = video
+    let mut window = video
         .window("RFlow", w, h)
         .position_centered()
         .build()
         .map_err(|e| e.to_string())?;
-    let mut canvas = window
-        .into_canvas()
-        .software()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let factory = canvas.texture_creator();
-    let mut texture = factory
-        .create_texture_streaming(PixelFormatEnum::ARGB8888, w, h)
-        .map_err(|e| e.to_string())?;
-    let surface =
+    let mut surface =
         ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
-    let c = Canvas(Context::new(&surface).map_err(|e| e.to_string())?);
-    c.0.scale(scale as f64, scale as f64);
+    let pitch = surface.stride() as u32;
     let mut app = App::new();
     let mut events = sdl.event_pump()?;
     let mut deadline = Instant::now() + Duration::from_millis(500);
@@ -91,25 +81,32 @@ pub fn run(smoke: bool) -> Result<(), String> {
     let pos = |x: i32, y: i32| [x as f32 / scale, y as f32 / scale];
     loop {
         if redraw && !hidden {
+            let c = Canvas(Context::new(&surface).map_err(|e| e.to_string())?);
+            c.0.scale(scale as f64, scale as f64);
             view::draw(&mut app, &c);
-            let mut ok = Ok(());
-            surface
-                .with_data(|bytes| {
-                    ok = texture
-                        .update(None, bytes, surface.stride() as usize)
-                        .map_err(|e| e.to_string());
-                })
-                .map_err(|e| e.to_string())?;
-            ok?;
-            canvas.copy(&texture, None, None)?;
-            canvas.present();
+            drop(c);
+            // A direct software blit avoids the renderer's SDL 2.28 surface APIs.
+            let mut bytes = surface.data().map_err(|e| e.to_string())?;
+            let frame = sdl2::surface::Surface::from_data(
+                &mut bytes,
+                w,
+                h,
+                pitch,
+                PixelFormatEnum::ARGB8888,
+            )?;
+            let mut screen = window.surface(&events)?;
+            frame.blit(None, &mut screen, None)?;
+            screen.update_window()?;
             redraw = false;
             if smoke {
+                if app.modal == Modal::Setup {
+                    if app.hit([280., 540.]) != Action::Cancel {
+                        return Err("Missing setup dialog".into());
+                    }
+                    break;
+                }
                 if app.hit([900., 35.]) != Action::Connect {
                     return Err("Missing connection button".into());
-                }
-                if app.modal == Modal::Setup {
-                    break;
                 }
                 app.action(Action::Connect);
                 redraw = true;
@@ -186,7 +183,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 redraw = true;
             }
             if hidden && app.modal == Modal::Error {
-                canvas.window_mut().restore();
+                window.restore();
             }
             deadline = Instant::now() + Duration::from_millis(500);
         }

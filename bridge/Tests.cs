@@ -71,10 +71,13 @@ internal static class Tests
             var fan = new FakeFan();
             Console.WriteLine("T\tTest CPU\tTest GPU");
             Console.WriteLine("F\t0\tTest fan\t900\t-");
+            Console.WriteLine("F\t1\tGPU fan\t900\tGPU fan is monitor only.");
             Console.WriteLine("READY");
-            Check(Console.ReadLine()=="OPEN 0 0", "Unexpected pairing");
+            string selection = Console.ReadLine();
+            if (selection == "OPEN 1 1") { fan.MonitorOnly = true; fan.Temp = 79; }
+            else Check(selection == "OPEN 0 0", "Unexpected pairing");
             Adapter.Serve(fan, Console.ReadLine, Console.WriteLine, 2200);
-            Check(fan.Restores == 1, "Restore missing");
+            Check(fan.Restores == (fan.MonitorOnly ? 0 : 1), "Unexpected restore count");
             Console.WriteLine("DONE");
             return;
         }
