@@ -186,7 +186,10 @@ fn busy(last: &mut Option<(u64, u64)>) -> Option<f64> {
     let (t0, i0) = last.replace((total, idle))?;
     let dt = total.checked_sub(t0)?;
     let used = dt.checked_sub(idle.checked_sub(i0)?)?;
-    (dt > 0).then(|| 100. * used as f64 / dt as f64)
+    if dt == 0 {
+        return None;
+    }
+    Some(100. * used as f64 / dt as f64)
 }
 
 impl Sensors for Trace {
