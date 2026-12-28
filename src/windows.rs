@@ -121,6 +121,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
 
 fn show(hwnd: HWND) {
     APP.with_borrow_mut(|a| {
+        a.updates.hidden = false;
         a.hub.live.pause(false);
         // A monitor-only tray launch still owes the user their walkthrough.
         // Existing dialogs and a running fan controller take precedence.
@@ -346,7 +347,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_SYSCOMMAND if wp as u32 & 0xfff0 == SC_MINIMIZE => {
                 if tray(hwnd, NIM_ADD) {
                     ShowWindow(hwnd, SW_HIDE);
-                    APP.with_borrow(|a| a.hub.live.pause(true));
+                    APP.with_borrow_mut(|a| {
+                        a.updates.hidden = true;
+                        a.hub.live.pause(true);
+                    });
                     if APP.with_borrow(|a| {
                         a.link.is_none()
                             && a.startup.job.is_none()
@@ -389,15 +393,18 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 _ => {}
             },
             WM_POWERBROADCAST if wp as u32 == PBT_APMSUSPEND => {
+                APP.with_borrow_mut(|a| a.updates.cancel_restart());
                 stop(hwnd, false);
                 return 1;
             }
             WM_QUERYENDSESSION => {
+                APP.with_borrow_mut(|a| a.updates.cancel_restart());
                 stop(hwnd, false);
                 return 1;
             }
             WM_CLOSE => {
-                if APP.with_borrow(|a| {
+                if APP.with_borrow_mut(|a| {
+                    a.updates.cancel_restart();
                     a.access.cancel();
                     a.startup.job.is_some() || a.access.busy() || a.updates.installing()
                 }) {
@@ -481,9 +488,11 @@ pub fn run(setup: Option<crate::access::Origin>) {
             let resume = std::env::args_os()
                 .nth(1)
                 .is_some_and(|s| s == "--resume-cpu");
-            let tray_start = resume || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
+            let show = resume && std::env::args_os().nth(2).is_some_and(|s| s == "--show");
+            let tray_start =
+                resume && !show || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
             let minimize = APP.with_borrow_mut(|a| {
-                a.initialize(!tray_start && setup.is_none());
+                a.initialize(!tray_start && !resume && setup.is_none());
                 if let Err(e) = crate::startup::initialize(a, resume) {
                     a.error(e);
                     return false;
@@ -495,7 +504,10 @@ pub fn run(setup: Option<crate::access::Origin>) {
                 tray_start
             });
             if minimize && tray(hwnd, NIM_ADD) {
-                APP.with_borrow(|a| a.hub.live.pause(true));
+                APP.with_borrow_mut(|a| {
+                    a.updates.hidden = true;
+                    a.hub.live.pause(true);
+                });
             } else {
                 ShowWindow(hwnd, SW_SHOWNORMAL);
                 if IsWindowVisible(hwnd) == 0 {

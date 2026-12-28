@@ -158,7 +158,8 @@ fn fan_editor_and_sensor_navigation() {
         assert_eq!(a.hit([550., 450.]), Action::Nothing);
         a.updates.installed_for_test();
         render(&mut a, "update-signin");
-        assert_eq!(a.hit([697., 450.]), Action::Nothing);
+        assert_eq!(a.hit([697., 450.]), Action::RestartUpdated);
+        assert!(!a.resumable());
         a.startup.mode = crate::startup::Mode::Off;
         a.machine.admin = false;
         render(&mut a, "update-installed");

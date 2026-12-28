@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers the two-tab interface in v0.8.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.8.5. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -91,7 +91,11 @@ A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disa
 
 Choose **Check for updates** at the top right of either tab. When GitHub has a newer build for your computer, including a preview, choose **Update now**. RFlow downloads the archive, checks its SHA-256 digest and replaces the app. You keep your settings and saved curves. Updates run only when requested. Versions through 0.8.2 need one manual upgrade to a build with this button.
 
-Save any edits first. Choose **Restart now** when RFlow is idle, or keep using the current version until you reopen the app. Updating leaves a running curve active. RFlow keeps the previous executable alongside the new one.
+Starting with v0.8.5, **Update now** restarts RFlow automatically after it installs the update. You can stay signed in to Windows. Save edits and use **Restore & stop** for a manually controlled fan first. Monitoring opens in read-only mode. If you quit during the download, RFlow finishes installing and stays closed. If the restart fails, use **Retry restart** or reopen the app. RFlow keeps the previous executable alongside the new one.
+
+**Updating from v0.8.3 or v0.8.4?** The older updater may still ask you to wait until sign-in. Once it says the update is installed, close and reopen RFlow once. You don’t need to restart Windows.
+
+If the approved CPU_FAN sign-in controller performs the update, it returns control to the motherboard before restarting. The new copy repeats the checks described below before resuming the saved curve. A separate dashboard never starts fan control on its own. Elevated portable copies without a protected startup image reopen through the Windows desktop and may need sensor access again.
 
 After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older CPU_FAN copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
 

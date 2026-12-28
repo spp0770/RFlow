@@ -1,9 +1,12 @@
 //! Windows logon is opt-in. The elevated task runs a protected copy, never
 //! an executable or a script in Downloads, AppData or another writable path.
+mod desktop;
+mod relaunch;
 mod replace;
 mod signature;
 mod sync;
 mod update;
+pub use relaunch::Restart;
 pub use sync::{sync_at_logon, update_executable, verified_release};
 pub use update::{install_update, startup_is_older, sync_startup, update_startup};
 
@@ -387,6 +390,34 @@ fn report(dir: &Path, text: &str) {
     );
 }
 impl Guard {
+    // A configured task alone does not mean this window owns CPU_FAN.
+    // Only the verified sign-in controller may request a guarded restart.
+    pub fn can_resume(&self, a: &App) -> bool {
+        a.startup.mode == Mode::Cpu
+            && a.machine.admin
+            && self.response
+            && self.armed.is_some()
+            && self.binding.curve == a.curve()
+            && self.binding.slot == a.profiles.selected
+            && a.applied >= 42
+            && a.link
+                .as_ref()
+                .is_some_and(|l| l.armed && !l.gaming && l.fan.name == FAN)
+    }
+
+    pub fn check_restart(&self, a: &App) -> bool {
+        self.can_resume(a)
+            && std::env::args_os()
+                .nth(1)
+                .is_some_and(|s| s == "--resume-cpu")
+            && self.binding.check(a).is_ok()
+            && fs::read(self.dir.join("resume.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Binding>(&b).ok())
+                .as_ref()
+                == Some(&self.binding)
+    }
+
     pub fn note(&self, text: &str) {
         report(&self.dir, text)
     }

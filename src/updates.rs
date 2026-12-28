@@ -8,6 +8,20 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::thread::{Builder, JoinHandle};
 
+#[cfg(windows)]
+use crate::startup::Restart;
+#[cfg(target_os = "linux")]
+pub(crate) struct Restart(PathBuf);
+#[cfg(target_os = "linux")]
+impl Restart {
+    fn launch(self) -> Result<()> {
+        std::process::Command::new(self.0)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Update installed. RFlow couldn’t restart. Please try again.")
+    }
+}
+
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LIMIT: usize = 512 * 1024;
 const NETWORK: &str = "Couldn’t reach GitHub. Try again later.";
@@ -19,7 +33,11 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub struct State {
     task: Option<JoinHandle<Result<Option<Update>>>>,
     installer: Option<JoinHandle<Result<PathBuf>>>,
-    installed: Option<PathBuf>,
+    installed: Option<(PathBuf, [u32; 3])>,
+    restarting: Option<JoinHandle<Result<()>>>,
+    auto_restart: bool,
+    #[cfg(windows)]
+    pub hidden: bool,
     pub reopening: bool,
     failed: bool,
     update: Option<Update>,
@@ -50,7 +68,7 @@ impl State {
     }
 
     pub fn installing(&self) -> bool {
-        self.installer.is_some()
+        self.installer.is_some() || self.restarting.is_some()
     }
     pub fn installed(&self) -> bool {
         self.installed.is_some()
@@ -71,13 +89,18 @@ impl State {
     }
 
     pub fn install(&mut self) {
+        self.start_install(install);
+    }
+
+    fn start_install(&mut self, work: impl FnOnce(Update) -> Result<PathBuf> + Send + 'static) {
         let Some(update) = self.update.filter(|_| self.can_install()) else {
             return;
         };
         self.failed = false;
+        self.auto_restart = !self.startup_only();
         self.installer = Builder::new()
             .name("RFlow update".into())
-            .spawn(move || install(update))
+            .spawn(move || work(update))
             .ok();
         self.message = if self.installing() {
             format!("Updating to RFlow {}…", update.tag())
@@ -87,23 +110,47 @@ impl State {
         };
     }
 
-    pub fn reopen(&mut self) {
-        let Some(path) = self.installed.as_ref() else {
-            return;
-        };
-        if self.reopening {
-            return;
-        }
-        // A portable directory is not a trusted elevated launch location.
+    pub fn restarting(&self) -> bool {
+        self.restarting.is_some() || self.reopening
+    }
+
+    pub fn cancel_restart(&mut self) {
+        self.auto_restart = false;
+    }
+
+    pub fn take_restart(&mut self) -> bool {
+        self.installed() && std::mem::take(&mut self.auto_restart)
+    }
+
+    pub fn prepare_restart(&self, resume: bool) -> Result<Restart> {
+        let (path, version) = self.installed.as_ref().ok_or(INVALID)?;
         #[cfg(windows)]
-        if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 } {
+        {
+            Restart::prepare(path, *version, resume, self.hidden)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (version, resume);
+            Ok(Restart(path.clone()))
+        }
+    }
+
+    pub fn restart_error(&mut self, message: &'static str) {
+        self.failed = true;
+        self.message = message.into();
+    }
+
+    pub fn reopen(&mut self, plan: Restart) {
+        if self.restarting() {
             return;
         }
-        if std::process::Command::new(path).spawn().is_ok() {
-            self.reopening = true;
-        } else {
-            self.failed = true;
-            self.message = "Update installed. Please reopen RFlow manually.".into();
+        self.failed = false;
+        match Builder::new()
+            .name("RFlow restart".into())
+            .spawn(move || plan.launch())
+        {
+            Ok(worker) => self.restarting = Some(worker),
+            Err(_) => self.restart_error("Update installed. Please reopen RFlow."),
         }
     }
 
@@ -117,7 +164,7 @@ impl State {
     #[cfg(test)]
     pub fn installed_for_test(&mut self) {
         self.update = None;
-        self.installed = Some(PathBuf::new());
+        self.installed = Some((PathBuf::new(), [0, 9, 0]));
         self.message = "RFlow v0.9.0 is installed.".into();
     }
 
@@ -142,6 +189,16 @@ impl State {
                 return true;
             }
         }
+        if let Some(job) = self.restarting.take_if(|job| job.is_finished()) {
+            match job
+                .join()
+                .unwrap_or(Err("Update installed. Please reopen RFlow."))
+            {
+                Ok(()) => self.reopening = true,
+                Err(message) => self.restart_error(message),
+            }
+            return true;
+        }
         if let Some(job) = self.installer.take_if(|job| job.is_finished()) {
             self.message = match job
                 .join()
@@ -150,15 +207,16 @@ impl State {
                 Ok(_) if self.startup_only() => {
                     self.failed = false;
                     self.update = None;
-                    format!("Windows will start RFlow v{CURRENT} at your next sign-in.")
+                    format!("Windows startup now uses RFlow v{CURRENT}.")
                 }
                 Ok(path) => {
                     self.failed = false;
-                    self.installed = Some(path);
-                    let tag = self.update.take().map(|u| u.tag()).unwrap_or_default();
-                    format!("RFlow {tag} is installed.")
+                    let update = self.update.take().expect("installed a selected release");
+                    self.installed = Some((path, update.version));
+                    format!("RFlow {} is installed.", update.tag())
                 }
                 Err(e) => {
+                    self.auto_restart = false;
                     self.failed = true;
                     e.into()
                 }
@@ -636,10 +694,74 @@ mod tests {
     }
 
     #[test]
+    fn automatic_restart_is_requested_once_and_quit_wins() {
+        for cancel in [false, true] {
+            let mut state = State::default();
+            state.offer_for_test();
+            state.start_install(|_| Ok("installed".into()));
+            if cancel {
+                state.cancel_restart();
+            }
+            while state.busy() {
+                state.poll();
+                std::thread::yield_now();
+            }
+            assert!(state.installed());
+            assert_eq!(state.take_restart(), !cancel);
+            assert!(!state.take_restart());
+            assert!(!state.reopening);
+        }
+    }
+
+    #[test]
+    fn dashboard_rechecks_edits_and_never_loops_on_a_failed_restart() {
+        use crate::app::{App, Modal};
+        for edit in [true, false] {
+            let mut app = App::new();
+            let original = app.profiles;
+            app.modal = Modal::Updates;
+            app.updates.offer_for_test();
+            // An empty path cannot launch anything. Reach the real failure
+            // path only if the editor is still safe to leave.
+            app.updates.start_install(|_| Ok(PathBuf::new()));
+            if edit {
+                app.profiles.selected = (app.profiles.selected + 1) % rflow::CHANNELS.len();
+            }
+            while app.updates.busy() {
+                app.refresh();
+                std::thread::yield_now();
+            }
+            assert!(app.updates.installed());
+            assert_eq!(app.updates.failed(), !edit);
+            assert!(!app.updates.reopening);
+            app.profiles = original;
+            app.refresh();
+            assert!(!app.updates.restarting());
+            assert_eq!(app.updates.failed(), !edit);
+        }
+    }
+
+    #[test]
+    fn successful_handoff_closes_the_old_app_only_after_launch() {
+        let mut state = State::default();
+        state.installed_for_test();
+        let (send, recv) = std::sync::mpsc::channel();
+        state.restarting = Some(std::thread::spawn(move || recv.recv().unwrap()));
+        assert!(state.installing() && state.restarting() && !state.reopening);
+        assert!(!state.poll());
+        send.send(Ok(())).unwrap();
+        while state.busy() {
+            state.poll();
+            std::thread::yield_now();
+        }
+        assert!(state.reopening && !state.failed());
+    }
+
+    #[test]
     fn install_failure_is_retryable_and_success_prevents_double_install() {
         let mut state = State::default();
         state.offer_for_test();
-        state.installer = Some(std::thread::spawn(|| Err("Download failed")));
+        state.start_install(|_| Err("Download failed"));
         state.check();
         state.install();
         assert!(state.installing() && !state.can_install() && state.task.is_none());
@@ -648,8 +770,9 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(state.can_install() && state.failed());
+        assert!(!state.take_restart());
         assert_eq!(state.message(), "Download failed");
-        state.installer = Some(std::thread::spawn(|| Ok(PathBuf::from("installed"))));
+        state.start_install(|_| Ok(PathBuf::from("installed")));
         while state.busy() {
             state.poll();
             std::thread::yield_now();
@@ -679,12 +802,13 @@ mod tests {
         }
         assert!(state.startup_only() && state.can_install());
         assert!(state.message().contains("older copy"));
-        state.installer = Some(std::thread::spawn(|| Ok(PathBuf::from("installed"))));
+        state.start_install(|_| Ok(PathBuf::from("installed")));
         while state.busy() {
             state.poll();
             std::thread::yield_now();
         }
-        assert!(state.message().contains("next sign-in"));
+        assert!(state.message().contains("Windows startup now uses"));
+        assert!(!state.take_restart());
         assert!(!state.installed() && !state.available() && !state.reopening);
     }
 

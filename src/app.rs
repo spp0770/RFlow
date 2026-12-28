@@ -209,27 +209,71 @@ impl App {
                 return Some("Finish sensor setup first.");
             }
         }
+        if self.active() && !self.resumable() {
+            return Some("Choose Restore & stop before updating a manually controlled fan.");
+        }
         None
     }
 
-    pub fn restart_blocker(&self) -> Option<&'static str> {
-        if let Some(reason) = self.update_blocker() {
-            return Some(reason);
-        }
+    pub fn resumable(&self) -> bool {
         #[cfg(windows)]
-        if self.startup.mode == crate::startup::Mode::Cpu && (self.active() || self.machine.admin) {
-            return Some("Your new version will start the next time you sign in to Windows.");
+        {
+            self.startup
+                .guard
+                .as_ref()
+                .is_some_and(|guard| guard.can_resume(self))
         }
-        if self.active() {
-            return Some("Fan control stays on. Use the update next time you open RFlow.");
+        #[cfg(target_os = "linux")]
+        {
+            false
         }
+    }
+
+    pub fn restart_blocker(&self) -> Option<&'static str> {
+        self.update_blocker()
+    }
+
+    fn restart_updated(&mut self) {
+        if self.updates.busy()
+            || self.updates.reopening
+            || !matches!(self.modal, Modal::None | Modal::Updates)
+            || self.restart_blocker().is_some()
+        {
+            return;
+        }
+        let resume = self.resumable();
+        #[cfg(windows)]
+        if resume
+            && !self
+                .startup
+                .guard
+                .as_ref()
+                .is_some_and(|guard| guard.check_restart(self))
+        {
+            self.updates
+                .restart_error("CPU_FAN settings changed. Restore & stop before restarting.");
+            self.modal = Modal::Updates;
+            return;
+        }
+        // Verify the exact replacement while the original controller still
+        // owns the fan. Do not start a child unless STOP was acknowledged.
+        let plan = match self.updates.prepare_restart(resume) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.updates.restart_error(error);
+                self.modal = Modal::Updates;
+                return;
+            }
+        };
         if self.link.is_some() {
-            return Some("Disconnect the fan on the Fan curve tab before restarting.");
+            self.stop();
+            if self.modal == Modal::Error {
+                return;
+            }
         }
-        if cfg!(windows) && self.machine.admin {
-            return Some("Close RFlow and open it again to use the new version.");
-        }
-        None
+        self.modal = Modal::Updates;
+        self.zones.clear();
+        self.updates.reopen(plan);
     }
 
     pub fn can_view_release(&self) -> bool {
@@ -300,6 +344,15 @@ impl App {
         let updating = updating || self.access.busy() || self.startup.job.is_some();
         self.tick();
         let update_finished = self.updates.poll();
+        if self.updates.take_restart() {
+            self.restart_updated();
+        } else if update_finished
+            && self.updates.installed()
+            && self.updates.failed()
+            && self.modal == Modal::None
+        {
+            self.modal = Modal::Updates;
+        }
         let l = &self.hub.live;
         let status = (l.ready(), l.stale(), !l.error.is_empty());
         let changed = self.stream_status != status;
@@ -394,7 +447,7 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
-        if self.updates.reopening && act != Disconnect {
+        if self.updates.restarting() && act != Disconnect {
             return;
         }
         // Closing the update panel must never cancel a startup check, clear
@@ -409,13 +462,7 @@ impl App {
                 InstallUpdate if self.updates.can_install() && self.update_blocker().is_none() => {
                     self.updates.install()
                 }
-                RestartUpdated
-                    if self.updates.installed()
-                        && !self.updates.busy()
-                        && self.restart_blocker().is_none() =>
-                {
-                    self.updates.reopen()
-                }
+                RestartUpdated if self.updates.installed() => self.restart_updated(),
                 OpenRelease if self.can_view_release() => self.updates.open_release(),
                 _ => return,
             }
@@ -743,7 +790,7 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn update_waits_for_windows_setup_and_never_relaunches_elevated() {
+    fn admin_dashboard_with_startup_can_restart_without_requesting_fan_control() {
         let mut a = App::new();
         a.updates.offer_for_test();
         a.action(Action::Updates);
@@ -756,10 +803,15 @@ mod tests {
         assert!(a.update_blocker().is_none());
         a.machine.admin = true;
         assert!(!a.can_view_release());
+        a.startup.mode = crate::startup::Mode::Cpu;
         a.updates.installed_for_test();
-        assert!(a.restart_blocker().is_some());
+        assert!(a.restart_blocker().is_none());
+        assert!(!a.resumable());
         a.action(Action::RestartUpdated);
-        assert!(!a.updates.reopening && !a.updates.failed());
+        assert!(
+            !a.updates.reopening && a.updates.failed(),
+            "missing image must not launch"
+        );
     }
 
     #[test]
@@ -906,7 +958,7 @@ mod tests {
         a.action(Action::Updates);
         assert!(a.active() && a.modal == Modal::Updates);
         a.updates.offer_for_test();
-        assert!(a.update_blocker().is_none());
+        assert!(a.update_blocker().is_some());
         a.updates.installed_for_test();
         assert!(a.restart_blocker().is_some());
         wait(&mut a);

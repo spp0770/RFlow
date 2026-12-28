@@ -90,6 +90,25 @@ fn startup_waits_for_idle_and_checks_the_response() {
         applied: 85,
     };
     assert!(guard.update(&mut link, &s, curve, &mut ctl).is_err());
+    // A configured task and a matching fan name alone never authorize
+    // an automatic takeover. Require a live, verified controller.
+    let mut app = App::new();
+    app.machine.admin = true;
+    app.startup.mode = Mode::Cpu;
+    app.profiles.selected = 0;
+    app.profiles.curves[0] = curve;
+    app.applied = 50;
+    app.link = Some(link);
+    assert!(!guard.can_resume(&app));
+    guard.response = true;
+    assert!(guard.can_resume(&app));
+    assert!(!guard.check_restart(&app)); // not launched by the protected task
+    app.startup.mode = Mode::Off;
+    assert!(!guard.can_resume(&app));
+    app.startup.mode = Mode::Cpu;
+    app.profiles.selected = 1;
+    assert!(!guard.can_resume(&app));
+    let link = app.link.take().unwrap();
     link.stop().unwrap();
     fs::remove_file(dir.join("session.txt")).unwrap();
     fs::remove_dir(dir).unwrap();

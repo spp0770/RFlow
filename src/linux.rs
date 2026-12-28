@@ -175,6 +175,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     win_event: WindowEvent::Close,
                     ..
                 } => {
+                    app.updates.cancel_restart();
                     closing = true;
                 }
                 Event::Window {

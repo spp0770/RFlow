@@ -379,11 +379,11 @@ impl View<'_> {
         );
 
         let mut detail = if a.active() {
-            "Close keeps fan control on. Esc restores the previous fan setting."
+            "Esc restores the previous fan setting."
         } else {
             ""
         };
-        let (button, action, note) = if updates.reopening {
+        let (button, action, note) = if updates.restarting() {
             ("Restarting…", Nothing, "Opening the new version of RFlow.")
         } else if updates.installed() {
             let reason = a.restart_blocker();
@@ -401,14 +401,18 @@ impl View<'_> {
                 reason.unwrap_or(if updates.failed() {
                     "You can also quit RFlow and open it again later."
                 } else {
-                    "Restart RFlow now or use the update next time you open it."
+                    "Restart RFlow to finish. Windows can stay open."
                 }),
             )
         } else if updates.installing() {
             (
                 "Updating…",
                 Nothing,
-                "You can close this panel while the update finishes.",
+                if updates.startup_only() {
+                    "Updating the Windows startup copy."
+                } else {
+                    "RFlow will restart automatically when the update finishes."
+                },
             )
         } else if updates.busy() {
             (
@@ -420,16 +424,18 @@ impl View<'_> {
             let reason = a.update_blocker();
             let note = if updates.failed() {
                 "Retry the download or check GitHub for a newer release."
-            } else if a.active() {
-                "The update takes effect the next time you open RFlow."
+            } else if a.resumable() {
+                detail = "RFlow will recheck CPU_FAN before resuming your curve.";
+                "RFlow will return control to the motherboard and restart."
             } else {
-                "Your saved curves stay in place. Restart RFlow when you’re ready."
+                "RFlow will restart automatically. Your saved curves stay in place."
             };
             #[cfg(windows)]
             let note = if updates.startup_only() {
                 "Use this version at sign-in. Your saved CPU_FAN curve stays in place."
             } else if a.startup.mode == crate::startup::Mode::Cpu && !a.machine.admin {
-                "Windows may ask for administrator access to update CPU_FAN startup."
+                detail = "Windows may ask for permission to update CPU_FAN startup.";
+                note
             } else {
                 note
             };
