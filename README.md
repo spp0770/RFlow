@@ -4,11 +4,15 @@ A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds
 
 [Install RFlow](https://spp0770.github.io/RFlow/) · [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
-## Package managers
+## Get RFlow
 
-### Windows
+### Windows x64
 
-[WinGet submission #519693](https://github.com/microsoft/winget-pkgs/pull/519693) is under review. The requested command is `winget install RFlow`. Until **spp0770.RFlow** appears in the public catalog, use the [PowerShell installer](#install-with-one-command) or [download the ZIP](https://github.com/spp0770/RFlow/releases/download/v0.7.0/RFlow-v0.7.0-windows-x64.zip). WinGet installs a portable app. Run `rflow` in a new terminal to open it.
+[**Download RFlow for Windows (.zip)**](https://github.com/spp0770/RFlow/releases/download/v0.7.0/RFlow-v0.7.0-windows-x64.zip)
+
+Right-click the downloaded ZIP, choose **Extract All**, then open **RFlow.exe** in the extracted folder. The first launch walks you through sensor access.
+
+Want a Start menu shortcut? Use the [PowerShell installer](#install-with-one-command) instead.
 
 ### Debian and Ubuntu
 
