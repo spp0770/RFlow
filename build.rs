@@ -1,5 +1,8 @@
 #[cfg(windows)]
 fn main() {
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     // A six-vane impeller, rendered at each shell icon size.
     let sizes = [16u32, 24, 32, 48, 64, 128];
     let mut icon = vec![0, 0, 1, 0, sizes.len() as u8, 0];

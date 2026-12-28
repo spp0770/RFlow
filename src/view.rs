@@ -69,11 +69,25 @@ impl View<'_> {
         c.clear(BG);
         c.logo(46., 35., 19., MINT);
         c.text([72., 11., 96., 46.], "RFlow", 26., FG, true, LEFT);
-        c.text([156., 22., 60., 30.], "v0.1.0", 13., FAINT, false, LEFT);
+        c.text(
+            [156., 22., 60., 30.],
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            13.,
+            FAINT,
+            false,
+            LEFT,
+        );
         c.rect([224., 19., 1., 32.], 0., LINE);
-        let b = [246., 16., 156., 38.];
+        let b = [246., 16., if a.link.is_some() { 406. } else { 156. }, 38.];
         c.rect(b, 8., if a.hover == Pick { LIT } else { PANEL });
-        c.text([258., 16., 112., 38.], a.header(), 14., FG, true, LEFT);
+        c.text(
+            [258., 16., b[2] - 32., 38.],
+            a.header(),
+            14.,
+            FG,
+            true,
+            LEFT,
+        );
         if a.link.is_none() {
             self.zones.push((b, Pick));
             c.line(&[[376., 33.], [381., 38.], [386., 33.]], 1.6, DIM);
@@ -109,7 +123,16 @@ impl View<'_> {
             }
         };
         let values = [
-            ("CPU temperature", fmt(r.raw), "°C", GOLD),
+            (
+                if a.link.as_ref().is_some_and(|l| l.gaming) {
+                    "Hottest of CPU + GPU"
+                } else {
+                    "CPU temperature"
+                },
+                fmt(r.raw),
+                "°C",
+                GOLD,
+            ),
             ("Filtered temperature", fmt(r.filtered), "°C", BLUE),
             (
                 if a.active() {
@@ -335,7 +358,7 @@ impl View<'_> {
             true,
             LEFT,
         );
-        for (i, (name, color)) in [("CPU", GOLD), ("Filtered", BLUE), ("Target", MINT)]
+        for (i, (name, color)) in [("Raw", GOLD), ("Filtered", BLUE), ("Target", MINT)]
             .iter()
             .enumerate()
         {
@@ -369,7 +392,7 @@ impl View<'_> {
         } else {
             c.text(
                 [628., 560., 360., 27.],
-                "Ryzen 7 7800X3D    /    ITE IT8696E",
+                CHANNELS[a.profiles.selected],
                 13.,
                 DIM,
                 false,
@@ -408,7 +431,11 @@ impl View<'_> {
         let msg = if !a.message.is_empty() {
             a.message.as_str()
         } else if a.active() {
-            "Minimize to tray to keep controlling. Esc restores the original setting."
+            "Control active. Esc or closing RFlow requests the previous setting."
+        } else if let Some(l) = &a.link
+            && !l.fan.writable()
+        {
+            &l.fan.reason
         } else if a.link.is_some() {
             "Read-only preview. Verify RPM and cooling before enabling control."
         } else if a.dirty() {
@@ -423,8 +450,12 @@ impl View<'_> {
             self.button([700., 699., 125., 38.], "Save profile", Save, EDGE);
             self.button(
                 [836., 699., 176., 38.],
-                "Enable control",
-                if l.reads >= 3 { Confirm } else { Nothing },
+                if l.fan.writable() {
+                    "Enable control"
+                } else {
+                    "Monitor only"
+                },
+                if l.can_arm() { Confirm } else { Nothing },
                 MINT,
             );
         } else if a.active() {
@@ -438,6 +469,164 @@ impl View<'_> {
             );
             self.button([861., 699., 151., 38.], "Save profile", Save, MINT);
         }
+    }
+
+    fn devices(&mut self) {
+        let (a, c) = (self.a, self.c);
+        let panel = [135., 83., 770., 586.];
+        self.panel(panel);
+        self.zones.push((panel, Nothing));
+        c.text(
+            [164., 103., 540., 42.],
+            "Choose a fan to monitor",
+            23.,
+            FG,
+            true,
+            LEFT,
+        );
+        self.button([163., 608., 108., 38.], "Cancel", Cancel, EDGE);
+        let Some(s) = a.scan.as_ref().filter(|s| s.ready) else {
+            c.text(
+                [165., 193., 705., 44.],
+                "Reading temperatures, fan speeds and available controls…",
+                15.,
+                DIM,
+                false,
+                CENTER,
+            );
+            return;
+        };
+        c.text(
+            [165., 148., 690., 25.],
+            &format!("CPU    {}", s.cpu),
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        let gpu = s.gpu != "-";
+        c.text(
+            [165., 172., 690., 25.],
+            &format!(
+                "GPU    {}",
+                if gpu {
+                    &s.gpu
+                } else {
+                    "No compatible temperature sensor"
+                }
+            ),
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
+        self.button(
+            [166., 209., 151., 36.],
+            "CPU only",
+            Mode(false),
+            if a.gaming { EDGE } else { DEEP },
+        );
+        self.button(
+            [326., 209., 232., 36.],
+            "Gaming · max CPU / GPU",
+            if gpu { Mode(true) } else { Nothing },
+            if a.gaming { DEEP } else { EDGE },
+        );
+        c.text(
+            [580., 209., 295., 36.],
+            CHANNELS[a.profiles.selected],
+            14.,
+            MINT,
+            true,
+            RIGHT,
+        );
+        let start = 5 * a.page;
+        for (j, f) in s.fans.iter().enumerate().skip(start).take(5) {
+            let y = 261. + (j - start) as f32 * 49.;
+            let b = [163., y, 714., 44.];
+            c.rect(
+                b,
+                7.,
+                if a.fan == Some(j) {
+                    DEEP
+                } else if a.hover == Fan(j) {
+                    LIT
+                } else {
+                    EDGE
+                },
+            );
+            c.text([175., y, 427., 44.], &f.name, 14., FG, true, LEFT);
+            c.text(
+                [602., y, 122., 44.],
+                &if f.rpm > 0 {
+                    format!("{} RPM", f.rpm)
+                } else {
+                    "—".into()
+                },
+                14.,
+                DIM,
+                false,
+                RIGHT,
+            );
+            c.text(
+                [730., y, 134., 44.],
+                if f.writable() {
+                    "Control available"
+                } else {
+                    "Monitor only"
+                },
+                13.,
+                if f.writable() { MINT } else { GOLD },
+                true,
+                RIGHT,
+            );
+            self.zones.push((b, Fan(j)));
+        }
+        let reason = match a.fan.map(|i| &s.fans[i]) {
+            None => "Choose a channel. Reading sensors will not change its speed.",
+            Some(f) if f.writable() => {
+                "Verify the physical PWM and RPM pairing before enabling control. Never select a pump."
+            }
+            Some(f) => &f.reason,
+        };
+        c.text([163., 511., 714., 36.], reason, 14., DIM, false, LEFT);
+        let pages = s.fans.len().div_ceil(5);
+        if pages > 1 {
+            self.button(
+                [165., 556., 100., 33.],
+                "Previous",
+                if a.page > 0 {
+                    Page(a.page - 1)
+                } else {
+                    Nothing
+                },
+                EDGE,
+            );
+            self.button(
+                [273., 556., 84., 33.],
+                "Next",
+                if a.page + 1 < pages {
+                    Page(a.page + 1)
+                } else {
+                    Nothing
+                },
+                EDGE,
+            );
+            c.text(
+                [366., 556., 149., 33.],
+                &format!("{} of {pages}", a.page + 1),
+                14.,
+                DIM,
+                false,
+                LEFT,
+            );
+        }
+        self.button(
+            [675., 608., 202., 38.],
+            "Monitor selection",
+            if a.fan.is_some() { Monitor } else { Nothing },
+            MINT,
+        );
     }
 
     fn overlay(&mut self) {
@@ -458,6 +647,10 @@ impl View<'_> {
             return;
         }
         c.rect([0., 0., WIDTH, HEIGHT], 0., 0xb9070b0c);
+        if a.modal == Modal::Devices {
+            self.devices();
+            return;
+        }
         let panel = [212., 157., 616., 430.];
         self.panel(panel);
         self.zones.push((panel, Nothing));
@@ -484,48 +677,62 @@ impl View<'_> {
                 );
                 row(0., "Motherboard", &m.board, FG);
                 row(1., "Processor", &m.cpu, FG);
-                row(2., "Selected header", a.header(), MINT);
-                row(
-                    3.,
-                    "Hardware adapter",
-                    if m.installed {
-                        "LibreHardwareMonitor 0.9.6"
-                    } else {
-                        "Missing"
-                    },
-                    if m.installed { FG } else { GOLD },
-                );
-                row(
-                    4.,
-                    "PawnIO driver",
-                    if m.driver.is_empty() {
-                        "Not installed"
-                    } else {
-                        &m.driver
-                    },
-                    if m.driver.is_empty() { GOLD } else { FG },
-                );
-                row(
-                    5.,
-                    "Administrator",
-                    if m.admin { "Yes" } else { "No" },
-                    if m.admin { FG } else { GOLD },
-                );
-                let hint = if !m.compatible() {
-                    "Only X870 AORUS ELITE WIFI7 / ICE with a 7800X3D is supported."
-                } else if !m.installed {
-                    "Run Get-Hardware.ps1 in the RFlow folder to prepare the adapter."
-                } else if m.driver.is_empty() {
-                    "Install PawnIO, then reopen RFlow as administrator to read sensors."
-                } else if !m.admin {
-                    "Close RFlow, then right-click RFlow.exe and run as administrator."
+                row(2., "Curve slot", a.header(), MINT);
+                if cfg!(target_os = "linux") {
+                    row(3., "Hardware adapter", "Linux hwmon", FG);
+                    row(
+                        4.,
+                        "Sensor interface",
+                        &m.driver,
+                        if m.ready() { MINT } else { GOLD },
+                    );
+                    row(5., "Permissions", "Checked for each fan", DIM);
+                    line(
+                        481.,
+                        "Read-only devices stay available for monitoring.",
+                        DIM,
+                    );
                 } else {
-                    "Close other fan controllers first. CPU_OPT and pumps are excluded."
-                };
-                line(481., hint, GOLD);
+                    row(
+                        3.,
+                        "Hardware adapter",
+                        if m.installed {
+                            "LibreHardwareMonitor 0.9.6"
+                        } else {
+                            "Missing"
+                        },
+                        if m.installed { FG } else { GOLD },
+                    );
+                    row(
+                        4.,
+                        "PawnIO driver",
+                        if m.driver.is_empty() {
+                            "Not installed"
+                        } else {
+                            &m.driver
+                        },
+                        if m.driver.is_empty() { GOLD } else { FG },
+                    );
+                    row(
+                        5.,
+                        "Administrator",
+                        if m.admin { "Yes" } else { "No" },
+                        if m.admin { FG } else { GOLD },
+                    );
+                    let hint = if !m.installed {
+                        "Run Get-Hardware.ps1 in the RFlow folder to prepare the adapter."
+                    } else if m.driver.is_empty() {
+                        "Install PawnIO, then reopen RFlow as administrator to read sensors."
+                    } else if !m.admin {
+                        "Close RFlow, then right-click RFlow.exe and run as administrator."
+                    } else {
+                        "Close other fan controllers first. CPU_OPT and pumps are excluded."
+                    };
+                    line(481., hint, GOLD);
+                }
                 if m.ready() {
-                    self.button([611., 523., 182., 39.], "Read sensors", Scan, MINT);
-                } else if m.driver.is_empty() && m.compatible() {
+                    self.button([611., 523., 182., 39.], "Scan hardware", Scan, MINT);
+                } else if cfg!(windows) && m.driver.is_empty() {
                     self.button([581., 523., 212., 39.], "Open PawnIO website", Driver, DEEP);
                 }
             }
@@ -539,7 +746,7 @@ impl View<'_> {
                 row(1., "Current speed", &format!("{} RPM", a.rpm), FG);
                 line(
                     345.,
-                    "•  This header runs a fan and the RPM matches the BIOS.",
+                    "•  I verified this PWM / RPM pair is a fan and ruled out a pump.",
                     FG,
                 );
                 line(
@@ -549,7 +756,7 @@ impl View<'_> {
                 );
                 line(
                     417.,
-                    "•  I can watch temperatures and verify that fan speed responds.",
+                    "•  Full speed at 83°C suits this CPU. I can verify fan response.",
                     FG,
                 );
                 line(
@@ -562,7 +769,16 @@ impl View<'_> {
                     "A driver or adapter crash can require a reboot.",
                     GOLD,
                 );
-                self.button([568., 523., 225., 39.], "Confirm & enable", Arm, MINT);
+                self.button(
+                    [568., 523., 225., 39.],
+                    "Confirm & enable",
+                    if a.link.as_ref().is_some_and(|l| l.can_arm()) {
+                        Arm
+                    } else {
+                        Nothing
+                    },
+                    MINT,
+                );
             }
             Modal::Error => {
                 line(248., "Hardware control is off in RFlow.", GOLD);

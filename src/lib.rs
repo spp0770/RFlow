@@ -1,7 +1,8 @@
 //! RFlow's platform-independent control loop. Times are seconds, duties are percentages.
 use serde::{Deserialize, Serialize};
 
-pub const CHANNELS: [&str; 4] = ["CPU_FAN", "SYS_FAN1", "SYS_FAN2", "SYS_FAN3"];
+// Preserve the v0.1 profile file layout. A slot never identifies a physical device.
+pub const CHANNELS: [&str; 4] = ["Profile 1", "Profile 2", "Profile 3", "Profile 4"];
 pub const PRESETS: [&str; 3] = ["Quiet", "Balanced", "Cool"];
 pub const MIN_DUTY: u8 = 40;
 pub const FULL: u8 = 83;

@@ -5,10 +5,20 @@ use std::{
     path::PathBuf,
 };
 
+#[cfg(windows)]
 fn path() -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|dir| PathBuf::from(dir).join("RFlow").join("profiles.json"))
         .ok_or_else(|| io::Error::other("Local app data unavailable"))
+}
+#[cfg(target_os = "linux")]
+fn path() -> io::Result<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|dir| dir.join("rflow/profiles.json"))
+        .ok_or_else(|| io::Error::other("No config directory available"))
 }
 
 pub fn load() -> io::Result<Profiles> {

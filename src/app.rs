@@ -33,6 +33,10 @@ pub enum Action {
     Connect,
     Cancel,
     Scan,
+    Fan(usize),
+    Mode(bool),
+    Page(usize),
+    Monitor,
     Driver,
     Disconnect,
     Confirm,
@@ -44,6 +48,7 @@ pub enum Modal {
     None,
     Headers,
     Setup,
+    Devices,
     Arm,
     Error,
 }
@@ -57,14 +62,8 @@ pub struct Machine {
     pub installed: bool,
 }
 impl Machine {
-    pub fn compatible(&self) -> bool {
-        matches!(
-            self.board.as_str(),
-            "X870 AORUS ELITE WIFI7 ICE" | "X870 AORUS ELITE WIFI7"
-        ) && self.cpu.contains("7800X3D")
-    }
     pub fn ready(&self) -> bool {
-        self.compatible() && self.admin && !self.driver.is_empty() && self.installed
+        self.admin && !self.driver.is_empty() && self.installed
     }
 }
 
@@ -77,6 +76,10 @@ pub struct App {
     pub history: VecDeque<Reading>,
     pub modal: Modal,
     pub link: Option<Link>,
+    pub scan: Option<link::Scan>,
+    pub fan: Option<usize>,
+    pub page: usize,
+    pub gaming: bool,
     pub rpm: u32,
     pub applied: u8,
     pub drag: Action,
@@ -108,6 +111,10 @@ impl App {
             history: VecDeque::with_capacity(SAMPLES),
             modal: Modal::None,
             link: None,
+            scan: None,
+            fan: None,
+            page: 0,
+            gaming: false,
             rpm: 0,
             applied: 0,
             drag: Action::Nothing,
@@ -123,8 +130,10 @@ impl App {
         a.restart();
         a
     }
-    pub fn header(&self) -> &'static str {
-        CHANNELS[self.profiles.selected]
+    pub fn header(&self) -> &str {
+        self.link
+            .as_ref()
+            .map_or(CHANNELS[self.profiles.selected], |l| l.fan.name.as_str())
     }
     pub fn curve(&self) -> Curve {
         self.profiles.curves[self.profiles.selected]
@@ -180,6 +189,13 @@ impl App {
         self.push(r);
     }
     pub fn tick(&mut self) {
+        if let Some(scan) = self.scan.as_mut() {
+            if let Err(e) = scan.poll() {
+                self.scan = None;
+                self.error(e);
+            }
+            return;
+        }
         if self.link.is_none() {
             self.simulate();
             return;
@@ -211,6 +227,9 @@ impl App {
         Ok(())
     }
     pub fn stop(&mut self) {
+        if self.scan.take().is_some() {
+            self.modal = Modal::None;
+        }
         let Some(link) = self.link.take() else { return };
         self.modal = Modal::None;
         self.message.clear();
@@ -233,6 +252,7 @@ impl App {
         self.hover = Nothing;
         match act {
             Cancel => {
+                self.scan = None;
                 self.modal = Modal::None;
                 self.message.clear();
             }
@@ -284,22 +304,52 @@ impl App {
                 self.machine = crate::machine();
                 self.modal = Modal::Setup;
             }
-            Scan if self.machine.ready() && self.link.is_none() => match link::Link::open(i) {
-                Ok(l) => {
-                    self.link = Some(l);
-                    self.modal = Modal::None;
-                    self.message.clear();
-                    self.selected = Nothing;
-                    self.restart();
+            Scan if self.machine.ready() && self.link.is_none() => {
+                match link::Scan::spawn(link::adapter()) {
+                    Ok(scan) => {
+                        self.scan = Some(scan);
+                        self.page = 0;
+                        self.gaming = false;
+                        self.fan = None;
+                        self.modal = Modal::Devices;
+                    }
+                    Err(e) => self.error(e),
                 }
-                Err(e) => self.error(e),
-            },
-            Confirm if self.link.as_ref().is_some_and(|l| !l.armed && l.reads >= 3) => {
-                self.modal = Modal::Arm
             }
-            Arm if self.modal == Modal::Arm
-                && self.link.as_ref().is_some_and(|l| !l.armed && l.reads >= 3) =>
+            Fan(id)
+                if self
+                    .scan
+                    .as_ref()
+                    .is_some_and(|s| s.ready && id < s.fans.len()) =>
             {
+                self.fan = Some(id)
+            }
+            Page(page) if self.scan.is_some() => {
+                self.page = page;
+                self.fan = None;
+            }
+            Mode(on) if self.scan.as_ref().is_some_and(|s| !on || s.gpu != "-") => self.gaming = on,
+            Monitor
+                if self.modal == Modal::Devices && self.scan.is_some() && self.fan.is_some() =>
+            {
+                match self
+                    .scan
+                    .take()
+                    .unwrap()
+                    .open(self.fan.unwrap(), self.gaming)
+                {
+                    Ok(l) => {
+                        self.link = Some(l);
+                        self.modal = Modal::None;
+                        self.message.clear();
+                        self.selected = Nothing;
+                        self.restart();
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            Confirm if self.link.as_ref().is_some_and(Link::can_arm) => self.modal = Modal::Arm,
+            Arm if self.modal == Modal::Arm && self.link.as_ref().is_some_and(Link::can_arm) => {
                 self.modal = Modal::None;
                 self.link.as_mut().unwrap().armed = true;
                 self.ctl = Controller::takeover();
@@ -353,6 +403,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::{path::PathBuf, thread, time::Duration};
 
     #[test]
@@ -373,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "Uses only the mock executable compiled by Build.ps1"]
     fn full_session_with_fake_fan() {
         let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");

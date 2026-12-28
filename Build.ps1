@@ -4,7 +4,7 @@ Push-Location $PSScriptRoot
 try {
     cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-    $dir = Join-Path $PSScriptRoot 'dist\RFlow'
+    $dir = Join-Path $PSScriptRoot 'dist\RFlow-v0.2.0'
     $hw = Join-Path $dir 'hardware'
     New-Item -ItemType Directory -Path "$dir\bridge" -Force | Out-Null
     Copy-Item -LiteralPath 'target\release\rflow.exe' -Destination "$dir\RFlow.exe" -Force
@@ -30,7 +30,7 @@ try {
     cargo test --locked --bin rflow -- --ignored
     if ($LASTEXITCODE -ne 0) {throw 'Pipe integration test failed'}
 
-    $zip = Join-Path $PSScriptRoot 'dist\RFlow-v0.1.0-windows-x64.zip'
+    $zip = Join-Path $PSScriptRoot 'dist\RFlow-v0.2.0-windows-x64.zip'
     $files = 'RFlow.exe','bridge','Get-Hardware.ps1','README.md','LICENSE','THIRD-PARTY.txt' |
         ForEach-Object { Join-Path $dir $_ }
     Compress-Archive -LiteralPath $files -DestinationPath $zip -Force

@@ -1,0 +1,199 @@
+use crate::{app::*, paint::Canvas, view};
+use cairo::{Context, Format, ImageSurface};
+use sdl2::{
+    event::{Event, WindowEvent},
+    keyboard::{Keycode, Mod},
+    mouse::MouseButton,
+    pixels::PixelFormatEnum,
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+pub fn machine() -> Machine {
+    let board = fs::read_to_string("/sys/devices/virtual/dmi/id/board_name")
+        .unwrap_or_else(|_| "Unknown board".into());
+    let info = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let cpu = info
+        .lines()
+        .find(|line| line.starts_with("model name"))
+        .and_then(|line| line.split_once(':'))
+        .map_or(std::env::consts::ARCH, |(_, v)| v.trim());
+    Machine {
+        board: board.trim().into(),
+        cpu: cpu.into(),
+        driver: "/sys/class/hwmon".into(),
+        admin: true,
+        installed: std::path::Path::new("/sys/class/hwmon").is_dir(),
+    }
+}
+
+fn key(a: &mut App, key: Keycode, mods: Mod) {
+    match key {
+        Keycode::Escape if a.active() => a.stop(),
+        Keycode::Escape => a.action(Action::Cancel),
+        Keycode::Left => a.adjust(-1, 0),
+        Keycode::Right => a.adjust(1, 0),
+        Keycode::Up => a.adjust(0, 1),
+        Keycode::Down => a.adjust(0, -1),
+        Keycode::S if mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && a.modal == Modal::None => {
+            a.action(Action::Save)
+        }
+        Keycode::Tab if a.modal == Modal::None && !a.active() => {
+            a.selected = match a.selected {
+                Action::Point(i) if i < 4 => Action::Point(i + 1),
+                Action::Point(_) => Action::Slider(0),
+                Action::Slider(i) if i < 3 => Action::Slider(i + 1),
+                _ => Action::Point(0),
+            };
+        }
+        _ => {}
+    }
+}
+
+pub fn run(smoke: bool) -> Result<(), String> {
+    let sdl = sdl2::init()?;
+    let video = sdl.video()?;
+    let bounds = video
+        .display_usable_bounds(0)
+        .or_else(|_| video.display_bounds(0))?;
+    let scale = ((bounds.width() as f32 - 36.) / WIDTH)
+        .min((bounds.height() as f32 - 60.) / HEIGHT)
+        .clamp(0.6, 1.);
+    let (w, h) = (
+        (WIDTH * scale).round() as u32,
+        (HEIGHT * scale).round() as u32,
+    );
+    let window = video
+        .window("RFlow", w, h)
+        .position_centered()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut canvas = window
+        .into_canvas()
+        .software()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let factory = canvas.texture_creator();
+    let mut texture = factory
+        .create_texture_streaming(PixelFormatEnum::ARGB8888, w, h)
+        .map_err(|e| e.to_string())?;
+    let surface =
+        ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
+    let c = Canvas(Context::new(&surface).map_err(|e| e.to_string())?);
+    c.0.scale(scale as f64, scale as f64);
+    let mut app = App::new();
+    let mut events = sdl.event_pump()?;
+    let mut deadline = Instant::now() + Duration::from_millis(500);
+    let mut hidden = false;
+    let mut redraw = true;
+    let pos = |x: i32, y: i32| [x as f32 / scale, y as f32 / scale];
+    loop {
+        if redraw && !hidden {
+            view::draw(&mut app, &c);
+            let mut ok = Ok(());
+            surface
+                .with_data(|bytes| {
+                    ok = texture
+                        .update(None, bytes, surface.stride() as usize)
+                        .map_err(|e| e.to_string());
+                })
+                .map_err(|e| e.to_string())?;
+            ok?;
+            canvas.copy(&texture, None, None)?;
+            canvas.present();
+            redraw = false;
+            if smoke {
+                if app.hit([900., 35.]) != Action::Connect {
+                    return Err("Missing connection button".into());
+                }
+                if app.modal == Modal::Setup {
+                    break;
+                }
+                app.action(Action::Connect);
+                redraw = true;
+                continue;
+            }
+        }
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if let Some(event) = events.wait_event_timeout(timeout.max(1)) {
+            match event {
+                Event::Quit { .. }
+                | Event::Window {
+                    win_event: WindowEvent::Close,
+                    ..
+                } => break,
+                Event::Window {
+                    win_event: WindowEvent::Minimized | WindowEvent::Hidden,
+                    ..
+                } => hidden = true,
+                Event::Window {
+                    win_event: WindowEvent::Shown | WindowEvent::Restored | WindowEvent::Exposed,
+                    ..
+                } => {
+                    hidden = false;
+                    redraw = true;
+                }
+                Event::Window {
+                    win_event: WindowEvent::FocusLost,
+                    ..
+                } => {
+                    app.drag = Action::Nothing;
+                    app.hover = Action::Nothing;
+                }
+                Event::MouseButtonDown {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    let p = pos(x, y);
+                    let act = app.hit(p);
+                    app.action(act);
+                    if matches!(act, Action::Slider(_)) {
+                        app.drag_to(p)
+                    }
+                    redraw = true;
+                }
+                Event::MouseButtonUp {
+                    mouse_btn: MouseButton::Left,
+                    ..
+                } => app.drag = Action::Nothing,
+                Event::MouseMotion { x, y, .. } => {
+                    let p = pos(x, y);
+                    let hit = app.hit(p);
+                    redraw |= app.hover != hit || app.drag != Action::Nothing;
+                    app.hover = hit;
+                    app.drag_to(p);
+                }
+                Event::KeyDown {
+                    keycode: Some(k),
+                    keymod,
+                    ..
+                } => {
+                    key(&mut app, k, keymod);
+                    redraw = true;
+                }
+                _ => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            if !hidden || app.link.is_some() || app.scan.is_some() {
+                app.tick();
+                redraw = true;
+            }
+            if hidden && app.modal == Modal::Error {
+                canvas.window_mut().restore();
+            }
+            deadline = Instant::now() + Duration::from_millis(500);
+        }
+    }
+    app.stop();
+    if app.modal == Modal::Error {
+        return Err(app.message);
+    }
+    Ok(())
+}

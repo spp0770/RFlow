@@ -1,0 +1,189 @@
+use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Lab(PathBuf);
+impl Lab {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "rflow-lab-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let lab = Self(root);
+        for (dir, chip) in [
+            ("hwmon4", "k10temp"),
+            ("hwmon13", "nct6798"),
+            ("hwmon8", "amdgpu"),
+        ] {
+            fs::create_dir(lab.0.join(dir)).unwrap();
+            lab.put(&format!("{dir}/name"), chip);
+        }
+        for (path, v) in [
+            ("hwmon4/temp1_input", "53000"),
+            ("hwmon8/temp1_input", "79000"),
+            ("hwmon13/fan6_input", "950"),
+            ("hwmon13/pwm6", "160"),
+            ("hwmon13/pwm6_enable", "5"),
+        ] {
+            lab.put(path, v);
+        }
+        lab
+    }
+    fn put(&self, file: &str, v: &str) {
+        fs::write(self.0.join(file), format!("{v}\n")).unwrap()
+    }
+    fn scan(&self) -> Inventory {
+        Inventory::discover(&self.0).unwrap()
+    }
+    fn state(&self) -> (String, String) {
+        (
+            text(&self.0.join("hwmon13/pwm6_enable")),
+            text(&self.0.join("hwmon13/pwm6")),
+        )
+    }
+}
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn exchange(inv: &mut Inventory, open: &str, cmds: &[&str]) -> Result<Vec<String>> {
+    let mut it = cmds.iter();
+    let mut lines = vec![];
+    inv.serve(
+        open,
+        || Ok(it.next().map(|s| s.to_string())),
+        |s| {
+            lines.push(s);
+            Ok(())
+        },
+    )?;
+    Ok(lines)
+}
+
+#[test]
+fn sparse_ids_cpu_vs_gaming_read_only() {
+    let lab = Lab::new();
+    let mut inv = lab.scan();
+    assert!(inv.describe().contains("fan6"));
+    assert_eq!(
+        exchange(&mut inv, "OPEN 0 0", &["READ"]).unwrap(),
+        ["S 53.000 950 0"]
+    );
+    assert_eq!(
+        exchange(&mut inv, "OPEN 0 1", &["READ"]).unwrap(),
+        ["S 79.000 950 0"]
+    );
+    assert_eq!(lab.state(), ("5".into(), "160".into()));
+}
+#[test]
+fn intel_package_and_ite_automatic() {
+    let lab = Lab::new();
+    lab.put("hwmon4/name", "coretemp");
+    lab.put("hwmon4/temp1_label", "Package id 0");
+    lab.put("hwmon13/name", "it8688");
+    lab.put("hwmon13/pwm6_enable", "2");
+    let mut inv = lab.scan();
+    let out = exchange(
+        &mut inv,
+        "OPEN 0 0",
+        &["READ", "READ", "READ", "SET 44", "SET 44", "STOP"],
+    )
+    .unwrap();
+    assert_eq!(&out[3..], ["S 53.000 950 100", "S 53.000 950 44"]);
+    assert_eq!(lab.state(), ("2".into(), "255".into()));
+}
+#[test]
+fn restoration_on_stall_and_lost_heartbeat() {
+    let lab = Lab::new();
+    for stall in [true, false] {
+        lab.put("hwmon13/fan6_input", "950");
+        let mut inv = lab.scan();
+        let mut n = 0;
+        let err = inv.serve(
+            "OPEN 0 1",
+            || {
+                n += 1;
+                if n == 6 {
+                    assert_eq!(lab.state(), ("1".into(), "191".into()));
+                    if !stall {
+                        return Err("Lost pipe".into());
+                    }
+                    lab.put("hwmon13/fan6_input", "0");
+                }
+                Ok(Some(if n <= 3 { "READ" } else { "SET 50" }.into()))
+            },
+            |_| Ok(()),
+        );
+        assert!(err.is_err());
+        assert_eq!(lab.state(), ("5".into(), "255".into()));
+    }
+}
+#[test]
+fn unsupported_devices_stay_read_only() {
+    for (field, val) in [
+        ("hwmon13/name", "amdgpu"),
+        ("hwmon13/name", "pwm-fan"),
+        ("hwmon13/fan6_label", "CPU_OPT"),
+        ("hwmon13/fan6_label", "AIO PUMP"),
+        ("hwmon13/pwm6_enable", "1"),
+        ("hwmon13/pwm6_enable", "17"),
+        ("hwmon4/temp1_crit", "82000"),
+    ] {
+        let lab = Lab::new();
+        lab.put(field, val);
+        let mut inv = lab.scan();
+        assert!(inv.fans[0].control.is_err());
+        let before = lab.state();
+        assert!(exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 50"]).is_err());
+        assert_eq!(lab.state(), before);
+    }
+}
+#[test]
+fn missing_sensor_or_wrong_selection_cannot_start() {
+    let lab = Lab::new();
+    fs::remove_file(lab.0.join("hwmon8/temp1_input")).unwrap();
+    let mut inv = lab.scan();
+    for open in ["OPEN 1 0", "OPEN 0 1", "OPEN -1 0", "OPEN 0 0 trailing"] {
+        assert!(exchange(&mut inv, open, &["READ"]).is_err());
+    }
+    assert!(exchange(&mut inv, "OPEN 0 0", &["READ", "SET 65"]).is_err());
+    lab.put("hwmon4/temp1_input", "bad");
+    assert!(exchange(&mut inv, "OPEN 0 0", &["READ"]).is_err());
+    assert!(Inventory::discover(&lab.0).is_err());
+}
+#[test]
+fn mode_changed_after_scan_is_not_overwritten() {
+    let lab = Lab::new();
+    let mut inv = lab.scan();
+    lab.put("hwmon13/pwm6_enable", "1");
+    assert!(exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 65"]).is_err());
+    assert_eq!(lab.state(), ("1".into(), "160".into()));
+}
+#[test]
+fn temperature_only_monitoring_works() {
+    let lab = Lab::new();
+    fs::remove_file(lab.0.join("hwmon13/fan6_input")).unwrap();
+    let mut inv = lab.scan();
+    assert!(inv.fans[0].control.is_err());
+    assert_eq!(
+        exchange(&mut inv, "OPEN 0 0", &["READ"]).unwrap(),
+        ["S 53.000 0 0"]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn competing_writer_is_rejected() {
+    let lab = Lab::new();
+    let mut inv = lab.scan();
+    let lock = File::open(lab.0.join("hwmon13/pwm6_enable")).unwrap();
+    lock.try_lock().unwrap();
+    let err = exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 44"]).unwrap_err();
+    assert!(err.contains("lock"));
+    assert_eq!(lab.state(), ("5".into(), "160".into()));
+}

@@ -10,6 +10,8 @@ internal sealed class FakeFan : IChannel
     internal List<int> Writes = new List<int>();
     internal float Temp = 55, Rpm = 900;
     internal bool FailWrite;
+    public bool Writable { get { return !MonitorOnly; } }
+    internal bool MonitorOnly;
     public void Sample(out float temp, out float rpm)
     {
         Samples++;
@@ -47,6 +49,7 @@ internal static class Tests
                 if (cmd == "WARM") { hw.Temp = 78; return "SET 42"; }
                 if (cmd == "STALL") { hw.Rpm = 0; return "SET 42"; }
                 if (cmd == "NAN") { hw.Temp = float.NaN; return "SET 42"; }
+                if (cmd == "LOCKED") { hw.MonitorOnly=true; return "SET 42"; }
                 if (cmd == "FAIL") { hw.FailWrite = true; return "SET 42"; }
                 return cmd.Replace('_',' ');
             }, delegate(string response) {
@@ -66,6 +69,10 @@ internal static class Tests
         if (args.Length != 0)
         {
             var fan = new FakeFan();
+            Console.WriteLine("T\tTest CPU\tTest GPU");
+            Console.WriteLine("F\t0\tTest fan\t900\t-");
+            Console.WriteLine("READY");
+            Check(Console.ReadLine()=="OPEN 0 0", "Unexpected pairing");
             Adapter.Serve(fan, Console.ReadLine, Console.WriteLine, 2200);
             Check(fan.Restores == 1, "Restore missing");
             Console.WriteLine("DONE");
@@ -73,6 +80,14 @@ internal static class Tests
         }
         const string ready = "READ READ READ ";
         const string on = ready + "SET_62 ";
+        Check(Policy.Paired("CPU Fan","CPU Fan") && Policy.Paired("Chassis Fan #1","Chassis Fan #1 Control") &&
+            Policy.Paired("Fan #3","Fan #3"), "Missing compatible fan");
+        foreach (var label in new[]{"CPU_OPT", "CPU Optional Fan", "PUMP", "AIO_PUMP", "System Fan #3 / Pump","GPU Fan"})
+            Check(!Policy.Paired(label,label),"Forbidden fan");
+        Check(!Policy.Paired("System Fan #1","System Fan #2"),"Mismatched control");
+        Check(Policy.CpuLabel("CPU Package") && Policy.CpuLabel("Core (Tctl/Tdie)") &&
+            !Policy.CpuLabel("Core #1 Distance to TjMax"),"CPU sensor policy");
+        Case("read-only gate", ready + "LOCKED", "", 0, true);
         Case("read-only", ready + "STOP", "", 0, false);
         Case("premature write", "READ SET_50", "", 0, true);
         Case("duty floor", ready + "SET_39", "", 0, true);

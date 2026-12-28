@@ -1,17 +1,29 @@
+//! A scan and its session share a single child, so indexes cannot be reused after a rescan.
 use std::{
     io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
 pub fn adapter() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .with_file_name("hardware")
-        .join("RFlow.Adapter.exe")
+    let path = std::env::current_exe().unwrap();
+    #[cfg(windows)]
+    let path = path.with_file_name("hardware").join("RFlow.Adapter.exe");
+    path
+}
+
+#[derive(Debug)]
+pub struct Fan {
+    pub name: String,
+    pub rpm: u32,
+    pub reason: String,
+}
+impl Fan {
+    pub fn writable(&self) -> bool {
+        self.reason == "-"
+    }
 }
 
 #[derive(Debug)]
@@ -30,12 +42,15 @@ fn parse(line: &str) -> Result<Sample, String> {
         .nth(1)
         .and_then(|v| v.parse().ok())
         .unwrap_or(f32::NAN);
-    let rpm = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let rpm = fields
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(u32::MAX);
     let applied = fields.next().and_then(|v| v.parse().ok()).unwrap_or(255);
     if line.starts_with("S ")
         && (10.0..=115.0).contains(&raw)
-        && (150..=10000).contains(&rpm)
-        && (applied == 0 || (40..=100).contains(&applied))
+        && rpm <= 30000
+        && (applied == 0 || ((40..=100).contains(&applied) && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
         Ok(Sample { raw, rpm, applied })
@@ -44,96 +59,202 @@ fn parse(line: &str) -> Result<Sample, String> {
     }
 }
 
-pub struct Link {
-    _child: Child,
+struct Pipe {
     input: ChildStdin,
     output: Receiver<String>,
-    sent: Instant,
-    pub reads: usize,
-    pub armed: bool,
-    expecting_write: bool,
+}
+impl Pipe {
+    fn send(&mut self, line: &str) -> Result<(), String> {
+        writeln!(self.input, "{line}").map_err(|e| e.to_string())
+    }
+    fn receive(&self) -> Result<Option<String>, String> {
+        match self.output.try_recv() {
+            Ok(line) => match line.strip_prefix("ERROR ") {
+                Some(e) => Err(e.to_owned()),
+                None => Ok(Some(line)),
+            },
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(_) => {
+                Err("Hardware adapter disconnected. Check its version and permissions.".into())
+            }
+        }
+    }
 }
 
-impl Link {
-    pub fn open(header: usize) -> Result<Self, String> {
-        Self::spawn(header, adapter())
-    }
-
-    pub(crate) fn spawn(header: usize, path: PathBuf) -> Result<Self, String> {
-        let mut child = Command::new(&path)
+pub struct Scan {
+    pipe: Pipe,
+    started: Instant,
+    pub ready: bool,
+    pub cpu: String,
+    pub gpu: String,
+    pub fans: Vec<Fan>,
+}
+impl Scan {
+    pub fn spawn(path: PathBuf) -> Result<Self, String> {
+        let mut cmd = Command::new(&path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // Keep the worker alive to restore the previous mode if the UI gets Ctrl+C.
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .current_dir(path.parent().unwrap())
-            .arg(header.to_string())
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .arg("--discover")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
-        let mut input = child.stdin.take().unwrap();
+        let input = child.stdin.take().unwrap();
         let reader = BufReader::new(child.stdout.take().unwrap());
-        let (tx, output) = mpsc::sync_channel(4);
+        let (tx, output) = mpsc::sync_channel(128);
         std::thread::spawn(move || {
             for line in reader.lines().map_while(Result::ok) {
                 if tx.send(line).is_err() {
                     break;
                 }
             }
+            // Reap the adapter even if the user closed the selection dialog.
+            let _ = child.wait();
         });
-        writeln!(input, "READ").map_err(|e| e.to_string())?;
         Ok(Self {
-            _child: child,
-            input,
-            output,
+            pipe: Pipe { input, output },
+            started: Instant::now(),
+            ready: false,
+            cpu: String::new(),
+            gpu: String::new(),
+            fans: vec![],
+        })
+    }
+    pub fn poll(&mut self) -> Result<(), String> {
+        let limit = if self.ready { 110. } else { 20. };
+        if self.started.elapsed().as_secs_f32() > limit {
+            return Err("Scan expired. Reconnect to refresh devices.".into());
+        }
+        while let Some(line) = self.pipe.receive()? {
+            let f: Vec<_> = line.split('\t').collect();
+            match f.as_slice() {
+                ["T", cpu, gpu] if !self.ready && self.cpu.is_empty() && !cpu.is_empty() => {
+                    self.cpu = cpu.to_string();
+                    self.gpu = gpu.to_string();
+                }
+                ["F", id, name, rpm, reason]
+                    if !self.ready
+                        && self.fans.len() < 512
+                        && id.parse::<usize>() == Ok(self.fans.len())
+                        && !name.is_empty() =>
+                {
+                    self.fans.push(Fan {
+                        name: name.to_string(),
+                        rpm: rpm.parse().map_err(|_| "Invalid RPM")?,
+                        reason: reason.to_string(),
+                    });
+                }
+                ["READY"] if !self.ready && !self.cpu.is_empty() && !self.fans.is_empty() => {
+                    self.ready = true;
+                }
+                _ => {
+                    return Err(
+                        "Unexpected scan response. Update the adapter with this release.".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn open(mut self, index: usize, gaming: bool) -> Result<Link, String> {
+        if !self.ready || index >= self.fans.len() || (gaming && self.gpu == "-") {
+            return Err("Select an available sensor and fan.".into());
+        }
+        self.pipe
+            .send(&format!("OPEN {index} {}", u8::from(gaming)))?;
+        self.pipe.send("READ")?;
+        Ok(Link {
+            pipe: self.pipe,
+            fan: self.fans.remove(index),
+            gaming,
             sent: Instant::now(),
             reads: 0,
+            healthy: 0,
             armed: false,
             expecting_write: false,
         })
     }
+}
 
+pub struct Link {
+    pipe: Pipe,
+    pub fan: Fan,
+    pub gaming: bool,
+    sent: Instant,
+    pub reads: usize,
+    healthy: u8,
+    pub armed: bool,
+    expecting_write: bool,
+}
+impl Link {
+    #[cfg(all(test, windows))]
+    pub(crate) fn spawn(header: usize, path: PathBuf) -> Result<Self, String> {
+        let mut scan = Scan::spawn(path)?;
+        while !scan.ready {
+            scan.poll()?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        scan.open(header, false)
+    }
+    pub fn can_arm(&self) -> bool {
+        !self.armed
+            && self.fan.writable()
+            && self.healthy >= 3
+            && self.sent.elapsed().as_secs_f32() < 2.
+    }
     pub fn poll(&mut self) -> Result<Option<Sample>, String> {
-        let limit = if self.reads == 0 { 15. } else { 2. };
-        if self.sent.elapsed().as_secs_f32() > limit {
+        if self.sent.elapsed().as_secs_f32() > 2. {
             return Err("Hardware sample timed out".into());
         }
-        match self.output.try_recv() {
-            Ok(line) => {
-                let s = parse(&line)?;
-                if (s.applied > 0) != self.expecting_write {
-                    return Err("Unexpected control state".into());
-                }
-                self.reads += 1;
-                Ok(Some(s))
-            }
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(_) => Err("Hardware adapter disconnected".into()),
+        let Some(line) = self.pipe.receive()? else {
+            return Ok(None);
+        };
+        let s = parse(&line)?;
+        if (s.applied > 0) != self.expecting_write {
+            return Err("Unexpected control state".into());
         }
+        self.reads += 1;
+        self.healthy = if (150..=10000).contains(&s.rpm) {
+            self.healthy.saturating_add(1)
+        } else {
+            0
+        };
+        Ok(Some(s))
     }
-
     pub fn request(&mut self, duty: f32) -> Result<(), String> {
-        let result = if self.armed {
-            if self.reads < 3 || !(40.0..=100.0).contains(&duty) {
+        if self.armed {
+            if !self.fan.writable() || self.healthy < 3 || !(40.0..=100.0).contains(&duty) {
                 return Err("Unsafe control request".into());
             }
-            writeln!(self.input, "SET {:.0}", duty)
+            self.pipe.send(&format!("SET {duty:.0}"))?;
         } else {
-            writeln!(self.input, "READ")
-        };
-        result.map_err(|e| e.to_string())?;
+            self.pipe.send("READ")?;
+        }
         self.expecting_write = self.armed;
         self.sent = Instant::now();
         Ok(())
     }
-
     pub fn stop(mut self) -> Result<(), String> {
-        let _ = writeln!(self.input, "STOP");
-        drop(self.input);
+        let _ = self.pipe.send("STOP");
+        drop(self.pipe.input);
         if !self.armed {
             return Ok(());
         }
-        // Never kill an adapter which could still be restoring the board.
         let end = Instant::now() + Duration::from_secs(3);
         while let Ok(line) = self
+            .pipe
             .output
             .recv_timeout(end.saturating_duration_since(Instant::now()))
         {
@@ -150,6 +271,7 @@ impl Link {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(windows)]
     #[ignore = "Build.ps1 compiles the mock .NET adapter first"]
     fn pipe_roundtrip() {
         let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/RFlow.Adapter.Tests.exe");
