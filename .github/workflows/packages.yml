@@ -1,0 +1,46 @@
+name: Packages
+on:
+  workflow_dispatch:
+  push:
+    paths: ['packaging/**', 'docs/apt/**', '.github/workflows/packages.yml']
+  pull_request:
+    paths: ['packaging/**', 'docs/apt/**', '.github/workflows/packages.yml']
+permissions:
+  contents: read
+
+jobs:
+  winget:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare WinGet on the hosted runner
+        shell: pwsh
+        run: |
+          if (!(Get-Command winget.exe -ErrorAction SilentlyContinue) -or
+              [version]((winget.exe --version).TrimStart('v')) -lt [version]'1.28.0') {
+            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
+            Repair-WinGetPackageManager -AllUsers -Latest
+          }
+          winget.exe --version
+      - name: Validate, install, check the portable alias and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $path = 'packaging/winget/0.7.0'
+          winget.exe validate --manifest $path
+          winget.exe settings --enable LocalManifestFiles
+          try {
+            winget.exe install --manifest $path --scope user --disable-interactivity
+            $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\rflow.exe'
+            if ((Get-FileHash $link).Hash -ne '3407676727D123C6819E43F798254B722AF7837BF49E42E1F5724FDC8EF0BBF5') {
+              throw 'The installed executable does not match the release'
+            }
+            winget.exe uninstall --id spp0770.RFlow --exact --source winget --accept-source-agreements --disable-interactivity
+            if (Test-Path $link) { throw 'WinGet did not remove the alias' }
+          } finally {
+            winget.exe settings --disable LocalManifestFiles
+          }
