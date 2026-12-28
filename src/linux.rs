@@ -49,6 +49,9 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
     match key {
         Keycode::Escape if a.active() => a.stop(),
         Keycode::Escape => a.action(Action::Cancel),
+        Keycode::PageUp | Keycode::PageDown => {
+            a.turn_page(key == Keycode::PageDown);
+        }
         Keycode::Left => a.adjust(-1, 0),
         Keycode::Right => a.adjust(1, 0),
         Keycode::Up => a.adjust(0, 1),
@@ -190,6 +193,10 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 } => {
                     app.drag = Action::Nothing;
                     app.hover = Action::Nothing;
+                }
+                Event::MouseWheel { y, direction, .. } if y != 0 => {
+                    let flipped = direction == sdl2::mouse::MouseWheelDirection::Flipped;
+                    redraw |= app.turn_page((y < 0) != flipped);
                 }
                 Event::MouseButtonDown {
                     mouse_btn: MouseButton::Left,

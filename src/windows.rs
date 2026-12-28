@@ -253,6 +253,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 DragFinish(drop);
                 InvalidateRect(hwnd, null(), 0);
             }
+            WM_MOUSEWHEEL => {
+                let delta = (wp >> 16) as i16;
+                if delta != 0 && APP.with_borrow_mut(|a| a.turn_page(delta < 0)) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
             WM_LBUTTONDOWN => {
                 let p = pos(lp);
                 let act = APP.with_borrow_mut(|a| {
@@ -339,6 +345,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                     VK_ESCAPE if a.active() => a.stop(),
                     VK_ESCAPE => a.action(Action::Cancel),
+                    VK_PRIOR | VK_NEXT => {
+                        a.turn_page(wp as u16 == VK_NEXT);
+                    }
                     VK_LEFT => a.adjust(-1, 0),
                     VK_RIGHT => a.adjust(1, 0),
                     VK_UP => a.adjust(0, 1),

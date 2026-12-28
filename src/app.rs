@@ -217,6 +217,29 @@ impl App {
             .find(|(b, _)| inside(*b, p))
             .map_or(Action::Nothing, |v| v.1)
     }
+    // Only follow an enabled pager on the current screen. Scrolling over
+    // the editor must never adjust a curve or change the selected hardware.
+    pub fn turn_page(&mut self, forward: bool) -> bool {
+        use crate::hub::Nav;
+        if self.modal != Modal::None || self.drag != Action::Nothing {
+            return false;
+        }
+        let next = self.zones.iter().find_map(|(_, action)| {
+            let (page, current) = match *action {
+                Action::Go(Nav::LivePage(p)) => (p, self.hub.live_page),
+                Action::Go(Nav::ListPage(p)) => (p, self.hub.page),
+                Action::Go(Nav::PickPage(p)) => (p, self.hub.pick_page),
+                _ => return None,
+            };
+            (page != current && (page > current) == forward).then_some(*action)
+        });
+        if let Some(action) = next {
+            self.action(action);
+            self.zones.clear();
+            return true;
+        }
+        false
+    }
     pub fn restart(&mut self) {
         self.ctl = Controller::default();
         self.history.clear();

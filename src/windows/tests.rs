@@ -65,6 +65,10 @@ fn dashboard_navigation_and_replay() {
             );
         }
         a.hub.tab = Tab::Live;
+    } else {
+        a.hub.live.names = (0..10).map(|id| format!("Sensor{id}_C")).collect();
+        a.hub.live.names.push("FAN1_RPM".into());
+        a.hub.live.history.push_back(vec![Some(55.); 11]);
     }
     unsafe {
         let input = GdiplusStartupInput {
@@ -217,7 +221,7 @@ fn dashboard_navigation_and_replay() {
         assert!(a.modal == Modal::None);
         a.hub.live.gpu_only = false;
         render(&mut a, "live");
-        if output.is_some() {
+        if !a.hub.live.history.is_empty() {
             a.action(a.hit([140., 413.]));
             assert!(a.hub.detail.is_some());
             render(&mut a, "detail");
@@ -229,15 +233,22 @@ fn dashboard_navigation_and_replay() {
             );
             a.action(a.hit([224., 355.]));
             render(&mut a, "temperatures");
-            assert_eq!(a.hit([972., 355.]), Action::Go(Nav::LivePage(1)));
-            a.action(a.hit([972., 355.]));
-            render(&mut a, "temperatures-page2");
-            assert_eq!(a.hub.live_page, 1);
+            assert!(!a.turn_page(false));
+            if a.hub.live.count(crate::logs::Unit::Celsius) > crate::hub::LIVE_ROWS {
+                assert_eq!(a.hit([972., 355.]), Action::Go(Nav::LivePage(1)));
+                assert!(a.turn_page(true));
+                render(&mut a, "temperatures-page2");
+                assert_eq!(a.hub.live_page, 1);
+                assert!(a.turn_page(false));
+                render(&mut a, "temperatures");
+                assert_eq!(a.hub.live_page, 0);
+            }
         }
         let act = a.hit([370., 36.]);
         assert_eq!(act, Action::Go(Nav::Tab(Tab::Curves)));
         a.action(act);
         render(&mut a, "curves");
+        assert!(!a.turn_page(true));
         assert_eq!(a.hit([900., 121.]), Action::Connect);
         assert_eq!(a.hit([80., 709.]), Action::Startup);
         assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));

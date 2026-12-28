@@ -313,7 +313,7 @@ impl Hub {
         if self.tab != Tab::Compare
             || self.picker.is_some()
             || !(60.0..=986.).contains(&x)
-            || !(257.0..=675.).contains(&y)
+            || !((285.0..=394.).contains(&y) || (524.0..=633.).contains(&y))
         {
             return false;
         }
