@@ -13,6 +13,7 @@ mod sensors;
 mod startup;
 mod units;
 mod updates;
+mod usb;
 mod view;
 mod worker;
 
@@ -81,6 +82,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("--coolers") => usb::list(),
         Some("--list-gpus") => pawn::list_gpus(),
         Some("--sensor-guide") => windows::run(Some(access::Origin::Guide)),
         Some("--sensor-access") => windows::run(Some(access::Origin::Live)),
@@ -96,8 +98,14 @@ fn main() -> Result<(), String> {
         Some("--sensors") if std::env::args_os().len() == 2 => sensors::list(),
         Some("--discover") => hwmon::run(false),
         Some("--list") => hwmon::run(true),
+        Some("--coolers") => {
+            usb::list();
+            Ok(())
+        }
         Some("--smoke-test") => linux::run(true),
-        Some(_) => Err("Usage: rflow [--list | --sensors | --discover | --smoke-test]".into()),
+        Some(_) => {
+            Err("Usage: rflow [--list | --coolers | --sensors | --discover | --smoke-test]".into())
+        }
         None => linux::run(false),
     }
 }

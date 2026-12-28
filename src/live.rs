@@ -1,6 +1,6 @@
 //! The sensor worker publishes only its newest reading. The UI never waits for a driver.
 use crate::{
-    identify::Detector,
+    identify::{Detector, Risks},
     sensors::{self, Sensors},
     units::Unit,
     worker::Result,
@@ -21,8 +21,8 @@ const INTERVAL: Duration = Duration::from_millis(500);
 struct Frame {
     sampled: Instant,
     values: Vec<Option<f64>>,
-    hint: String,
-    likely_pump: Option<String>,
+    usb: Option<String>,
+    pump_speed: Option<u32>,
 }
 
 #[derive(Default)]
@@ -60,7 +60,7 @@ fn stream(reader: &mut impl Sensors, rx: Receiver<bool>, latest: &Mutex<Latest>)
     if count == 0 {
         return Err("No sensor inputs found. Check drivers and permissions.".into());
     }
-    let mut detector = Detector::new(&names);
+    let mut usb = crate::usb::Monitor::new();
     latest.lock().map_err(|_| "Sensor stream stopped")?.names = Some(names);
     let mut paused = false;
     let mut due = Instant::now();
@@ -85,13 +85,11 @@ fn stream(reader: &mut impl Sensors, rx: Receiver<bool>, latest: &Mutex<Latest>)
         if values.len() != count {
             return Err("Sensor layout changed. Rescan to continue.".into());
         }
-        detector.observe(&values);
-        let (hint, pump) = detector.guidance();
         let frame = Frame {
             sampled: Instant::now(),
             values,
-            hint,
-            likely_pump: pump.map(str::to_owned),
+            usb: usb.status(),
+            pump_speed: usb.speed,
         };
         latest.lock().map_err(|_| "Sensor stream stopped")?.frame = Some(frame);
         due += INTERVAL;
@@ -104,6 +102,8 @@ fn stream(reader: &mut impl Sensors, rx: Receiver<bool>, latest: &Mutex<Latest>)
 #[derive(Default)]
 pub struct Live {
     source: Option<Source>,
+    detector: Detector,
+    pub risks: Risks,
     pub names: Vec<String>,
     pub values: Vec<Option<f64>>,
     pub hint: String,
@@ -131,6 +131,7 @@ impl Live {
 
     pub fn connect(&mut self, gpu_only: bool) {
         *self = Self {
+            risks: std::mem::take(&mut self.risks),
             gpu_only,
             ..Self::default()
         };
@@ -162,19 +163,37 @@ impl Live {
         self.source.take();
     }
 
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self, link: Option<&crate::link::Link>) {
         let Some(source) = self.source.as_ref() else {
             return;
         };
         if let Ok(mut slot) = source.newest.try_lock() {
             if let Some(names) = slot.names.take() {
+                self.detector = Detector::new(&names);
                 self.names = names;
             }
             if let Some(frame) = slot.frame.take() {
                 self.last = Some(frame.sampled);
                 self.values = frame.values;
-                self.hint = frame.hint;
-                self.likely_pump = frame.likely_pump;
+                if let Some(message) = frame.usb {
+                    self.risks.usb = Some(message);
+                } else if self.risks.usb.is_some() {
+                    self.risks.usb=Some("Earlier USB check was inconclusive. Motherboard fans stay read-only this session.".into());
+                }
+                self.detector
+                    .observe(&self.values, &mut self.risks, link, frame.pump_speed);
+                let (hint, pump) = self.detector.guidance();
+                self.likely_pump = pump.map(str::to_owned);
+                self.hint = if pump.is_none()
+                    && self
+                        .names
+                        .iter()
+                        .any(|n| Unit::parse(n) == Some(Unit::Rpm) && self.risks.contains(n))
+                {
+                    "Possible pumps and high-speed fans stay read-only.".into()
+                } else {
+                    hint
+                };
                 self.status.clear();
             }
         }

@@ -2,6 +2,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[path = "../src/worker.rs"]
 mod worker;
+mod usb {
+    pub fn screen() -> crate::worker::Screen {
+        crate::worker::Screen::new(|| None, std::time::Duration::ZERO)
+    }
+}
 use worker::{Hardware, Result};
 
 struct Mock;

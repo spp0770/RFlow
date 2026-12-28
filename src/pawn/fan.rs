@@ -128,7 +128,10 @@ impl Channel {
         rpm: u32,
         low_limit: bool,
     ) -> Result<Output> {
-        if header.is_none() || self.index >= 4 || self.chip == Chip::Ite(0x8695) {
+        if !header.is_some_and(crate::identify::named_fan)
+            || self.index >= 4
+            || self.chip == Chip::Ite(0x8695)
+        {
             return Err("Reserved or unmapped header. Monitoring only.".into());
         }
         if low_limit {

@@ -505,7 +505,7 @@ mod tests {
         });
         assert!(!a.startup.checkbox(&a).1);
         let start = Instant::now();
-        let threshold = if paired { 32 } else { 6 };
+        let threshold = if paired { 32 } else { crate::worker::READS };
         while a.link.as_ref().unwrap().reads < threshold + 4 {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(15));

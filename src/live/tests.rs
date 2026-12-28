@@ -54,7 +54,7 @@ fn paused_worker_sleeps_and_only_publishes_the_latest_frame() {
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        live.poll();
+        live.poll(None);
         if live.values.get(1) == Some(&Some(1802.)) {
             break;
         }

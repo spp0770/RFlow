@@ -116,12 +116,23 @@ impl Review {
     pub fn ready(&self) -> bool {
         matches!(self, Self::Preview(link) if link.can_arm())
     }
-    pub fn poll(&mut self, control: Control, cooling: Answer) -> Result<()> {
+    pub fn poll(
+        &mut self,
+        control: Control,
+        cooling: Answer,
+        risks: &mut crate::identify::Risks,
+    ) -> Result<()> {
         match self {
             Self::Scanning(scan) => {
                 scan.poll()?;
                 if !scan.ready {
                     return Ok(());
+                }
+                for f in &mut scan.fans {
+                    risks.protect(f);
+                }
+                if control.cpu() && risks.usb.is_some() {
+                    return Err("Motherboard control is locked by the USB pump check. Choose GPU only or finish without control.".into());
                 }
                 let picks = suggest(&scan.fans, control, cooling)?;
                 let Self::Scanning(scan) = std::mem::take(self) else {
@@ -132,7 +143,9 @@ impl Review {
                 *self = Self::Preview(link);
             }
             Self::Preview(link) => {
-                if link.poll()?.is_some() {
+                let next = link.poll()?;
+                risks.check(link)?;
+                if next.is_some() {
                     if !link.writable()
                         || link
                             .targets

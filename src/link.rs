@@ -190,7 +190,11 @@ impl Scan {
                     self.gpu = gpu.to_string();
                 }
                 ["F" | "G", ..] if !self.ready => {
-                    self.fans.push(Fan::from_row(&f, self.fans.len())?)
+                    let mut fan = Fan::from_row(&f, self.fans.len())?;
+                    if legacy() {
+                        fan.reason = "Legacy adapter. Monitoring only.".into();
+                    }
+                    self.fans.push(fan);
                 }
                 ["READY"] if !self.ready && !self.cpu.is_empty() && !self.fans.is_empty() => {
                     self.ready = true;
@@ -232,6 +236,7 @@ impl Scan {
             targets.push(Target {
                 fan,
                 group,
+                pattern: Default::default(),
                 sample: Sample::default(),
                 waiting: false,
             });
@@ -265,6 +270,7 @@ pub fn append_open(cmd: &mut String, count: usize, index: usize, group: usize, m
 }
 
 pub struct Target {
+    pattern: crate::worker::Pattern,
     pub waiting: bool,
     pub fan: Fan,
     pub group: usize,
@@ -318,10 +324,18 @@ impl Link {
         }
         scan.open(header, false)
     }
+    fn ready(&self) -> bool {
+        let minimum = if self.targets.iter().all(|t| t.fan.gpu) {
+            3
+        } else {
+            crate::worker::READS
+        };
+        usize::from(self.healthy) >= minimum
+    }
     pub fn can_arm(&self) -> bool {
         !self.armed
             && self.targets.iter().all(|t| t.fan.writable())
-            && self.healthy >= 3
+            && self.ready()
             && self.sent.elapsed().as_secs_f32() < 2.
     }
     pub fn poll(&mut self) -> Result<Option<Sample>, String> {
@@ -349,7 +363,7 @@ impl Link {
             if (s.applied > 0) != self.expecting_write && !(t.waiting && s.applied == 0) {
                 return Err("Unexpected control state".into());
             }
-            if !self.armed && !t.fan.gpu && s.rpm >= crate::worker::FAST_TACH && t.fan.writable() {
+            if s.applied == 0 && !t.fan.gpu && t.pattern.observe(s.rpm) && t.fan.writable() {
                 t.fan.reason = crate::worker::FAST_WARNING.into();
             }
             spinning &= t.waiting && s.rpm <= 10000 || (150..=10000).contains(&s.rpm);
@@ -372,7 +386,7 @@ impl Link {
     pub fn request_batch(&mut self, duties: &[f32]) -> Result<(), String> {
         if self.armed {
             if self.targets.len() != duties.len()
-                || self.healthy < 3
+                || !self.ready()
                 || self.targets.iter().any(|t| !t.fan.writable())
                 || duties.iter().any(|d| !(40.0..=100.0).contains(d))
             {
@@ -437,9 +451,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        for i in 0..3 {
+        for i in 0..crate::worker::READS {
             wait(&mut link).unwrap();
-            if i == 2 {
+            if i + 1 == crate::worker::READS {
                 link.armed = true
             }
             link.request(50.).unwrap();
@@ -456,7 +470,7 @@ mod tests {
     fn pipe_roundtrip() {
         let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
         let mut link = Link::spawn(0, exe).unwrap();
-        for expected in [0, 0, 0, 100, 51] {
+        for expected in [0; crate::worker::READS].into_iter().chain([100, 51]) {
             let sample = loop {
                 if let Some(value) = link.poll().unwrap() {
                     break value;
@@ -465,10 +479,10 @@ mod tests {
             };
             assert_eq!(sample.applied, expected);
             assert_eq!(sample.rpm, 900);
-            if link.reads == 3 {
+            if link.reads == crate::worker::READS {
                 link.armed = true
             }
-            if link.reads < 5 {
+            if link.reads < crate::worker::READS + 2 {
                 link.request(51.).unwrap();
             }
         }

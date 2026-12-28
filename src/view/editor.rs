@@ -603,7 +603,9 @@ impl View<'_> {
                 );
                 self.button(
                     [826., 685., 182., 43.],
-                    if l.writable() {
+                    if l.writable() && !l.can_arm() {
+                        "Checking speeds…"
+                    } else if l.writable() {
                         "Review & enable"
                     } else {
                         "Monitor only"

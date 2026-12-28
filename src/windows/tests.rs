@@ -120,6 +120,11 @@ fn fan_editor_and_sensor_navigation() {
         assert_eq!(a.hit([360., 36.]), Action::Go(Nav::Tab(Tab::Live)));
         a.action(a.hit([360., 36.]));
         render(&mut a, "live");
+        a.hub.live.risks.usb = Some(
+            "NZXT Kraken X53–X73 on USB · Pump 2800 RPM · Motherboard fans are read-only.".into(),
+        );
+        render(&mut a, "usb");
+        a.hub.live.risks.usb = None;
         let original = a.profiles;
         // The version label opens the panel without contacting GitHub.
         assert_eq!(a.hit([913., 36.]), Action::CheckUpdates);
@@ -371,7 +376,7 @@ fn fan_editor_and_sensor_navigation() {
             render(&mut a, "waiting");
             assert!(a.latest.is_none());
             let start = Instant::now();
-            while a.link.as_ref().unwrap().reads < 3 {
+            while a.link.as_ref().unwrap().reads < crate::worker::READS {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 std::thread::sleep(Duration::from_millis(20));
                 assert!(a.refresh());
@@ -404,7 +409,7 @@ fn fan_editor_and_sensor_navigation() {
             a.action(Action::Assign(1));
             a.action(Action::Monitor);
             let start = Instant::now();
-            while a.link.as_ref().unwrap().reads < 3 {
+            while a.link.as_ref().unwrap().reads < crate::worker::READS {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 std::thread::sleep(Duration::from_millis(20));
                 a.tick()

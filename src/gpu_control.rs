@@ -42,7 +42,14 @@ impl Fan {
         if !(10000..=115000).contains(&temp) || rpm > 30000 {
             return None;
         }
+        let upper = name.to_ascii_uppercase();
         let reason = match driver.target() {
+            _ if ["PUMP", "AIO", "LIQUID", "WATERFORCE", "HYBRID"]
+                .iter()
+                .any(|key| upper.contains(key)) =>
+            {
+                Some("Possible liquid-cooled GPU. Monitoring only.".into())
+            }
             Ok(None) if (150..=10000).contains(&rpm) => None,
             Ok(None) => Some(STOPPED.into()),
             Ok(Some(_)) => Some("GPU fan already under manual control.".into()),
@@ -259,6 +266,17 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn liquid_cooling_label_vetoes_even_an_idle_graphics_channel() {
+        for speed in [0, 950] {
+            let (driver, _) = probe(speed, None);
+            let mut f = Fan::probe("GPU / AIO pump".into(), driver.clone()).unwrap();
+            #[cfg(windows)]
+            f.allow_idle();
+            assert!(f.apply(100).is_err());
+            assert_eq!(driver.writes.get(), 0);
+        }
+    }
     fn probe(rpm: u32, manual: Option<u32>) -> (Rc<State>, Fan) {
         let s = Rc::new(State::default());
         s.rpm.set(rpm);
@@ -315,14 +333,21 @@ mod tests {
                 approved,
                 || {
                     i += 1;
-                    if i == 6 {
+                    if i == crate::worker::READS + 3 {
                         s.rpm.set(1750);
                     }
-                    if i == 11 {
+                    if i == crate::worker::READS + 8 {
                         s.rpm.set(0);
                     }
-                    assert!(i <= 11);
-                    Ok(Some(if i <= 3 { "READ" } else { "SET 40 48" }.into()))
+                    assert!(i <= crate::worker::READS + 8);
+                    Ok(Some(
+                        if i <= crate::worker::READS {
+                            "READ"
+                        } else {
+                            "SET 40 48"
+                        }
+                        .into(),
+                    ))
                 },
                 |_| Ok(()),
             )

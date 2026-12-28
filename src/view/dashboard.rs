@@ -156,16 +156,17 @@ impl View<'_> {
                 }
                 let pump = fans
                     && !stale
-                    && l.likely_pump.as_deref().is_some_and(|p| {
-                        let name = &l.names[i];
-                        name.strip_suffix("_RPM")
-                            .or_else(|| name.strip_suffix(" RPM"))
-                            == Some(p)
-                    });
+                    && (l.risks.contains(&l.names[i])
+                        || l.likely_pump.as_deref().is_some_and(|p| {
+                            let name = &l.names[i];
+                            name.strip_suffix("_RPM")
+                                .or_else(|| name.strip_suffix(" RPM"))
+                                == Some(p)
+                        }));
                 if pump {
                     c.text(
                         [x + 218., y, 108., 36.],
-                        "Likely pump",
+                        "Possible pump",
                         13.,
                         GOLD,
                         true,
@@ -204,6 +205,8 @@ impl View<'_> {
                 "Couldn’t save setup answers. They’ll last for this session.",
                 GOLD,
             )
+        } else if let Some(usb) = l.risks.usb.as_deref() {
+            (usb, GOLD)
         } else if !l.hint.is_empty() && !l.gpu_only && !a.hub.sensors.groups[0].is_empty() {
             (l.hint.as_str(), DIM)
         } else {

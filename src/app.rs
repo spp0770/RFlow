@@ -410,9 +410,9 @@ impl App {
         crate::access::poll(self);
         #[cfg(windows)]
         crate::startup::poll(self);
-        self.hub.live.poll();
+        self.hub.live.poll(self.link.as_ref());
         if self.modal == Modal::Guide && self.guide.step == FINAL_STEP {
-            self.guide.poll(self.hub.live.likely_pump.as_deref());
+            self.guide.poll(&mut self.hub.live);
         }
         self.update_curve();
     }
@@ -421,8 +421,13 @@ impl App {
             if let Err(e) = scan.poll() {
                 self.scan = None;
                 self.error(e);
-            } else if scan.ready && scan.gpu == "-" {
-                self.gaming = false;
+            } else if scan.ready {
+                for f in &mut scan.fans {
+                    self.hub.live.risks.protect(f);
+                }
+                if scan.gpu == "-" {
+                    self.gaming = false;
+                }
             }
             return;
         }
@@ -441,7 +446,9 @@ impl App {
     fn live_tick(&mut self) -> Result<(), String> {
         let curve = self.curve();
         let link = self.link.as_mut().unwrap();
-        let Some(s) = link.poll()? else { return Ok(()) };
+        let next = link.poll()?;
+        self.hub.live.risks.check(link)?;
+        let Some(s) = next else { return Ok(()) };
         #[cfg(windows)]
         if let Some(guard) = &mut self.startup.guard {
             if link.automatic {
@@ -1099,7 +1106,7 @@ mod tests {
             }
             panic!("Mock fan did not reply");
         };
-        for _ in 0..3 {
+        for _ in 0..crate::worker::READS {
             wait(&mut a)
         }
         a.action(Action::Arm);

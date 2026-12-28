@@ -1,6 +1,121 @@
 //! Passive classification only. Tachometers have no device ID. No finding grants
 //! write access, binds a channel, or emits a trial PWM command.
 
+use crate::{
+    link::{Fan, Link},
+    worker::{FAST_WARNING, Pattern},
+};
+
+// A bare "fan3" or a PWM number has no information about its role.
+pub fn named_fan(s: &str) -> bool {
+    let name = s.trim().to_ascii_uppercase().replace([' ', '_', '-'], "");
+    [
+        "CPUFAN",
+        "SYSFAN",
+        "SYSTEMFAN",
+        "CASEFAN",
+        "CHAFAN",
+        "CHASSISFAN",
+    ]
+    .iter()
+    .any(|role| {
+        name.strip_prefix(role)
+            .is_some_and(|tail| tail.len() <= 2 && tail.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+// Both native backends use a different display name for a controller row
+// and a live sensor. Keep the full label and collapse equivalent spellings.
+fn header(name: &str) -> &str {
+    let name = name
+        .strip_suffix("_RPM")
+        .or_else(|| name.strip_suffix(" RPM"))
+        .unwrap_or(name);
+    let name = name.rsplit(" / ").next().unwrap_or(name);
+    let name = if name.starts_with("hwmon") {
+        name.splitn(3, ' ').nth(2).unwrap_or(name)
+    } else {
+        name
+    };
+    if let Some((id, label)) = name.split_once(' ')
+        && id
+            .strip_prefix("fan")
+            .is_some_and(|s| s.parse::<usize>().is_ok())
+        && !label.is_empty()
+    {
+        return label;
+    }
+    name
+}
+fn same(a: &str, b: &str) -> bool {
+    fn clean(c: &u8) -> bool {
+        !matches!(*c, b' ' | b'_' | b'-')
+    }
+    header(a)
+        .bytes()
+        .filter(clean)
+        .map(|c| c.to_ascii_uppercase())
+        .eq(header(b)
+            .bytes()
+            .filter(clean)
+            .map(|c| c.to_ascii_uppercase()))
+}
+
+#[derive(Default)]
+pub struct Risks {
+    // Lives for the entire app session, including rescans and reconnects.
+    names: Vec<String>,
+    pub usb: Option<String>,
+}
+impl Risks {
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|n| same(n, name))
+    }
+    fn remember(&mut self, name: &str) {
+        if !self.contains(name) {
+            self.names.push(header(name).to_owned());
+        }
+    }
+    pub fn protect(&mut self, fan: &mut Fan) {
+        if fan.gpu {
+            return;
+        }
+        if matches!(
+            fan.reason.as_str(),
+            crate::usb::AMBIGUOUS | crate::usb::UNKNOWN
+        ) && self.usb.is_none()
+        {
+            self.usb = Some(fan.reason.clone());
+        }
+        if fan.reason == FAST_WARNING || fan.rpm >= crate::worker::FAST_TACH {
+            self.remember(&fan.name);
+        }
+        if fan.writable() {
+            if self.contains(&fan.name) {
+                fan.reason = FAST_WARNING.into();
+            } else if let Some(message) = &self.usb {
+                fan.reason = if message == crate::usb::UNKNOWN {
+                    crate::usb::UNKNOWN
+                } else {
+                    crate::usb::AMBIGUOUS
+                }
+                .into();
+            }
+        }
+    }
+    pub fn check(&mut self, link: &mut Link) -> Result<(), String> {
+        for target in &mut link.targets {
+            self.protect(&mut target.fan);
+        }
+        if (link.armed || link.automatic || link.guided)
+            && let Some(reason) = link.reason()
+        {
+            return Err(reason.to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Range {
     min: u32,
@@ -66,6 +181,8 @@ struct Header {
     cpu: bool,
     pump: bool,
     rpm: Range,
+    pattern: Pattern,
+    matched: u8,
 }
 #[derive(Default)]
 pub struct Detector {
@@ -98,6 +215,8 @@ impl Detector {
                     || key.ends_with("CPU_OPT"),
                 pump: key.contains("PUMP") || key.contains("AIO"),
                 rpm: Range::default(),
+                pattern: Pattern::default(),
+                matched: 0,
             });
         }
         Self {
@@ -105,10 +224,50 @@ impl Detector {
             samples: 0,
         }
     }
-    pub fn observe(&mut self, values: &[Option<f64>]) {
+    pub fn observe(
+        &mut self,
+        values: &[Option<f64>],
+        risks: &mut Risks,
+        link: Option<&Link>,
+        usb_speed: Option<u32>,
+    ) {
         self.samples += 1;
+        // Linux exports dedicated USB pump readings through hwmon, Windows
+        // can also supply a passive HID reading. A match can only add a veto.
+        let reference = usb_speed.or_else(|| {
+            let mut pumps = self.channels.iter().filter(|ch| ch.pump).filter_map(|ch| {
+                let v = values.get(ch.index).copied().flatten()?;
+                (150.0..=30000.0).contains(&v).then_some(v.round() as u32)
+            });
+            let one = pumps.next()?;
+            pumps.next().is_none().then_some(one)
+        });
         for ch in &mut self.channels {
-            ch.rpm.observe(values.get(ch.index).copied().flatten());
+            let value = values.get(ch.index).copied().flatten();
+            let speed = value.unwrap_or_default().round() as u32;
+            let driven = link.is_some_and(|l| {
+                l.armed
+                    && l.targets
+                        .iter()
+                        .any(|t| !t.fan.gpu && same(&ch.name, &t.fan.name))
+            });
+            ch.rpm.observe(if driven { None } else { value });
+            ch.matched = if !driven
+                && !ch.pump
+                && speed >= 150
+                && reference.is_some_and(|p| speed.abs_diff(p) <= p / 20)
+            {
+                ch.matched.saturating_add(1)
+            } else {
+                0
+            };
+            if ch.pattern.observe(if driven { 0 } else { speed })
+                || ch.matched >= 6
+                || speed >= crate::worker::FAST_TACH
+                || speed > 0 && (ch.pump || same(&ch.name, "CPU_OPT"))
+            {
+                risks.remember(&ch.name);
+            }
         }
     }
     // Require two independent signals and a unique candidate. The speed bands
@@ -165,10 +324,62 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slow_pump_matches_a_tach_only_over_repeated_samples() {
+        for hid in [true, false] {
+            let names = [
+                "hwmon1 it87 fan1 CPU FAN RPM",
+                "hwmon4 kraken2 fan2 Pump RPM",
+                "GPU0 fan_RPM",
+                "SYS_FAN2_RPM",
+            ]
+            .map(String::from);
+            let mut detector = Detector::new(&names);
+            let mut risks = Risks::default();
+            for i in 0..6 {
+                assert!(!risks.contains("CPU_FAN"));
+                let speed = 900. + i as f64 * 15.;
+                detector.observe(
+                    &[
+                        Some(speed + 18.),
+                        (!hid).then_some(speed),
+                        Some(3000.),
+                        Some(455.),
+                    ],
+                    &mut risks,
+                    None,
+                    hid.then_some(speed as u32),
+                );
+            }
+            assert!(risks.contains("IT8696E / CPU_FAN"));
+            assert!(risks.contains("it87 / hwmon1 / fan1 CPU-FAN"));
+            assert!(!risks.contains("GPU0 fan"));
+            assert!(!risks.contains("SYS_FAN2"));
+        }
+    }
+    #[test]
+    fn multiple_suspects_stay_read_only_between_scans() {
+        let mut detector =
+            Detector::new(&["CPU_FAN_RPM", "SYS_FAN1_RPM", "CPU_OPT_RPM"].map(String::from));
+        let mut risks = Risks::default();
+        for _ in 0..10 {
+            detector.observe(
+                &[Some(2800.), Some(1370.), Some(900.)],
+                &mut risks,
+                None,
+                None,
+            );
+        }
+        for name in ["IT8696E / CPU_FAN", "SYS_FAN1", "CPU_OPT"] {
+            let mut fan = Fan::from_row(&["F", "0", name, "650", "-"], 0).unwrap();
+            risks.protect(&mut fan);
+            assert!(!fan.writable());
+        }
+    }
     fn detect(names: &[&str], mut values: impl FnMut(usize) -> Vec<Option<f64>>) -> Detector {
         let mut d = Detector::new(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         for i in 0..160 {
-            d.observe(&values(i));
+            d.observe(&values(i), &mut Risks::default(), None, None);
         }
         d
     }

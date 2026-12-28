@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(a.curve(), Curve::preset(2));
         a.action(Action::Focus(3));
         a.action(Action::Preset(0));
-        while a.link.as_ref().unwrap().reads < 3 {
+        while a.link.as_ref().unwrap().reads < crate::worker::READS {
             step(&mut a)
         }
         assert_eq!(a.groups.controllers[0].reading.raw, 53.);

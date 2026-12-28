@@ -209,7 +209,8 @@ impl Guide {
             self.review = Review::start(path);
         }
     }
-    pub fn poll(&mut self, likely_pump: Option<&str>) {
+    pub fn poll(&mut self, live: &mut crate::live::Live) {
+        let likely_pump = live.likely_pump.as_deref();
         if self.control.is_some_and(Control::cpu)
             && likely_pump.is_some_and(|s| {
                 s.to_ascii_uppercase()
@@ -225,7 +226,7 @@ impl Guide {
             return;
         }
         if let (Some(control), Some(cooling)) = (self.control, self.liquid)
-            && let Err(e) = self.review.poll(control, cooling)
+            && let Err(e) = self.review.poll(control, cooling, &mut live.risks)
         {
             self.verified = false;
             self.review = Review::Unavailable(e);
@@ -562,6 +563,21 @@ mod session_tests {
             assert_eq!(a.profiles, profiles);
             assert_eq!([a.groups.curve(0), a.groups.curve(1)], previous);
         }
+    }
+    #[test]
+    #[ignore = "Build the Rust mock with cargo build --example mock first"]
+    fn detecting_usb_after_preview_revokes_cpu_confirmation_but_allows_gpu_only() {
+        let mut a = begin(2, 1);
+        wait(&mut a, |a| a.guide.review.ready());
+        a.action(Action::Guide(Verify));
+        assert!(a.guide.can_enable());
+        a.hub.live.risks.usb = Some(crate::usb::AMBIGUOUS.into());
+        wait(&mut a, |a| matches!(a.guide.review, Review::Unavailable(_)));
+        a.action(Action::Guide(Enable));
+        assert!(!a.active());
+        let mut a = begin(1, 1);
+        a.hub.live.risks.usb = Some(crate::usb::AMBIGUOUS.into());
+        wait(&mut a, |a| a.guide.review.ready());
     }
     #[test]
     #[ignore = "Build the Rust mock with cargo build --example mock first"]

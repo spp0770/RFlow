@@ -300,6 +300,12 @@ impl View<'_> {
 
     fn pump_hint(&self) -> String {
         let live = &self.a.hub.live;
+        if let Some(message) = &live.risks.usb {
+            return message.clone();
+        }
+        if live.risks.contains("CPU_FAN") {
+            return "CPU_FAN could be a pump. RFlow will leave it alone.".into();
+        }
         match (
             self.a.guide.liquid,
             live.likely_pump.as_deref().filter(|_| !live.stale()),
@@ -508,7 +514,7 @@ impl View<'_> {
                 } else {
                     c.text(
                         [174., b[1], 671., 55.],
-                        "Waiting for three healthy readings…",
+                        "Checking fan speeds for signs of a pump…",
                         15.,
                         DIM,
                         true,

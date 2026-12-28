@@ -110,6 +110,9 @@ fn output(
     if matches!((chip, idx), ("it8696", 5..) | ("it8695", _)) {
         return Err("Protected motherboard header.".into());
     }
+    if !graphics && !crate::identify::named_fan(label) {
+        return Err("Unidentified or reserved header. Monitoring only.".into());
+    }
     if !graphics && rpm >= worker::FAST_TACH {
         return Err(worker::FAST_WARNING.into());
     }
@@ -463,7 +466,17 @@ impl Hardware for Inventory {
         if index >= self.fans.len() {
             return self.nvidia[index - self.fans.len()].apply(duty);
         }
-        let hw = self.fans[index].control.as_mut().map_err(|e| e.clone())?;
+        let fan = &mut self.fans[index];
+        if fan.gpu_temp.is_empty() {
+            let rpm = value(fan.speed.as_mut().ok_or("Missing fan speed")?)?;
+            if rpm >= worker::FAST_TACH {
+                return Err(worker::FAST_WARNING.into());
+            }
+            if rpm < 150 {
+                return Err("Fan stalled".into());
+            }
+        }
+        let hw = fan.control.as_mut().map_err(|e| e.clone())?;
         hw.check()?;
         hw.set(duty)
     }

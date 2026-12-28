@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.10.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.10.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -98,7 +98,7 @@ Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use t
 
 Open **Sensors** for two live lists. **Fans** shows speeds in revolutions per minute (RPM), with spinning fans listed first at the initial scan. **Temperatures** shows readings in °C. Use the page arrows to browse either list.
 
-A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disabled speed sensor or an unused connector. A [likely pump](#passive-pump-detection) label is an estimate. To refresh the list, disconnect any selected fan in **Fan curve** and choose **Sensors → Rescan**.
+A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disabled speed sensor or an unused connector. A [possible pump](#passive-pump-detection) label is an estimate. To refresh the list, disconnect any selected fan in **Fan curve** and choose **Sensors → Rescan**.
 
 ![RFlow Sensors showing live fan speeds and temperatures](docs/rflow.png)
 
@@ -144,11 +144,16 @@ Tasks created before 0.8.1 lack this helper. To migrate one manually, disable th
 
 ## Passive pump detection
 
-**Sensors** watches how motherboard fan speeds change to flag a possible pump. It never sends a test pulse or changes the speed of a fan.
+**Possible pump** in Sensors means RFlow leaves that output alone. Setup, manual selection, groups and Windows sign-in all use the same safety checks. Choosing **Air cooling** cannot override them. The detector never sends a speed change to identify a device.
 
-RFlow looks for a common liquid cooling setup with radiator fans rated around 2,100 RPM and a separate, faster pump. It needs at least 120 readings and a unique pair of CPU or pump headers. One must stay fast while the other speeds up from a low baseline at least twice. Missing readings, several possible pumps or overlapping speed ranges can leave the result unresolved. See the [matching rules](src/identify.rs).
+- **USB cooling.** RFlow checks connected devices using Windows Configuration Manager or Linux sysfs. It recognizes [specific model IDs](src/usb.rs) from NZXT Kraken, Corsair Hydro and Elite RGB families and the Aqua Computer D5 NEXT. Windows can read unsolicited pump speed reports on supported Kraken X models. Linux uses pump readings already exposed by hwmon. No extra service, USB driver installation, HID commands or external tool is required for identification. To see the recognized devices, run `.\RFlow.exe --coolers | Out-Host` in PowerShell or `./rflow --coolers` on Linux.
+- **Uncertain wiring.** USB cannot establish which motherboard output drives the pump. A recognized USB cooler or an unsuccessful USB inventory keeps **all motherboard outputs** read-only. Independent graphics fans can still be selected separately. RFlow also excludes graphics outputs identified as potential liquid cooling. It rechecks USB before takeover and about every ten seconds during control. A new veto stops the entire affected session and requests restoration of every output it touched.
+- **Speed checks.** Before control, the worker observes ten consecutive healthy readings on motherboard fans, normally about five seconds. It blocks speeds of 2,400 RPM or more, sustained speeds from 1,700 RPM and steady speeds from 1,200 RPM with at most 4% variation. A gradual climb from low idle can distinguish a temporary high plateau from a high baseline. The 2,400 RPM limit always applies. RFlow excludes its own speed changes from the passive pattern check. See the [rolling window](src/pattern.rs).
+- **Additional clues.** Sensors can flag a slower header tracking a separate pump reading within 5% for six samples. It can also identify a likely pair of radiator fans and a faster pump over a longer observation. See the [matching rules](src/identify.rs). Suspicions stay in effect through rescans for the current app session. A new session checks again.
 
-**Estimates cannot verify wiring.** Tachometers report speed. A splitter can hide other devices, a fast fan can resemble a pump and a slower pump may go undetected. The detector never grants control. The native worker keeps headers observed at 2,400 RPM or more during discovery or passive monitoring read-only for that connection, including fast fans. Reserved header protections still apply. An unknown connector must stay read-only.
+**RPM cannot prove wiring.** A splitter can hide a pump, a fast fan can resemble one and a slow or unsupported pump can go undetected. A PWM-only cooler can appear without a USB device. Leave unfamiliar connections under firmware control. Turn off automatic control before changing cooling hardware.
+
+USB references include the Linux [Kraken X2](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nzxt-kraken2.c), [Kraken X3](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nzxt-kraken3.c) and [D5 NEXT](https://github.com/torvalds/linux/blob/master/drivers/hwmon/aquacomputer_d5next.c) drivers and the [liquidctl device tables](https://github.com/liquidctl/liquidctl/tree/main/liquidctl/driver).
 
 ## Compatibility
 
@@ -157,7 +162,7 @@ RFlow looks for a common liquid cooling setup with radiator fans rated around 2,
 | Platform | Monitoring | Eligible outputs |
 | --- | --- | --- |
 | Windows x64 | AMD Tctl or Intel package temperature, WDDM GPU telemetry, selected ITE and Nuvoton tachometers | Exact board, controller and header matches in the [native map](src/pawn/fan.rs) with recognized automatic modes, plus eligible NVIDIA and AMD graphics fans |
-| Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing writable numbered PWM and mode files in a recognized automatic mode, plus eligible NVIDIA and AMD graphics fans |
+| Linux x64 and ARM64 | Linux hwmon, including coretemp, k10temp, zenpower, supported CPU thermal zones and selected GPU drivers | Supported Nuvoton NCT and ITE IT87 family chips exposing clearly labeled CPU, chassis or system fans with writable numbered PWM and mode files in a recognized automatic mode, plus eligible NVIDIA and AMD graphics fans |
 
 **Monitor only** means RFlow will decline writes. Reasons include missing PWM access, conflicting names, an existing manual setting on Linux or a reserved header. Many laptops, USB hubs, embedded controllers, virtual machines and vendor-specific boards restrict access. Drivers can expose generic names or number fan and PWM channels differently. A matching number alone cannot confirm physical wiring. Never use an unidentified header or a pump.
 
@@ -169,7 +174,7 @@ On Windows, board and graphics discovery can still work when CPU temperature is 
 - AMD on Windows uses [ADL2 Overdrive 5](https://gpuopen-librariesandsdks.github.io/adl/group__OVERDRIVE5API.html) where a Radeon driver exposes a readable automatic mode, controllable percent duty, RPM, temperature and reset. Cards that expose only newer tuning APIs stay read-only.
 - AMD on Linux uses the [amdgpu hwmon interface](https://docs.kernel.org/gpu/amdgpu/thermal.html). It requires a working fan1 tachometer, writable pwm1 and pwm1_enable, automatic mode and a local GPU temperature. The hottest available edge, junction or memory reading drives this fan.
 - Driver channels may control several physical fans together. A stopped GPU fan stays read-only. Wait for normal operation to spin it up, then rescan. The driver may still decline a write or require additional permissions. On Windows, **Enable board sensors** opens the separate PawnIO access guide.
-- RFlow checks the requested duty and mode during control. A stall, missing reading, failed write or lost heartbeat triggers a restore attempt on every selected channel. Verify the response on your hardware. Some drivers do not expose memory or hotspot readings.
+- RFlow checks the requested duty and mode during control. A stall, missing reading, failed write or lost heartbeat triggers a restore attempt on every channel it touched. Verify the response on your hardware. Some drivers do not expose memory or hotspot readings.
 
 ### Windows
 
@@ -195,7 +200,7 @@ The native worker targets single-socket desktops with AMD families 17h through 1
 
 These are candidate routes based on [published motherboard mappings](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs). They have been tested with simulated registers. Hardware revisions and wiring still need physical verification. Unmapped channels, auxiliary Gigabyte controllers, pump headers, CPU_OPT and firmware locks are never enabled by the native Windows worker. RPM monitoring may still be available on [other chips](src/pawn/lpc.rs).
 
-**Optional compatibility mode** is for users with the older [v0.2.0 adapter](https://github.com/spp0770/RFlow/releases/tag/v0.2.0). If you need its broader discovery, prepare that version separately using its instructions, place its trusted `hardware` folder next to the new executable, and launch `RFlow.exe --legacy`. This explicitly runs the old .NET and LibreHardwareMonitor worker with its own matching rules. It is never downloaded or launched automatically. Always verify its header labels independently.
+**Optional compatibility mode** is for users with the older [v0.2.0 adapter](https://github.com/spp0770/RFlow/releases/tag/v0.2.0). If you need its broader discovery, prepare that version separately using its instructions, place its trusted `hardware` folder next to the new executable, and launch `RFlow.exe --legacy`. RFlow uses the old .NET and LibreHardwareMonitor worker for monitoring only. It cannot enforce the native pump checks. It is never downloaded or launched automatically. Always verify its header labels independently.
 
 ### Linux
 
@@ -208,7 +213,7 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 ## Before enabling control
 
 - Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit each processor, graphics card and cooler.
-- After three healthy readings, **Review & enable** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
+- After the speed and pump checks, **Review & enable** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
 - Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
 

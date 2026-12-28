@@ -44,6 +44,7 @@ impl Lab {
         for (path, v) in [
             ("hwmon4/temp1_input", "53000"),
             ("hwmon8/temp1_input", "79000"),
+            ("hwmon13/fan6_label", "SYS_FAN2"),
             ("hwmon13/fan6_input", "950"),
             ("hwmon13/pwm6", "160"),
             ("hwmon13/pwm6_enable", "5"),
@@ -71,6 +72,10 @@ impl Drop for Lab {
     }
 }
 
+const N: usize = worker::READS;
+fn batch(after: &[&'static str]) -> Vec<&'static str> {
+    [vec!["READ"; N], after.to_vec()].concat()
+}
 fn exchange(inv: &mut Inventory, open: &str, cmds: &[&str]) -> Result<Vec<String>> {
     let mut it = cmds.iter();
     let mut lines = vec![];
@@ -91,11 +96,7 @@ fn protect_fast_tach_at_discovery_or_during_monitoring() {
     let mut before_rise = lab.scan();
     lab.put("hwmon13/fan6_input", "2850");
     assert!(lab.scan().describe().contains(worker::FAST_WARNING));
-    let result = exchange(
-        &mut before_rise,
-        "OPEN 0 0",
-        &["READ", "READ", "READ", "SET 50"],
-    );
+    let result = exchange(&mut before_rise, "OPEN 0 0", &batch(&["SET 50"]));
     assert_eq!(result.unwrap_err(), worker::FAST_WARNING);
     assert_eq!(lab.state(), ("5".into(), "160".into()));
 }
@@ -122,13 +123,8 @@ fn intel_package_and_ite_automatic() {
     lab.put("hwmon13/name", "it8688");
     lab.put("hwmon13/pwm6_enable", "2");
     let mut inv = lab.scan();
-    let out = exchange(
-        &mut inv,
-        "OPEN 0 0",
-        &["READ", "READ", "READ", "SET 44", "SET 44", "STOP"],
-    )
-    .unwrap();
-    assert_eq!(&out[3..], ["S 53.000 950 100", "S 53.000 950 44"]);
+    let out = exchange(&mut inv, "OPEN 0 0", &batch(&["SET 44", "SET 44", "STOP"])).unwrap();
+    assert_eq!(&out[N..], ["S 53.000 950 100", "S 53.000 950 44"]);
     assert_eq!(lab.state(), ("2".into(), "255".into()));
 }
 #[test]
@@ -142,14 +138,14 @@ fn restoration_on_stall_and_lost_heartbeat() {
             "OPEN 0 1",
             || {
                 n += 1;
-                if n == 6 {
+                if n == N + 3 {
                     assert_eq!(lab.state(), ("1".into(), "191".into()));
                     if !stall {
                         return Err("Lost pipe".into());
                     }
                     lab.put("hwmon13/fan6_input", "0");
                 }
-                Ok(Some(if n <= 3 { "READ" } else { "SET 50" }.into()))
+                Ok(Some(if n <= N { "READ" } else { "SET 50" }.into()))
             },
             |_| Ok(()),
         );
@@ -164,6 +160,8 @@ fn unsupported_devices_stay_read_only() {
         ("hwmon13/name", "pwm-fan"),
         ("hwmon13/fan6_label", "CPU_OPT"),
         ("hwmon13/fan6_label", "AIO PUMP"),
+        ("hwmon13/fan6_label", ""),
+        ("hwmon13/fan6_label", "fan6"),
         ("hwmon13/pwm6_enable", "1"),
         ("hwmon13/pwm6_enable", "17"),
         ("hwmon4/temp1_crit", "82000"),
@@ -173,7 +171,7 @@ fn unsupported_devices_stay_read_only() {
         let mut inv = lab.scan();
         assert!(inv.fans[0].control.is_err());
         let before = lab.state();
-        assert!(exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 50"]).is_err());
+        assert!(exchange(&mut inv, "OPEN 0 0", &batch(&["SET 50"])).is_err());
         assert_eq!(lab.state(), before);
     }
 }
@@ -195,7 +193,7 @@ fn mode_changed_after_scan_is_not_overwritten() {
     let lab = Lab::new();
     let mut inv = lab.scan();
     lab.put("hwmon13/pwm6_enable", "1");
-    assert!(exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 65"]).is_err());
+    assert!(exchange(&mut inv, "OPEN 0 0", &batch(&["SET 65"])).is_err());
     assert_eq!(lab.state(), ("1".into(), "160".into()));
 }
 #[test]
@@ -217,7 +215,7 @@ fn competing_writer_is_rejected() {
     let mut inv = lab.scan();
     let lock = File::open(lab.0.join("hwmon13/pwm6_enable")).unwrap();
     lock.try_lock().unwrap();
-    let err = exchange(&mut inv, "OPEN 0 0", &["READ", "READ", "READ", "SET 44"]).unwrap_err();
+    let err = exchange(&mut inv, "OPEN 0 0", &batch(&["SET 44"])).unwrap_err();
     assert!(err.contains("lock"));
     assert_eq!(lab.state(), ("5".into(), "160".into()));
 }
@@ -226,11 +224,10 @@ fn competing_writer_is_rejected() {
 fn worker_enforces_thermal_hysteresis_without_ui() {
     let lab = Lab::new();
     let mut inv = lab.scan();
-    let mut input = [
-        53000, 53000, 53000, 53000, 78000, 80000, 83000, 76000, 75999,
-    ]
-    .into_iter()
-    .enumerate();
+    let mut input = [53000; N]
+        .into_iter()
+        .chain([53000, 78000, 80000, 83000, 76000, 75999])
+        .enumerate();
     let mut applied = vec![];
     inv.serve(
         "OPEN 0 0",
@@ -239,7 +236,7 @@ fn worker_enforces_thermal_hysteresis_without_ui() {
                 return Ok(None);
             };
             lab.put("hwmon4/temp1_input", &temp.to_string());
-            Ok(Some(if i < 3 { "READ" } else { "SET 42" }.into()))
+            Ok(Some(if i < N { "READ" } else { "SET 42" }.into()))
         },
         |line| {
             applied.push(
@@ -253,7 +250,8 @@ fn worker_enforces_thermal_hysteresis_without_ui() {
         },
     )
     .unwrap();
-    assert_eq!(applied, [0, 0, 0, 100, 75, 90, 100, 100, 42]);
+    assert_eq!(&applied[..N], [0; N]);
+    assert_eq!(&applied[N..], [100, 75, 90, 100, 100, 42]);
     assert_eq!(lab.state(), ("5".into(), "255".into()));
 }
 
@@ -262,7 +260,7 @@ fn invalid_command_or_lost_reply_restores_after_takeover() {
     for fault in ["SET 39", "SET 101", "SET -1", "READ", "UNKNOWN", "pipe"] {
         let lab = Lab::new();
         let mut inv = lab.scan();
-        let mut input = ["READ", "READ", "READ", "SET 60", fault].into_iter();
+        let mut input = batch(&["SET 60", fault]).into_iter();
         let result = inv.serve(
             "OPEN 0 0",
             || Ok(input.next().map(String::from)),
@@ -326,14 +324,9 @@ fn independent_then_shared_gpu_and_motherboard_restore_without_touching_pump() {
     ] {
         let mut inv = lab.scan();
         assert!(inv.describe().contains("G\t2\tamdgpu"));
-        let lines = exchange(
-            &mut inv,
-            open,
-            &["READ", "READ", "READ", "SET 43 48", "SET 43 48", "STOP"],
-        )
-        .unwrap();
-        assert_eq!(lines[3], "S 53.000 950 100|S 79.000 2900 100");
-        assert_eq!(lines[4], expected);
+        let lines = exchange(&mut inv, open, &batch(&["SET 43 48", "SET 43 48", "STOP"])).unwrap();
+        assert_eq!(lines[N], "S 53.000 950 100|S 79.000 2900 100");
+        assert_eq!(lines[N + 1], expected);
         assert_eq!(lab.state(), ("5".into(), "255".into()));
         assert_eq!(text(&lab.0.join("hwmon8/pwm1_enable")), "2");
         assert_eq!(text(&lab.0.join("hwmon13/pwm7_enable")), "5");
@@ -352,7 +345,7 @@ fn batch_rejects_bad_requests_before_any_output_is_touched() {
         ("OPEN 0 0 2 0", "SET 50 50 50"),
         ("OPEN 0 0 2 1", "SET 50 50"),
     ] {
-        let result = exchange(&mut lab.scan(), open, &["READ", "READ", "READ", cmd]);
+        let result = exchange(&mut lab.scan(), open, &batch(&[cmd]));
         assert!(result.is_err());
         assert_eq!(lab.state(), ("5".into(), "160".into()));
         assert_eq!(text(&lab.0.join("hwmon8/pwm1")), "125");
@@ -377,13 +370,13 @@ fn gpu_sensor_loss_and_partial_batch_failure_restore_all_touched_outputs() {
                 "OPEN 0 0 2 0",
                 || {
                     n += 1;
-                    if n == 4 && mode_changed {
+                    if n == N + 1 && mode_changed {
                         lab.put("hwmon8/pwm1_enable", "1")
                     }
-                    if n == 5 {
+                    if n == N + 2 {
                         lab.put("hwmon8/temp1_input", "bad")
                     }
-                    Ok(Some(if n < 4 { "READ" } else { "SET 43 45" }.into()))
+                    Ok(Some(if n <= N { "READ" } else { "SET 43 45" }.into()))
                 },
                 |_| Ok(()),
             )

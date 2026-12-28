@@ -341,7 +341,11 @@ impl Hardware for Inventory {
                         return Err("Below startup duty floor".into());
                     }
                 }
-                if !(150..=10000).contains(&channel.rpm(io)?) {
+                let current = channel.rpm(io)?;
+                if current >= worker::FAST_TACH {
+                    return Err(worker::FAST_WARNING.into());
+                }
+                if current < 150 {
                     return Err("Fan stalled".into());
                 }
                 output.set(io, duty)

@@ -8,8 +8,52 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_millis(2200);
-pub const FAST_TACH: u32 = 2400;
-pub const FAST_WARNING: &str = "Possible pump or high-speed fan. Monitoring only.";
+#[path = "pattern.rs"]
+mod pattern;
+pub use pattern::{FAST_TACH, FAST_WARNING, Pattern, READS};
+
+/// Each child handles exactly one discovery and one connection. A veto
+/// survives a disappearing device or later successful enumeration.
+pub struct Screen {
+    probe: fn() -> Option<&'static str>,
+    veto: Option<&'static str>,
+    checked: Instant,
+    span: Duration,
+}
+impl Screen {
+    pub fn new(probe: fn() -> Option<&'static str>, span: Duration) -> Self {
+        Self {
+            probe,
+            veto: probe(),
+            checked: Instant::now(),
+            span,
+        }
+    }
+    fn describe(&self, inventory: String) -> String {
+        let Some(reason) = self.veto else {
+            return inventory;
+        };
+        inventory
+            .lines()
+            .map(|line| {
+                if line.starts_with("F\t")
+                    && let Some(prefix) = line.strip_suffix("\t-")
+                {
+                    return format!("{prefix}\t{reason}");
+                }
+                line.to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    fn check(&mut self, taking_over: bool) -> Result<()> {
+        if taking_over || self.checked.elapsed() >= Duration::from_secs(10) {
+            self.veto = self.veto.or_else(self.probe);
+            self.checked = Instant::now();
+        }
+        self.veto.map_or(Ok(()), |s| Err(s.into()))
+    }
+}
 
 pub const MAX_FANS: usize = 8;
 struct Channel {
@@ -17,7 +61,8 @@ struct Channel {
     group: usize,
     gaming: bool,
     healthy: u8,
-    fast: bool,
+    pattern: Pattern,
+    passive_since: Option<Instant>,
     hot: bool,
     temperature: u32,
     rpm: u32,
@@ -47,8 +92,19 @@ pub trait Hardware {
     fn apply(&mut self, index: usize, duty: u32) -> Result<()>;
     fn restore(&mut self, index: usize) -> Result<()>;
 
+    #[cfg(test)]
     fn serve(
         &mut self,
+        open: &str,
+        read: impl FnMut() -> Result<Option<String>>,
+        send: impl FnMut(String) -> Result<()>,
+    ) -> Result<()> {
+        self.checked(Screen::new(|| None, Duration::ZERO), open, read, send)
+    }
+
+    fn checked(
+        &mut self,
+        mut screen: Screen,
         open: &str,
         mut read: impl FnMut() -> Result<Option<String>>,
         mut send: impl FnMut(String) -> Result<()>,
@@ -88,7 +144,8 @@ pub trait Hardware {
                 group,
                 gaming,
                 healthy: 0,
-                fast: false,
+                pattern: Pattern::default(),
+                passive_since: None,
                 hot: false,
                 temperature: 0,
                 rpm: 0,
@@ -99,6 +156,7 @@ pub trait Hardware {
         if channels.is_empty() {
             return Err("Select a fan".into());
         }
+        let motherboard = channels.iter().any(|c| !self.graphics_fan(c.index));
         let mut active = false;
         let mut last = Instant::now();
         let mut wall = SystemTime::now();
@@ -118,6 +176,13 @@ pub trait Hardware {
                     Some("READ") if !active => false,
                     _ => return Err("Invalid control request".into()),
                 };
+                if motherboard {
+                    // Latch USB changes even during a long read-only preview.
+                    let result = screen.check(setting && !active);
+                    if setting {
+                        result?;
+                    }
+                }
                 // Sample and validate the whole batch before the first write.
                 for c in &mut channels {
                     let (raw, rpm) = self.sample(c.index, c.gaming)?;
@@ -127,8 +192,21 @@ pub trait Hardware {
                     c.temperature = raw;
                     c.rpm = rpm;
                     let spinning = (150..=10000).contains(&rpm);
-                    c.fast |= !active && !self.graphics_fan(c.index) && rpm >= FAST_TACH;
+                    let board = !self.graphics_fan(c.index);
+                    // Never feed our own ramp back into the passive classifier.
+                    // Keep the hard overspeed veto even after takeover.
+                    let suspect = board
+                        && (if c.started {
+                            rpm >= FAST_TACH
+                        } else {
+                            c.pattern.observe(rpm)
+                        });
                     if !setting {
+                        if !spinning {
+                            c.passive_since = None;
+                        } else {
+                            c.passive_since.get_or_insert_with(Instant::now);
+                        }
                         c.healthy = if spinning {
                             c.healthy.saturating_add(1)
                         } else {
@@ -136,10 +214,17 @@ pub trait Hardware {
                         };
                         continue;
                     }
-                    if c.fast {
+                    if suspect {
                         return Err(FAST_WARNING.into());
                     }
                     self.writable(c.index)?;
+                    if board
+                        && !c.started
+                        && (usize::from(c.healthy) < READS
+                            || c.passive_since.is_none_or(|t| t.elapsed() < screen.span))
+                    {
+                        return Err("Still checking for a pump. Monitoring only.".into());
+                    }
                     let n = fields
                         .next()
                         .and_then(|f| f.parse::<u32>().ok())
@@ -195,8 +280,9 @@ pub trait Hardware {
                             return Err("Stale control batch".into());
                         }
                         active = true;
-                        self.apply(c.index, c.duty)?;
+                        // A failed driver call may still change the mode.
                         c.started = true;
+                        self.apply(c.index, c.duty)?;
                     }
                 }
                 use std::fmt::Write as _;
@@ -220,7 +306,7 @@ pub trait Hardware {
         // Even a partially applied batch must unwind every output. A failed
         // restore must never prevent attempts on the remaining independent fans.
         let mut failure = None;
-        for c in channels.iter().rev() {
+        for c in channels.iter().rev().filter(|c| c.started) {
             if let Err(e) = self.restore(c.index) {
                 failure = Some(e);
             }
@@ -238,7 +324,8 @@ pub trait Hardware {
 pub fn run(mut inventory: Result<impl Hardware>, list: bool) -> Result<()> {
     let result = (|| {
         let hw = inventory.as_mut().map_err(|e| e.clone())?;
-        writeln!(io::stdout(), "{}", hw.describe()).map_err(|e| e.to_string())?;
+        let screen = crate::usb::screen();
+        writeln!(io::stdout(), "{}", screen.describe(hw.describe())).map_err(|e| e.to_string())?;
         if list {
             return Ok(());
         }
@@ -258,7 +345,8 @@ pub fn run(mut inventory: Result<impl Hardware>, list: bool) -> Result<()> {
         let Some(open) = receive(Duration::from_secs(120))? else {
             return Ok(());
         };
-        hw.serve(
+        hw.checked(
+            screen,
             &open,
             || receive(TIMEOUT),
             |msg| writeln!(io::stdout(), "{msg}").map_err(|e| e.to_string()),
@@ -270,4 +358,129 @@ pub fn run(mut inventory: Result<impl Hardware>, list: bool) -> Result<()> {
         let _ = writeln!(io::stdout(), "ERROR {e}");
     }
     result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]
+    struct Bench {
+        board: u32,
+        after: Option<u32>,
+        actions: Vec<(usize, u32)>,
+    }
+    const LOCK: &str = "USB pump detected";
+    impl Hardware for Bench {
+        fn select(&self, i: usize, _: bool) -> Result<()> {
+            assert!(i < 2);
+            Ok(())
+        }
+        fn writable(&self, _: usize) -> Result<()> {
+            Ok(())
+        }
+        fn graphics_fan(&self, i: usize) -> bool {
+            i == 1
+        }
+        fn describe(&self) -> String {
+            "T\tProcessor\tGPU\nF\t0\tCPU_FAN\t900\t-\nG\t1\tGPU\t3050\t-\nREADY".into()
+        }
+        fn sample(&mut self, i: usize, _: bool) -> Result<(u32, u32)> {
+            Ok((49000, if i == 0 { self.board } else { 3050 }))
+        }
+        fn apply(&mut self, i: usize, v: u32) -> Result<()> {
+            self.actions.push((i, v));
+            if i == 0
+                && let Some(n) = self.after
+            {
+                self.board = n;
+            }
+            Ok(())
+        }
+        fn restore(&mut self, i: usize) -> Result<()> {
+            self.actions.push((i, 0));
+            Ok(())
+        }
+    }
+    fn bench(board: u32) -> Bench {
+        Bench {
+            board,
+            ..Default::default()
+        }
+    }
+    fn batch(hw: &mut Bench, screen: Screen) -> Result<()> {
+        let mut cmds = ["READ"; READS].into_iter().chain(["SET 50 50", "STOP"]);
+        hw.checked(
+            screen,
+            "OPEN 1:0 0 0:0 0",
+            || Ok(cmds.next().map(String::from)),
+            |_| Ok(()),
+        )
+    }
+    #[test]
+    fn usb_veto_in_worker_blocks_whole_batch_even_if_command_ignores_picker() {
+        let mut hw = bench(900);
+        let lock = Screen::new(|| Some(LOCK), Duration::ZERO);
+        let lines = lock.describe(hw.describe());
+        assert!(lines.contains(&format!("900\t{LOCK}")));
+        assert!(lines.contains("3050\t-"));
+        assert_eq!(batch(&mut hw, lock).unwrap_err(), LOCK);
+        assert!(hw.actions.is_empty());
+        // A board lock must not prevent a driver-only GPU connection.
+        let mut cmds = ["READ", "READ", "READ", "SET 50", "STOP"].into_iter();
+        hw.checked(
+            Screen::new(|| Some(LOCK), Duration::ZERO),
+            "OPEN 1 0",
+            || Ok(cmds.next().map(String::from)),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(hw.actions, [(1, 100), (1, 0)]);
+    }
+    #[test]
+    fn rechecks_before_first_write_and_latches_across_disconnect() {
+        let mut hw = bench(900);
+        let mut screen = Screen::new(|| None, Duration::ZERO);
+        screen.probe = || Some(LOCK);
+        assert_eq!(batch(&mut hw, screen).unwrap_err(), LOCK);
+        let mut screen = Screen::new(|| Some(LOCK), Duration::ZERO);
+        screen.probe = || None;
+        assert_eq!(batch(&mut hw, screen).unwrap_err(), LOCK);
+        assert!(hw.actions.is_empty());
+    }
+    #[test]
+    fn preflight_rejects_spammed_reads_and_stable_mid_speed_before_touching_gpu() {
+        let mut hw = bench(900);
+        let err = batch(&mut hw, Screen::new(|| None, Duration::from_secs(3))).unwrap_err();
+        assert!(err.contains("checking"));
+        for rpm in [1200, 1680, 1900, 2800] {
+            hw.board = rpm;
+            assert_eq!(
+                batch(&mut hw, Screen::new(|| None, Duration::ZERO)).unwrap_err(),
+                FAST_WARNING
+            );
+        }
+        let mut cmds = ["READ", "READ", "READ", "SET 50"].into_iter();
+        hw.board = 900;
+        assert!(
+            hw.serve("OPEN 0 0", || Ok(cmds.next().map(String::from)), |_| Ok(()))
+                .is_err()
+        );
+        assert!(hw.actions.is_empty());
+    }
+    #[test]
+    fn high_speed_during_control_restores_all_touched_outputs() {
+        let mut hw = bench(900);
+        hw.after = Some(2600);
+        let mut cmds = ["READ"; READS]
+            .into_iter()
+            .chain(["SET 50 50", "SET 50 50", "STOP"]);
+        let e = hw
+            .serve(
+                "OPEN 1 0 0 0",
+                || Ok(cmds.next().map(String::from)),
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(e.starts_with("RESTORED "));
+        assert_eq!(hw.actions, [(1, 100), (0, 100), (0, 0), (1, 0)]);
+    }
 }
