@@ -1,5 +1,6 @@
 //! Linux canvas. The editor uses the same dimensions, colors and hit zones on both platforms.
 use cairo::{Context, FontSlant, FontWeight, LinearGradient};
+use std::borrow::Cow;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 pub type Box2 = [f32; 4];
 pub type Pos = [f32; 2];
@@ -22,10 +23,13 @@ impl Canvas {
     }
     pub fn rect(&self, b: Box2, r: f32, n: u32) {
         let [x, y, w, h] = b.map(f64::from);
+        if w <= 0. || h <= 0. {
+            return;
+        }
         let r = (r as f64).min(w / 2.).min(h / 2.);
         let c = &self.0;
         self.color(n);
-        if r == 0. {
+        if r <= 0. {
             c.rectangle(x, y, w, h)
         } else {
             for (u, v, a) in [
@@ -45,6 +49,24 @@ impl Canvas {
         self.0.arc(x as f64, y as f64, r as f64, 0., TAU);
         let _ = self.0.fill();
     }
+    pub fn arc(&self, [x, y]: Pos, r: f32, start: f32, sweep: f32, width: f32, color: u32) {
+        if sweep == 0. || r <= 0. || width <= 0. {
+            return;
+        }
+        let c = &self.0;
+        self.color(color);
+        c.set_line_width(width as f64);
+        c.set_line_cap(cairo::LineCap::Round);
+        let a = f64::from(start).to_radians();
+        let b = a + f64::from(sweep).to_radians();
+        if sweep > 0. {
+            c.arc(x as f64, y as f64, r as f64, a, b);
+        } else {
+            c.arc_negative(x as f64, y as f64, r as f64, a, b);
+        }
+        let _ = c.stroke();
+        c.set_line_cap(cairo::LineCap::Butt);
+    }
     fn path(&self, points: &[Pos]) {
         for [x, y] in points {
             self.0.line_to(*x as f64, *y as f64);
@@ -58,15 +80,26 @@ impl Canvas {
         let _ = self.0.stroke();
     }
     pub fn area(&self, points: &[Pos], top: f32, bottom: f32) {
+        self.area_tint(points, top, bottom, 0xff97efbc);
+    }
+    pub fn area_tint(&self, points: &[Pos], top: f32, bottom: f32, color: u32) {
+        if points.len() < 3 || top == bottom {
+            return;
+        }
+        let [red, green, blue] =
+            [16, 8, 0].map(|shift| f64::from((color >> shift) & 255u32) / 255.);
         let gradient = LinearGradient::new(0., top as f64, 0., bottom as f64);
-        gradient.add_color_stop_rgba(0., 0.35, 0.9, 0.74, 0.32);
-        gradient.add_color_stop_rgba(1., 0.35, 0.9, 0.74, 0.024);
+        gradient.add_color_stop_rgba(0., red, green, blue, 66. / 255.);
+        gradient.add_color_stop_rgba(1., red, green, blue, 0.);
         let _ = self.0.set_source(&gradient);
         self.path(points);
         let _ = self.0.fill();
     }
     pub fn text(&self, b: Box2, s: &str, size: f32, n: u32, bold: bool, align: i32) {
         let [x, y, w, h] = b.map(f64::from);
+        if s.is_empty() || w <= 0. || h <= 0. {
+            return;
+        }
         let c = &self.0;
         let _ = c.save();
         c.rectangle(x, y, w, h);
@@ -84,17 +117,29 @@ impl Canvas {
         let mut size = f64::from(size) * 0.94;
         c.set_font_size(size);
         let width = |s: &str| c.text_extents(s).map_or(0., |e| e.x_advance());
-        let mut text = s.replace('\0', "");
+        let mut text = if s.contains('\0') {
+            Cow::Owned(s.replace('\0', ""))
+        } else {
+            Cow::Borrowed(s)
+        };
         let mut span = width(&text);
         if span > w - 6. {
             size = (size * (w - 6.) / span).max(10.);
             c.set_font_size(size);
             span = width(&text);
             if span > w - 6. {
-                while !text.is_empty() && width(&text) > w - 21. {
-                    text.pop();
+                // Long sensor labels and filenames can need many characters
+                // removed. Measure a logarithmic number of UTF-8 prefixes.
+                let (mut lo, mut hi) = (0, text.len());
+                while lo < hi {
+                    let mid = text.ceil_char_boundary(lo + (hi - lo).div_ceil(2));
+                    if width(&text[..mid]) <= w - 21. {
+                        lo = mid;
+                    } else {
+                        hi = text.floor_char_boundary(mid - 1);
+                    }
                 }
-                text.push('…');
+                text = Cow::Owned(format!("{}…", &text[..lo]));
                 span = width(&text);
             }
         }
@@ -105,6 +150,9 @@ impl Canvas {
         };
         c.move_to(start.round(), (y + h / 2. + size * 0.35).round());
         let _ = c.show_text(&text);
+        // Cairo's graphics state does not include the current path. A later
+        // arc or line must not start from the end of the last string.
+        c.new_path();
         let _ = c.restore();
     }
     pub fn logo(&self, x: f32, y: f32, r: f32, n: u32) {

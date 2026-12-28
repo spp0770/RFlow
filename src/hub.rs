@@ -1,6 +1,7 @@
+pub mod sensors;
 use crate::{
     live::{self, Live},
-    logs::{Log, Signal},
+    logs::{Log, Signal, Unit},
     worker::Result,
 };
 use std::{
@@ -17,7 +18,7 @@ pub const DURATION_NAMES: [&str; 5] = [
 ];
 pub const FILE_ROWS: usize = 8;
 pub const PICK_ROWS: usize = 12;
-pub const LIVE_ROWS: usize = 14;
+pub const LIVE_ROWS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Tab {
@@ -32,7 +33,8 @@ pub enum Nav {
     Tab(Tab),
     Rescan,
     Detail(usize),
-    LivePage(usize, usize),
+    Group(Unit),
+    LivePage(usize),
     Back,
     Browse,
     Home,
@@ -127,8 +129,11 @@ fn listing(path: &Path) -> Result<Vec<Entry>> {
 pub struct Hub {
     pub tab: Tab,
     pub live: Live,
+    pub sensors: sensors::SensorIndex,
+    pub in_library: bool,
     pub detail: Option<usize>,
-    pub pages: [usize; 2],
+    pub group: Option<Unit>,
+    pub live_page: usize,
     pub duration: usize,
     pub directory: PathBuf,
     pub files: Vec<Entry>,
@@ -149,7 +154,7 @@ pub struct Hub {
 impl Hub {
     #[cfg(test)]
     pub fn init_for_test(&mut self, path: &Path) {
-        self.list(path.to_owned(), false)
+        self.list(path.to_owned(), true)
     }
     pub fn init(&mut self, gpu: bool) {
         self.live.connect(gpu);
@@ -165,6 +170,7 @@ impl Hub {
         if self.listing.is_some() {
             return;
         }
+        self.in_library = home;
         self.directory = path.clone();
         self.files.clear();
         self.page = 0;
@@ -343,14 +349,23 @@ impl Hub {
                 }
             }
             Back => {
+                if self.tab == crate::hub::Tab::Compare && self.picker.is_none() {
+                    self.tab = crate::hub::Tab::Sessions;
+                }
                 self.picker = None;
                 self.detail = None;
             }
             Detail(n) => self.detail = Some(n),
-            LivePage(side, p) => self.pages[side] = p,
+            Group(unit) => {
+                self.group = Some(unit);
+                self.live_page = 0;
+            }
+            LivePage(p) => self.live_page = p,
             Rescan => {
-                self.pages = [0; 2];
+                self.live_page = 0;
+                self.group = None;
                 self.detail = None;
+                self.sensors = Default::default();
                 self.live.connect(self.live.gpu_only)
             }
             Browse => {

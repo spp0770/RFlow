@@ -1,3 +1,4 @@
+//! Optional sensor access. Enter always continues without approving a request.
 use super::*;
 use crate::{
     access::{self, Origin, Probe, Request},
@@ -6,31 +7,6 @@ use crate::{
 };
 
 impl View<'_> {
-    pub(super) fn access_sidebar(&self) {
-        let c = self.c;
-        for (i, (title, first, second)) in [
-            (
-                "Optional setup",
-                "Keep using the available",
-                "readings if you prefer.",
-            ),
-            (
-                "This session",
-                "RFlow asks before using",
-                "administrator access.",
-            ),
-            ("Your fans", "Reading sensors doesn’t", "change fan speeds."),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 151. + i as f32 * 89.;
-            c.text([50., y, 228., 25.], title, 16., FG, true, LEFT);
-            c.text([50., y + 26., 228., 22.], first, 15., DIM, false, LEFT);
-            c.text([50., y + 48., 228., 22.], second, 15., DIM, false, LEFT);
-        }
-    }
-
     pub(super) fn sensor_access(&mut self, origin: Origin) {
         let (a, c) = (self.a, self.c);
         let m = &a.machine;
@@ -39,129 +15,125 @@ impl View<'_> {
         let limited = m.limited();
         let busy = s.busy();
         let suggested = access::suggested(m, origin);
-        let dirty = suggested == Some(Request::Elevate) && a.dirty();
-        let installing = suggested == Some(Request::Install);
         let needs_admin = suggested == Some(Request::Elevate);
-        self.intro(
+        let dirty = needs_admin && a.dirty();
+        let installing = suggested == Some(Request::Install);
+        let request = suggested.filter(|_| !dirty && !s.restart);
+        self.guide_intro(
             if origin == Origin::Guide && a.guide.first_run() {
                 "Welcome to RFlow"
-            } else if limited {
-                "See more sensors"
             } else {
                 "Sensor access"
             },
-            "PawnIO is a Windows driver that lets RFlow read supported CPU and",
-            "motherboard sensors. The readings available depend on your hardware.",
+            "PawnIO is an optional driver for supported CPU and motherboard sensors.",
         );
-        self.panel([344., 226., 668., 156.]);
+
+        // Keep the current state separate from actions and permission prompts.
+        self.panel([152., 224., 736., 108.]);
         let version = match m.probe {
-            Probe::Missing => "Not detected".to_string(),
-            _ if m.driver == "Detected" => "Detected".into(),
-            _ => format!("Installed  ·  {}", m.driver),
+            Probe::Missing => "Not detected".into(),
+            _ if m.driver == "Detected" || m.driver.is_empty() => "Detected".into(),
+            _ => format!("Version {}", m.driver),
         };
         let permission = if m.admin {
             "Administrator"
-        } else if needs_admin {
-            "Standard user"
         } else {
-            "Standard user  ·  Enough for readings"
+            "Standard user"
         };
         let reading = if limited {
             "Limited access".into()
         } else if !live.error.is_empty() || live.stale() {
-            "Check readings in Live".into()
+            "Check Overview".into()
         } else if live.history.is_empty() {
             "Scanning…".into()
         } else {
             format!(
-                "{} speed  ·  {} temperature readings",
+                "{} speeds · {} temps",
                 live.count(Unit::Rpm),
                 live.count(Unit::Celsius)
             )
         };
-        for (i, (title, value, ok)) in [
-            ("PawnIO driver", version.as_str(), m.probe != Probe::Missing),
-            ("Windows permissions", permission, !needs_admin),
-            (
-                "Sensor readings",
-                reading.as_str(),
-                !limited && live.ready(),
-            ),
+        for (i, (label, value, ok)) in [
+            ("PawnIO", version.as_str(), m.probe != Probe::Missing),
+            ("Windows", permission, !needs_admin),
+            ("Readings", reading.as_str(), !limited && live.ready()),
         ]
         .into_iter()
         .enumerate()
         {
-            let y = 233. + i as f32 * 47.;
-            let color = if ok { MINT } else { GOLD };
-            c.dot([370., y + 23.], 4., color);
-            c.text([386., y, 219., 45.], title, 16., FG, true, LEFT);
-            c.text([603., y, 383., 45.], value, 15., color, true, RIGHT);
-            if i < 2 {
-                c.rect([364., y + 46., 625., 1.], 0., LINE)
+            let x = 174. + i as f32 * 244.;
+            if i > 0 {
+                c.rect([x - 21., 247., 1., 62.], 0., LINE);
             }
+            c.text([x, 242., 208., 30.], label, 15., DIM, false, LEFT);
+            c.dot([x + 8., 292.], 4., if ok { MINT } else { GOLD });
+            c.text([x + 19., 274., 190., 34.], value, 17., FG, true, LEFT);
         }
+
         let (title, first, second) = if s.restart {
             (
                 "Windows needs a restart",
-                "You can keep using limited readings for now.",
-                "After restarting, open Sensor access and check again.",
+                "Continue with the available readings for now.",
+                "After restarting Windows, open Sensor access and check again.",
             )
         } else if dirty {
             (
-                "You have unsaved curves",
-                "Save or revert your edits in Curves, then return to Sensor access.",
+                "Save your edits first",
+                "Save or revert your changes in Fan curve, then come back here.",
                 "This keeps your work safe when RFlow reopens.",
             )
         } else if needs_admin && m.probe == Probe::Missing {
             (
-                "First, allow administrator access",
-                "Windows will ask to reopen RFlow for this session. You’ll come back",
-                "here to choose whether to install PawnIO. Nothing installs yet.",
+                "See more sensors",
+                "First, let Windows reopen RFlow as administrator for this session.",
+                "You’ll choose whether to install PawnIO in a separate step.",
             )
         } else if needs_admin && !limited {
             (
-                "Connecting a fan needs administrator access",
-                "Your readings already work. Reopen RFlow as administrator only",
-                "if you want to scan for fans you can connect in Curves.",
+                "Fan control needs administrator access",
+                "Your readings already work. Reopen as administrator to connect a fan.",
+                "The permission lasts until you quit RFlow.",
             )
         } else if needs_admin {
             (
-                "Allow RFlow to read more sensors",
-                "Approve the Windows prompt to reopen RFlow as administrator.",
-                "RFlow will rescan automatically. This permission lasts until you quit.",
+                "See more sensors",
+                "Allow Windows to reopen RFlow as administrator for this session.",
+                "RFlow will scan for sensors again.",
             )
         } else if installing {
             (
                 "Install the signed PawnIO driver?",
-                "RFlow will download PawnIO 2.2.0 from GitHub, verify it and install it",
-                "for all users on this PC. Other apps can also use this driver.",
+                "RFlow will download PawnIO 2.2.0 from GitHub and verify its signature.",
+                "This installs the driver for all users. Other apps can also use it.",
             )
         } else if limited {
             (
-                "PawnIO was detected but can’t be opened",
-                "Try Check again. If it stays unavailable, restart Windows or repair",
-                "the signed PawnIO driver. RFlow won’t replace an existing driver.",
+                "PawnIO is installed but unavailable",
+                "Check again, or restart Windows and repair PawnIO if needed.",
+                "RFlow won’t replace an existing driver.",
             )
         } else {
             (
-                "PawnIO is available",
-                "RFlow checks the sensors your PC exposes. Missing readings can",
-                "depend on the motherboard, graphics driver or how fans are wired.",
+                "Sensor access is ready",
+                "You can monitor your PC without changing fan speeds.",
+                "Available readings depend on the hardware and how fans are connected.",
             )
         };
-        c.text([344., 401., 668., 34.], title, 20., FG, true, LEFT);
-        c.text([344., 443., 668., 27.], first, 16., DIM, false, LEFT);
-        c.text([344., 470., 668., 27.], second, 16., DIM, false, LEFT);
-        if s.cancelable() {
+        c.text([150., 363., 740., 40.], title, 23., FG, true, LEFT);
+        c.text([151., 418., 738., 28.], first, 17., DIM, false, LEFT);
+        c.text([151., 447., 738., 28.], second, 17., DIM, false, LEFT);
+
+        let cancelable = s.cancelable();
+        if cancelable {
             self.button(
-                [344., 523., 259., 46.],
+                [152., 510., 260., 46.],
                 "Cancel download",
                 Access(Request::Cancel),
                 EDGE,
             );
-        } else if let Some(cmd) = suggested.filter(|_| !dirty && !s.restart) {
+        } else if let Some(cmd) = request {
             self.button(
-                [344., 523., 259., 46.],
+                [152., 510., 260., 46.],
                 if installing {
                     "Install PawnIO"
                 } else {
@@ -171,64 +143,59 @@ impl View<'_> {
                 MINT,
             );
         }
+        let x = if request.is_some() || cancelable {
+            426.
+        } else {
+            152.
+        };
         self.button(
-            [
-                if suggested.is_some() && !dirty && !s.restart {
-                    616.
-                } else {
-                    344.
-                },
-                523.,
-                180.,
-                46.,
-            ],
+            [x, 510., 180., 46.],
             "Check again",
             if busy {
                 Nothing
             } else {
                 Access(Request::Recheck)
             },
-            if suggested.is_some() { EDGE } else { DEEP },
+            EDGE,
         );
         let note = s.status();
-        let (message, col) = if !note.is_empty() {
+        let (message, color) = if !note.is_empty() {
             (note.as_str(), if busy || !limited { MINT } else { GOLD })
-        } else if needs_admin && !dirty {
+        } else if request == Some(Request::Elevate) {
             (
-                "This RFlow preview is unsigned. Check the app’s location in the prompt.",
-                DIM,
+                "This preview is unsigned. Check RFlow’s location in the Windows prompt.",
+                GOLD,
             )
         } else if limited {
             (
-                "Optional   ·   You can continue with the readings available now.",
+                "You can continue with the available readings and return here later.",
                 DIM,
             )
         } else {
-            ("No installation is needed.", MINT)
+            ("", DIM)
         };
-        c.text([344., 587., 668., 46.], message, 15., col, true, LEFT);
-        c.rect([28., 670., 984., 1.], 0., LINE);
-        let keys = if busy {
+        if !message.is_empty() {
+            c.text([150., 572., 740., 45.], message, 15., color, true, LEFT);
+        }
+        let hint = if busy {
             "Please wait for setup to finish."
-        } else if dirty || s.restart || suggested.is_none() {
-            "Ctrl+R to check again    ·    Enter to continue"
-        } else if installing {
-            "Ctrl+I to install PawnIO    ·    Enter to continue without installing"
+        } else if request.is_some() {
+            "Optional setup   ·   Press Enter to continue without changes."
         } else {
-            "Ctrl+A to request access    ·    Enter to continue without restarting"
+            "Press Enter to continue."
         };
-        c.text([28., 691., 723., 42.], keys, 14., DIM, false, LEFT);
+        c.text([150., 671., 480., 46.], hint, 14., DIM, false, LEFT);
         let dest = match origin {
             Origin::Guide if limited => "Continue with limited access",
             Origin::Guide => "Continue",
-            Origin::Curves => "Back to Curves",
-            Origin::Live => "Open Live",
+            Origin::Curves => "Back to Fan curve",
+            Origin::Live => "Open Overview",
         };
         self.button(
-            [752., 691., 260., 42.],
+            [634., 671., 254., 46.],
             dest,
             if busy { Nothing } else { Guide(Command::Next) },
-            if limited { EDGE } else { MINT },
+            if request.is_some() { EDGE } else { MINT },
         );
     }
 }

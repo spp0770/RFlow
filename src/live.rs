@@ -394,7 +394,7 @@ impl Live {
                 Event::Saved(path) => {
                     self.file = None;
                     self.pending = false;
-                    self.status = "Recording saved in Sessions".into();
+                    self.status = "Recording saved. Open Recordings to view it.".into();
                     saved = Some(path);
                 }
                 Event::Warning(e) => {

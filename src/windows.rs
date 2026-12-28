@@ -197,21 +197,24 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_TIMER => {
                 let hidden = IsWindowVisible(hwnd) == 0;
-                let (error, idle) = APP.with_borrow_mut(|a| {
-                    if !hidden
+                let (error, idle, repaint) = APP.with_borrow_mut(|a| {
+                    let repaint = if !hidden
                         || a.link.is_some()
                         || a.hub.live.busy()
                         || a.startup.job.is_some()
                         || a.access.busy()
                     {
-                        a.tick();
-                    }
+                        a.refresh()
+                    } else {
+                        false
+                    };
                     (
                         a.modal == Modal::Error,
                         a.link.is_none()
                             && !a.hub.live.busy()
                             && a.startup.job.is_none()
                             && !a.access.busy(),
+                        repaint,
                     )
                 });
                 if APP.with_borrow(|a| a.access.reopened) {
@@ -224,7 +227,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     } else {
                         tray(hwnd, NIM_MODIFY);
                     }
-                } else {
+                } else if repaint {
                     InvalidateRect(hwnd, null(), 0);
                 }
             }
@@ -342,12 +345,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     VK_DOWN => a.adjust(0, -1),
                     VK_S if ctrl && a.editing() => a.action(Action::Save),
                     VK_TAB if a.editing() && !a.active() => {
-                        a.selected = match a.selected {
-                            Action::Point(i) if i < 4 => Action::Point(i + 1),
-                            Action::Point(_) => Action::Slider(0),
-                            Action::Slider(i) if i < 3 => Action::Slider(i + 1),
-                            _ => Action::Point(0),
-                        };
+                        a.focus_next();
                     }
                     _ => {}
                 });

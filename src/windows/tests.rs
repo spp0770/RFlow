@@ -26,7 +26,12 @@ fn dashboard_navigation_and_replay() {
             a.tick();
             std::thread::sleep(Duration::from_millis(5));
         }
-        a.machine = machine();
+        a.machine.cpu = "AMD Ryzen 7 7800X3D 8-Core Processor".into();
+        a.machine.board = "X870 AORUS ELITE WIFI7 ICE".into();
+        a.machine.admin = true;
+        a.machine.installed = true;
+        a.machine.driver = "2.2.0.0".into();
+        a.machine.probe = crate::access::Probe::Ready;
         for (i, key) in ["A", "B"].iter().enumerate() {
             let log = a.hub.logs[i].as_ref().expect(&a.hub.message);
             let fan = a.hub.signal(0, i).unwrap();
@@ -38,6 +43,13 @@ fn dashboard_navigation_and_replay() {
         let log = a.hub.logs[0].as_ref().unwrap();
         let l = &mut a.hub.live;
         l.hint = log.hint.clone();
+        if let Some(name) = log
+            .hint
+            .strip_prefix("Likely pump on ")
+            .and_then(|s| s.split_once("   ·"))
+        {
+            l.likely_pump = Some(name.0.to_owned());
+        }
         l.names = log.signals.iter().map(|s| s.name.clone()).collect();
         for j in (0..240).step_by(2) {
             l.history.push_back(
@@ -97,9 +109,34 @@ fn dashboard_navigation_and_replay() {
                 std::fs::write(format!("target/test-{title}.bmp"), file).unwrap();
             }
         };
+        // Optional isolated, off-screen render benchmark. No live sensors or fan writes.
+        if std::env::var_os("RFLOW_PAINT_BENCH").is_some() {
+            assert!(output.is_some());
+            for tab in [Tab::Live, Tab::Curves] {
+                a.hub.tab = tab;
+                for _ in 0..10 {
+                    Canvas::render(dc, w, h, 1., |c| view::draw(&mut a, c));
+                }
+                let start = Instant::now();
+                for _ in 0..250 {
+                    Canvas::render(dc, w, h, 1., |c| view::draw(&mut a, c));
+                }
+                GdiFlush();
+                eprintln!(
+                    "{tab:?}: {:.3} ms/frame",
+                    start.elapsed().as_secs_f64() * 4.
+                );
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), desktop);
+            GdiplusShutdown(token);
+            return;
+        }
         render(&mut a, "live");
         let original = a.profiles;
-        let open = a.hit([671., 715.]);
+        let open = a.hit([830., 119.]);
         assert_eq!(open, Action::Guide(crate::guide::Command::Open));
         a.action(open);
         use crate::access::{Origin, Probe, Request};
@@ -129,15 +166,15 @@ fn dashboard_navigation_and_replay() {
             };
             a.hub.live.gpu_only = a.machine.limited();
             render(&mut a, name);
-            assert_eq!(a.hit([438., 546.]), Action::Access(request));
+            assert_eq!(a.hit([280., 540.]), Action::Access(request));
             assert_eq!(
-                a.hit([930., 710.]),
+                a.hit([788., 694.]),
                 Action::Guide(crate::guide::Command::Next)
             );
         }
         a.machine = original_machine;
         a.hub.live.gpu_only = false;
-        a.action(a.hit([930., 710.]));
+        a.action(a.hit([788., 694.]));
         assert!(a.access.page.is_none() && !a.access.busy());
         for i in 0..5 {
             assert!(a.modal == Modal::Guide);
@@ -149,18 +186,18 @@ fn dashboard_navigation_and_replay() {
                     .all(|(_, action)| matches!(action, Action::Guide(_)))
             );
             if i < 3 {
-                assert_eq!(a.hit([946., 709.]), Action::Nothing);
+                assert_eq!(a.hit([788., 694.]), Action::Nothing);
                 a.action(a.hit([411., if i == 0 { 576. } else { 478. }]));
                 render(&mut a, &format!("guide{i}-picked"));
             }
             if i == 3 {
-                for (j, x) in [601., 864.].into_iter().enumerate() {
+                for (j, x) in [520., 766.].into_iter().enumerate() {
                     a.action(a.hit([x, 250.]));
                     assert_eq!(a.guide.example, j + 1);
                     render(&mut a, &format!("demo{j}"));
                 }
             }
-            a.action(a.hit([946., 709.]));
+            a.action(a.hit([788., 694.]));
         }
         assert!(a.modal == Modal::None);
         assert_eq!(a.hub.tab, Tab::Live);
@@ -172,44 +209,80 @@ fn dashboard_navigation_and_replay() {
         a.guide = Default::default();
         a.hub.live.gpu_only = true;
         render(&mut a, "limited");
-        assert_eq!(a.hit([780., 104.]), Action::Access(Request::Show));
-        a.action(a.hit([780., 104.]));
+        assert_eq!(a.hit([673., 120.]), Action::Access(Request::Show));
+        a.action(a.hit([673., 120.]));
         assert_eq!(a.access.page, Some(Origin::Live));
         render(&mut a, "access-live");
-        a.action(a.hit([911., 713.]));
+        a.action(a.hit([788., 694.]));
         assert!(a.modal == Modal::None);
         a.hub.live.gpu_only = false;
         render(&mut a, "live");
         if output.is_some() {
-            a.action(a.hit([140., 209.]));
+            a.action(a.hit([140., 413.]));
             assert!(a.hub.detail.is_some());
             render(&mut a, "detail");
             a.action(Action::Cancel);
+            render(&mut a, "live");
+            assert_eq!(
+                a.hit([224., 355.]),
+                Action::Go(Nav::Group(crate::logs::Unit::Celsius))
+            );
+            a.action(a.hit([224., 355.]));
+            render(&mut a, "temperatures");
+            assert_eq!(a.hit([972., 355.]), Action::Go(Nav::LivePage(1)));
+            a.action(a.hit([972., 355.]));
+            render(&mut a, "temperatures-page2");
+            assert_eq!(a.hub.live_page, 1);
         }
-        for (x, tab, name) in [
-            (350., Tab::Curves, "curves"),
-            (456., Tab::Sessions, "sessions"),
-            (566., Tab::Compare, "compare"),
-        ] {
-            let act = a.hit([x, 35.]);
-            assert_eq!(act, Action::Go(Nav::Tab(tab)));
-            if tab == Tab::Sessions {
-                a.hub.tab = tab;
-            } else {
-                a.action(act)
-            }
-            render(&mut a, name);
-            assert!(!a.active());
-            if tab == Tab::Curves {
-                assert_eq!(a.hit([900., 90.]), Action::Connect);
-                assert_eq!(a.hit([520., 90.]), Action::Startup);
-            }
-        }
+        let act = a.hit([370., 36.]);
+        assert_eq!(act, Action::Go(Nav::Tab(Tab::Curves)));
+        a.action(act);
+        render(&mut a, "curves");
+        assert_eq!(a.hit([900., 121.]), Action::Connect);
+        assert_eq!(a.hit([80., 709.]), Action::Startup);
+        assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
+        assert!(
+            !a.zones
+                .iter()
+                .any(|(_, act)| matches!(act, Action::Slider(_)))
+        );
+        a.action(a.hit([911., 205.]));
+        render(&mut a, "smoothing");
+        assert_eq!(a.hit([724., 293.]), Action::Slider(0));
+        assert!(!a.zones.iter().any(|(_, act)| matches!(act, Action::Spike)));
+        a.action(a.hit([743., 205.]));
+        render(&mut a, "preview");
+        assert_eq!(a.hit([723., 590.]), Action::Spike);
+        assert_eq!(a.hit([284., 120.]), Action::Pick);
+        a.action(Action::Pick);
+        render(&mut a, "profiles");
+        assert_eq!(a.hit([248., 168.]), Action::Channel(0));
+        a.action(Action::Cancel);
+        a.modal = Modal::Setup;
+        render(&mut a, "setup");
+        assert_eq!(a.hit([280., 540.]), Action::Cancel);
+        a.action(Action::Cancel);
+        render(&mut a, "curves");
+        assert!(!a.active());
+        assert_eq!(a.hit([500., 36.]), Action::Go(Nav::Tab(Tab::Sessions)));
+        // Avoid opening the user's profile folder. The replay has its own file listing.
+        a.hub.tab = Tab::Sessions;
+        render(&mut a, "sessions");
         if output.is_some() {
-            a.action(a.hit([140., 215.]));
+            let act = a.hit([910., 695.]);
+            assert_eq!(act, Action::Go(Nav::Tab(Tab::Compare)));
+            a.action(act);
+            render(&mut a, "compare");
+            a.action(a.hit([148., 235.]));
             assert_eq!(a.hub.picker, Some((0, 0)));
             render(&mut a, "picker");
+            a.action(a.hit([920., 114.]));
+            assert_eq!(a.hub.picker, None);
+            render(&mut a, "compare");
+            a.action(a.hit([920., 114.]));
+            assert_eq!(a.hub.tab, Tab::Sessions);
         }
+        assert!(!a.active());
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);

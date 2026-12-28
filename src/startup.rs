@@ -153,7 +153,7 @@ fn definition(account: &str, folder: &Path) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>RFlow · guarded CPU_FAN smoothing at sign-in. Disable in RFlow Curves.</Description></RegistrationInfo>
+<RegistrationInfo><Description>RFlow · guarded CPU_FAN smoothing at sign-in. Disable on the Fan curve tab.</Description></RegistrationInfo>
 <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{account}</UserId><Delay>PT15S</Delay></LogonTrigger></Triggers>
 <Principals><Principal id="User"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
@@ -228,7 +228,7 @@ fn install(plan: &Binding) -> Result<()> {
     }
     let name = task_name()?;
     if task(&["/Query", "/TN", &name, "/XML"]).is_ok() {
-        return Err("Existing sign-in task. Disable it in Curves first.".into());
+        return Err("Existing sign-in task. Disable it in Fan curve first.".into());
     }
     let exe = std::env::current_exe().map_err(err)?;
     if exe != dir.join("RFlow.exe") {
@@ -445,7 +445,7 @@ pub fn install_and_run() -> Result<()> {
             serde_json::from_slice(&fs::read(dir.join("resume.json")).map_err(err)?)
                 .map_err(err)?;
         if previous != plan {
-            return Err("Existing sign-in profile differs. Disable it in Curves first.".into());
+            return Err("Existing sign-in profile differs. Disable it in Fan curve first.".into());
         }
         let exe = std::env::current_exe().map_err(err)?;
         if exe != dir.join("RFlow.exe") {

@@ -1,27 +1,59 @@
-use crate::hub::Tab;
-use crate::{app::*, paint::*};
+//! Shared, native interface. Only the visible screen registers hit targets.
+use crate::{
+    app::*,
+    hub::{Nav, Tab},
+    logs::Unit,
+    paint::*,
+};
 use Action::*;
+use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
+
 mod dashboard;
+mod editor;
+mod recordings;
 #[cfg(windows)]
 mod sensor_access;
 mod welcome;
-use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
-const BG: u32 = 0xff101416;
-const PANEL: u32 = 0xff191f22;
-const EDGE: u32 = 0xff2b3337;
-const LINE: u32 = 0xff30393d;
-const LIT: u32 = 0xff344044;
-const FG: u32 = 0xffedf4f4;
-const DIM: u32 = 0xffa4b1b8;
-const FAINT: u32 = 0xff86969e;
-const MINT: u32 = 0xff5ae5bc;
-const DEEP: u32 = 0xff193e36;
-const BLUE: u32 = 0xff82baff;
-const GOLD: u32 = 0xffffbd74;
-const ALERT: u32 = 0xffff8c78;
+const BG: u32 = 0xff101119;
+const PANEL: u32 = 0xff1a1c28;
+const EDGE: u32 = 0xff282b3c;
+const LINE: u32 = 0xff303349;
+const LIT: u32 = 0xff363a51;
+const FG: u32 = 0xfff1f3fc;
+const DIM: u32 = 0xffb5bad1;
+const FAINT: u32 = 0xff9399b6;
+const MINT: u32 = 0xff97efbc;
+const DEEP: u32 = 0xff1d3b35;
+const BLUE: u32 = 0xffaba8ff;
+const GOLD: u32 = 0xffffbe80;
+const ALERT: u32 = 0xffff948f;
+
+fn tone(unit: Unit) -> u32 {
+    match unit {
+        Unit::Rpm => MINT,
+        Unit::Percent => BLUE,
+        Unit::Celsius => GOLD,
+    }
+}
+fn bounds(lo: f32, hi: f32, unit: Unit) -> (f32, f32) {
+    let pad = ((hi - lo) * 0.1).max(match unit {
+        Unit::Rpm => 100.,
+        Unit::Percent => 5.,
+        Unit::Celsius => 2.,
+    });
+    (
+        if lo >= 0. {
+            (lo - pad).max(0.)
+        } else {
+            lo - pad
+        },
+        hi + pad,
+    )
+}
 
 pub fn draw(app: &mut App, c: &Canvas) {
+    app.hub.sensors.sync(&app.hub.live);
     let mut v = View {
         c,
         zones: std::mem::take(&mut app.zones),
@@ -36,14 +68,7 @@ pub fn draw(app: &mut App, c: &Canvas) {
     v.header();
     match app.hub.tab {
         Tab::Live => v.overview(),
-        Tab::Curves => {
-            v.profile_bar();
-            v.metrics();
-            v.curve();
-            v.response();
-            v.history();
-            v.footer();
-        }
+        Tab::Curves => v.editor(),
         Tab::Sessions => v.sessions(),
         Tab::Compare => v.compare(),
     }
@@ -62,8 +87,8 @@ struct View<'a> {
 
 impl View<'_> {
     fn panel(&self, [x, y, w, h]: Box2) {
-        self.c.rect([x, y, w, h], 13., EDGE);
-        self.c.rect([x + 1., y + 1., w - 2., h - 2.], 12., PANEL);
+        self.c.rect([x, y, w, h], 16., EDGE);
+        self.c.rect([x + 1., y + 1., w - 2., h - 2.], 15., PANEL);
     }
     fn button(&mut self, b: Box2, label: &str, act: Action, color: u32) {
         let c = self.c;
@@ -71,379 +96,126 @@ impl View<'_> {
         let hover = enabled && act == self.a.hover;
         let (bg, fg) = match color {
             _ if !enabled => (EDGE, FAINT),
-            MINT => (if hover { 0xff87f1d2 } else { MINT }, BG),
+            MINT => (if hover { 0xffb8ffd4 } else { MINT }, BG),
             ALERT => (if hover { 0xff633832 } else { 0xff482e2b }, ALERT),
-            DEEP => (if hover { 0xff235448 } else { DEEP }, MINT),
+            DEEP => (if hover { 0xff295346 } else { DEEP }, MINT),
             _ => (if hover { LIT } else { EDGE }, FG),
         };
-        c.rect(b, 7., bg);
+        c.rect(b, 9., bg);
         c.text(b, label, 14., fg, true, CENTER);
         if enabled {
             self.zones.push((b, act));
         }
     }
-    fn metrics(&self) {
-        let (a, c) = (self.a, self.c);
-        let r = a.ctl.reading;
-        let missing = a.history.is_empty();
-        let fmt = |v: f32| {
-            if missing {
-                "—".to_owned()
-            } else {
-                format!("{v:.1}")
-            }
-        };
-        let values = [
-            (
-                if a.link.as_ref().is_some_and(|l| l.gaming) {
-                    "Hottest of CPU + GPU"
-                } else {
-                    "CPU temperature"
-                },
-                fmt(r.raw),
-                "°C",
-                GOLD,
-            ),
-            ("Filtered temperature", fmt(r.filtered), "°C", BLUE),
-            (
-                if a.active() {
-                    "Applied duty"
-                } else {
-                    "Fan target"
-                },
-                if missing || (a.active() && a.applied == 0) {
-                    "—".into()
-                } else if a.active() {
-                    a.applied.to_string()
-                } else {
-                    format!("{:.0}", r.duty)
-                },
-                "%",
-                MINT,
-            ),
-            (
-                "Fan speed",
-                if a.rpm == 0 {
-                    "—".into()
-                } else {
-                    a.rpm.to_string()
-                },
-                "RPM",
-                FG,
-            ),
-        ];
-        for (i, (label, value, unit, color)) in values.iter().enumerate() {
-            let x = 30. + i as f32 * 254.;
-            if i != 0 {
-                c.rect([x - 27., 119., 1., 45.], 0., EDGE);
-            }
-            c.text([x, 111., 220., 22.], label, 14., DIM, false, LEFT);
-            c.text(
-                [x - 3., 130., 218., 40.],
-                &format!("{value} {unit}"),
-                26.,
-                *color,
-                true,
-                LEFT,
-            );
-        }
-    }
 
-    fn curve(&mut self) {
-        let (c, a) = (self.c, self.a);
-        self.panel([28., 180., 646., 351.]);
-        c.text([50., 193., 220., 40.], "Fan curve", 20., FG, true, LEFT);
-        let curve = a.curve();
-        c.rect([354., 196., 296., 35.], 9., BG);
-        for (i, label) in PRESETS.iter().enumerate() {
-            let b = [357. + 97. * i as f32, 199., 96., 29.];
-            let selected = curve == Curve::preset(i);
-            if selected || a.hover == Preset(i) {
-                c.rect(b, 7., if selected { DEEP } else { EDGE });
-            }
-            c.text(
-                b,
-                label,
-                14.,
-                if selected { MINT } else { DIM },
-                true,
-                CENTER,
-            );
-            if !a.active() {
-                self.zones.push((b, Preset(i)));
-            }
-        }
-        let [x, y, w, h] = PLOT;
-        let end = xy(83., 100.)[0];
-        c.rect([end, y, x + w - end, h], 0., 0x10ffbd74);
-        for i in 0..=4 {
-            let duty = 100 - 15 * i;
-            let py = y + h * i as f32 / 4.;
-            c.text(
-                [36., py - 12., 44., 24.],
-                &format!("{duty}%"),
-                12.,
-                FAINT,
-                false,
-                RIGHT,
-            );
-            c.line(&[[x, py], [x + w, py]], 1., LINE);
-        }
-        for i in 0..=6 {
-            let px = x + w * i as f32 / 6.;
-            c.line(&[[px, y], [px, y + h]], 1., EDGE);
-            c.text(
-                [px - 24., y + h + 5., 48., 23.],
-                &format!("{}°", 30 + 10 * i),
-                12.,
-                FAINT,
-                false,
-                CENTER,
-            );
-        }
-        let mut points = curve.points.map(|[t, d]| xy(t as f32, d as f32)).to_vec();
-        points.push([x + w, y]);
-        points.extend([[x + w, y + h], [x, y + h]]);
-        c.area(&points, y, y + h);
-        c.line(&points[..7], 2.7, MINT);
-        let r = a.ctl.reading;
-        if !a.history.is_empty() {
-            let t = r.filtered.clamp(30., 90.);
-            let [u, v] = xy(t, curve.duty_at(t));
-            for i in (0..=((y + h - v) / 7.) as i32).rev() {
-                let b = y + h - i as f32 * 7.;
-                c.line(&[[u, b], [u, b - 3.]], 1.3, BLUE);
-            }
-            c.dot([u, v], 10., 0x3382baff);
-            c.dot([u, v], 4.5, BLUE);
-        }
-        let focus = match (a.drag, a.hover) {
-            (Point(i), _) | (_, Point(i)) => Point(i),
-            _ => a.selected,
-        };
-        for (i, p) in points[..6].iter().enumerate() {
-            let hot = focus == Point(i);
-            if hot {
-                c.dot(*p, 12., 0x445ae5bc);
-            }
-            c.dot(
-                *p,
-                if hot { 7. } else { 6. },
-                if i == 5 { GOLD } else { MINT },
-            );
-            if !hot && i != 5 {
-                c.dot(*p, 3.5, PANEL);
-            }
-            if i != 5 && !a.active() {
-                self.zones
-                    .push(([p[0] - 11., p[1] - 11., 22., 22.], Point(i)));
-            }
-        }
-        let hint = if a.active() {
-            "Stop control before editing."
-        } else {
-            "Drag a point or select it and use the arrow keys."
-        };
-        c.text([50., 494., 425., 25.], hint, 13., FAINT, false, LEFT);
-        let info = if let Point(i) = focus {
-            format!("{}°C   /   {}%", curve.points[i][0], curve.points[i][1])
-        } else {
-            "100% at 83°C".into()
-        };
-        c.text(
-            [482., 494., 170., 25.],
-            &info,
-            13.,
-            if matches!(focus, Point(_)) {
-                MINT
-            } else {
-                GOLD
-            },
-            true,
-            RIGHT,
-        );
-    }
-
-    fn response(&mut self) {
-        let (c, a) = (self.c, self.a);
-        self.panel([690., 180., 322., 351.]);
-        c.text([713., 193., 220., 40.], "Response", 20., FG, true, LEFT);
-        let names = [
-            "Spike filter",
-            "Hold before slowing",
-            "Ramp up",
-            "Ramp down",
-        ];
-        for i in 0..4 {
-            let y = 245. + i as f32 * 59.;
-            let n = a.curve().response[i];
-            let (lo, hi) = LIMITS[i];
-            let progress = (n - lo) as f32 / (hi - lo) as f32;
-            let v = if i < 2 {
-                format!("{n} s")
-            } else {
-                format!("{n}% / s")
-            };
-            c.text([714., y, 190., 23.], names[i], 14., DIM, false, LEFT);
-            c.text([898., y, 94., 23.], &v, 14., FG, true, RIGHT);
-            let u = SLIDER_X + SLIDER_W * progress;
-            let v = y + 36.;
-            c.rect([SLIDER_X, v - 2., SLIDER_W, 4.], 2., LIT);
-            if progress > 0. {
-                c.rect([SLIDER_X, v - 2., SLIDER_W * progress, 4.], 2., MINT);
-            }
-            if a.hover == Slider(i) || a.selected == Slider(i) {
-                c.dot([u, v], 11., 0x335ae5bc);
-            }
-            c.dot([u, v], 6., MINT);
-            if !a.active() {
-                self.zones
-                    .push(([SLIDER_X - 9., v - 12., SLIDER_W + 18., 24.], Slider(i)));
-            }
-        }
-        c.rect([714., 485., 274., 1.], 0., LINE);
-        let hot = a.ctl.reading.guard;
-        c.dot([721., 506.], 3.7, if hot { GOLD } else { MINT });
-        c.text(
-            [731., 492., 265., 27.],
-            if hot {
-                "Thermal override active"
-            } else {
-                "Heat bypass starts at 78°C"
-            },
-            13.,
-            if hot { GOLD } else { DIM },
-            false,
-            LEFT,
-        );
-    }
-
-    fn history(&mut self) {
-        let (c, a) = (self.c, self.a);
-        self.panel([28., 547., 984., 138.]);
-        c.text(
-            [50., 557., 180., 32.],
-            "Last 60 seconds",
-            17.,
-            FG,
-            true,
-            LEFT,
-        );
-        for (i, (name, color)) in [("Raw", GOLD), ("Filtered", BLUE), ("Target", MINT)]
-            .iter()
-            .enumerate()
-        {
-            let x = 254. + i as f32 * 102.;
-            c.line(&[[x, 574.], [x + 14., 574.]], 2.5, *color);
-            c.text([x + 20., 560., 72., 27.], name, 13., DIM, false, LEFT);
-        }
-        if a.link.is_none() {
-            self.button(
-                [615., 559., 118., 30.],
-                if a.spike > 0 {
-                    "Spiking…"
-                } else {
-                    "Test spike"
-                },
-                Spike,
-                EDGE,
-            );
-            self.button(
-                [743., 559., 118., 30.],
-                if a.load { "End load" } else { "Test load" },
-                Load,
-                if a.load { DEEP } else { EDGE },
-            );
-            self.button(
-                [871., 559., 118., 30.],
-                if a.heat > 0 { "84°C" } else { "Test heat" },
-                Heat,
-                if a.heat > 0 { ALERT } else { EDGE },
-            );
-        } else {
-            c.text(
-                [628., 560., 360., 27.],
-                CHANNELS[a.profiles.selected],
-                13.,
-                DIM,
-                false,
-                RIGHT,
-            );
-        }
-        let [x, y, w, h] = [53., 601., 934., 65.];
-        for i in 0..=6 {
-            let px = x + w * i as f32 / 6.;
-            c.line(&[[px, y], [px, y + h]], 1., EDGE);
-        }
-        for i in 0..=2 {
-            let py = y + h * i as f32 / 2.;
-            c.line(&[[x, py], [x + w, py]], 1., EDGE);
-        }
-        for (i, color) in [GOLD, BLUE, MINT].iter().enumerate() {
-            let pts: Vec<_> = a
-                .history
-                .iter()
-                .enumerate()
-                .map(|(j, r)| {
-                    let v = [r.raw, r.filtered, r.duty][i];
-                    let u = (SAMPLES - a.history.len() + j) as f32 / (SAMPLES - 1) as f32;
-                    [x + u * w, y + h * (1. - ((v - 35.) / 65.).clamp(0., 1.))]
-                })
-                .collect();
-            c.line(&pts, 1.8, *color);
-            if let Some(p) = pts.last() {
-                c.dot(*p, 3., *color);
-            }
-        }
-    }
-
-    fn footer(&mut self) {
-        let (c, a) = (self.c, self.a);
-        let msg = if !a.message.is_empty() {
-            a.message.as_str()
-        } else if a.active() {
-            "Control active. Esc or closing RFlow requests the previous setting."
-        } else if let Some(l) = &a.link
-            && !l.fan.writable()
-        {
-            &l.fan.reason
-        } else if a.link.is_some() {
-            "Read-only preview. Verify RPM and cooling before enabling control."
-        } else if a.dirty() {
-            "Unsaved profile changes. Simulation uses sample temperatures."
-        } else {
-            "Simulation uses sample temperatures. No fan settings are changed."
-        };
-        c.text([28., 699., 646., 38.], msg, 14., DIM, false, LEFT);
-        #[cfg(windows)]
-        if a.startup.guard.is_some() && !a.active() {
-            self.button([810., 699., 202., 38.], "Cancel startup", Disconnect, EDGE);
+    fn pager(&mut self, x: f32, y: f32, page: usize, pages: usize, prev: Nav, next: Nav) {
+        if pages <= 1 {
             return;
         }
-        if let Some(l) = &a.link
-            && !l.armed
-        {
-            self.button([700., 699., 125., 38.], "Save profile", Save, EDGE);
-            self.button(
-                [836., 699., 176., 38.],
-                if l.fan.writable() {
-                    "Enable control"
-                } else {
-                    "Monitor only"
-                },
-                if l.can_arm() { Confirm } else { Nothing },
-                MINT,
-            );
-        } else if a.active() {
-            self.button([810., 699., 202., 38.], "Restore & stop", Disconnect, ALERT);
+        self.button(
+            [x, y, 33., 32.],
+            "‹",
+            if page > 0 { Go(prev) } else { Nothing },
+            EDGE,
+        );
+        self.c.text(
+            [x + 33., y, 70., 32.],
+            &format!("{} / {}", page + 1, pages),
+            13.,
+            DIM,
+            true,
+            CENTER,
+        );
+        self.button(
+            [x + 103., y, 33., 32.],
+            "›",
+            if page + 1 < pages { Go(next) } else { Nothing },
+            EDGE,
+        );
+    }
+    fn choice(&mut self, b: Box2, text: &str, action: Action, on: bool) {
+        if on || action != Nothing && self.a.hover == action {
+            self.c.rect(b, 8., if on { DEEP } else { EDGE });
+        }
+        self.c
+            .text(b, text, 15., if on { MINT } else { DIM }, true, CENTER);
+        if action != Nothing {
+            self.zones.push((b, action))
+        }
+    }
+    fn header(&mut self) {
+        use crate::live::clock;
+        let (a, c) = (self.a, self.c);
+        c.clear(BG);
+        c.logo(49., 37., 19., MINT);
+        c.text([76., 15., 89., 43.], "RFlow", 25., FG, true, LEFT);
+        c.rect([0., 75., WIDTH, 1.], 0., EDGE);
+        let current = if a.hub.tab == Tab::Compare {
+            Tab::Sessions
         } else {
+            a.hub.tab
+        };
+        for (tab, name, x, w) in [
+            (Tab::Live, "Overview", 185., 122.),
+            (Tab::Curves, "Fan curve", 311., 119.),
+            (Tab::Sessions, "Recordings", 434., 132.),
+        ] {
+            let action = Go(Nav::Tab(tab));
+            let b = [x, 16., w, 42.];
+            let on = current == tab;
+            if a.hover == action {
+                c.rect(b, 10., PANEL);
+            }
+            c.text(b, name, 16., if on { FG } else { DIM }, true, CENTER);
+            if on {
+                c.rect([x + 23., 72., w - 46., 4.], 2., MINT);
+            }
+            self.zones.push((b, action));
+        }
+        let live = &a.hub.live;
+        if a.active() {
+            self.button([588., 18., 145., 38.], "Restore & stop", Disconnect, ALERT);
+        } else {
+            let (col, state) = if live.stale() {
+                (GOLD, "Stale data")
+            } else if live.ready() {
+                (MINT, "Monitoring")
+            } else if !live.history.is_empty() && live.last.is_none() {
+                (BLUE, "Replay")
+            } else if live.names.is_empty() && live.error.is_empty() {
+                (FAINT, "Detecting")
+            } else {
+                (FAINT, "Offline")
+            };
+            let x = if live.busy() { 623. } else { 701. };
+            c.dot([x, 37.], 4., col);
+            c.text([x + 12., 16., 108., 42.], state, 14., col, true, LEFT);
+        }
+        if live.busy() {
             self.button(
-                [728., 699., 121., 38.],
-                "Revert",
-                if a.dirty() { Revert } else { Nothing },
-                EDGE,
+                [748., 18., 112., 38.],
+                "Mark burst",
+                if live.pending { Nothing } else { MarkBurst },
+                DEEP,
             );
-            self.button([861., 699., 151., 38.], "Save profile", Save, MINT);
+            self.button(
+                [870., 18., 138., 38.],
+                &format!("Stop  {}", clock(live.seconds)),
+                if live.pending { Nothing } else { Record },
+                ALERT,
+            );
+        } else {
+            let duration = if a.hub.duration == crate::hub::DURATIONS.len() - 1 {
+                "24 h max"
+            } else {
+                crate::hub::DURATION_NAMES[a.hub.duration]
+            };
+            self.button(
+                [836., 17., 172., 40.],
+                &format!("Record  ·  {duration}"),
+                if live.ready() { Record } else { Nothing },
+                DEEP,
+            );
         }
     }
 
@@ -454,7 +226,7 @@ impl View<'_> {
         self.zones.push((panel, Nothing));
         c.text(
             [164., 103., 540., 42.],
-            "Choose a fan to monitor",
+            "Which fan do you want to preview?",
             23.,
             FG,
             true,
@@ -504,7 +276,7 @@ impl View<'_> {
         );
         self.button(
             [326., 209., 232., 36.],
-            "Gaming · max CPU / GPU",
+            "Hotter of CPU and GPU",
             if gpu { Mode(true) } else { Nothing },
             if a.gaming { DEEP } else { EDGE },
         );
@@ -597,7 +369,7 @@ impl View<'_> {
         }
         self.button(
             [675., 608., 202., 38.],
-            "Monitor selection",
+            "Preview this fan",
             if a.fan.is_some() { Monitor } else { Nothing },
             MINT,
         );
@@ -607,10 +379,10 @@ impl View<'_> {
         let (a, c) = (self.a, self.c);
         self.zones.push(([0., 0., WIDTH, HEIGHT], Cancel));
         if a.modal == Modal::Headers {
-            self.panel([28., 109., 176., 176.]);
-            self.zones.push(([28., 109., 176., 176.], Nothing));
+            self.panel([206., 145., 176., 176.]);
+            self.zones.push(([206., 145., 176., 176.], Nothing));
             for (i, name) in CHANNELS.iter().enumerate() {
-                let b = [35., 116. + 41. * i as f32, 162., 39.];
+                let b = [213., 152. + 41. * i as f32, 162., 39.];
                 let on = a.profiles.selected == i;
                 if on || a.hover == Channel(i) {
                     c.rect(b, 6., if on { DEEP } else { LIT });
@@ -620,7 +392,7 @@ impl View<'_> {
             }
             return;
         }
-        c.rect([0., 0., WIDTH, HEIGHT], 0., 0xb9070b0c);
+        c.rect([0., 0., WIDTH, HEIGHT], 0., 0xc4090a12);
         if a.modal == Modal::Devices {
             self.devices();
             return;
@@ -630,7 +402,7 @@ impl View<'_> {
         self.zones.push((panel, Nothing));
         let title = match a.modal {
             Modal::Arm => "Enable fan control?",
-            Modal::Error => "Hardware or profile warning",
+            Modal::Error => "RFlow needs your attention",
             _ => "Connect hardware",
         };
         c.text([244., 183., 540., 42.], title, 24., FG, true, LEFT);
@@ -646,12 +418,12 @@ impl View<'_> {
                 let m = &a.machine;
                 line(
                     222.,
-                    "The first connection only reads sensors. Control requires a second step.",
+                    "Preview a fan first. You decide whether to change its speed.",
                     DIM,
                 );
                 row(0., "Motherboard", &m.board, FG);
                 row(1., "Processor", &m.cpu, FG);
-                row(2., "Curve slot", a.header(), MINT);
+                row(2., "Profile", a.header(), MINT);
                 if cfg!(target_os = "linux") {
                     row(3., "Hardware adapter", "Linux hwmon", FG);
                     row(

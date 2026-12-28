@@ -57,12 +57,7 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
             a.action(Action::Save)
         }
         Keycode::Tab if a.editing() && !a.active() => {
-            a.selected = match a.selected {
-                Action::Point(i) if i < 4 => Action::Point(i + 1),
-                Action::Point(_) => Action::Slider(0),
-                Action::Slider(i) if i < 3 => Action::Slider(i + 1),
-                _ => Action::Point(0),
-            };
+            a.focus_next();
         }
         _ => {}
     }
@@ -142,20 +137,19 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 }
                 use crate::hub::{Nav, Tab};
                 if app.hub.tab != Tab::Curves {
-                    let (x, dest) = match app.hub.tab {
-                        Tab::Live => (456., Tab::Sessions),
-                        Tab::Sessions => (566., Tab::Compare),
-                        _ => (350., Tab::Curves),
+                    let dest = match app.hub.tab {
+                        Tab::Live => Tab::Sessions,
+                        _ => Tab::Curves,
                     };
-                    let act = app.hit([x, 35.]);
-                    if act != Action::Go(Nav::Tab(dest)) {
+                    let act = Action::Go(Nav::Tab(dest));
+                    if !app.zones.iter().any(|(_, a)| *a == act) {
                         return Err("Missing navigation link".into());
                     }
                     app.action(act);
                     redraw = true;
                     continue;
                 }
-                if app.hit([900., 90.]) != Action::Connect {
+                if app.hit([900., 121.]) != Action::Connect {
                     return Err("Missing connection button".into());
                 }
                 app.action(Action::Connect);
@@ -243,8 +237,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
         }
         if Instant::now() >= deadline {
             if !hidden || app.link.is_some() || app.scan.is_some() || app.hub.live.busy() {
-                app.tick();
-                redraw = true;
+                redraw |= app.refresh();
             }
             if hidden && app.modal == Modal::Error {
                 window.restore();

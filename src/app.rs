@@ -9,9 +9,9 @@ use std::{collections::VecDeque, time::Instant};
 
 pub const WIDTH: f32 = 1040.;
 pub const HEIGHT: f32 = 754.;
-pub const PLOT: Box2 = [92., 263., 547., 199.];
-pub const SLIDER_X: f32 = 722.;
-pub const SLIDER_W: f32 = 264.;
+pub const PLOT: Box2 = [108., 293., 517., 250.];
+pub const SLIDER_X: f32 = 710.;
+pub const SLIDER_W: f32 = 266.;
 pub const SAMPLES: usize = 121;
 
 pub fn xy(t: f32, duty: f32) -> Pos {
@@ -24,6 +24,7 @@ pub enum Action {
     Guide(Command),
     Point(usize),
     Slider(usize),
+    Smoothing(bool),
     Preset(usize),
     Pick,
     Channel(usize),
@@ -115,6 +116,8 @@ pub struct App {
     pub applied: u8,
     pub drag: Action,
     pub selected: Action,
+    pub smoothing: bool,
+    stream_status: (bool, bool, bool),
     pub hover: Action,
     pub zones: Vec<(Box2, Action)>,
     pub load: bool,
@@ -156,6 +159,8 @@ impl App {
             applied: 0,
             drag: Action::Nothing,
             selected: Action::Nothing,
+            smoothing: false,
+            stream_status: (false, false, false),
             hover: Action::Nothing,
             zones: Vec::new(),
             load: false,
@@ -248,6 +253,29 @@ impl App {
         self.t += 0.5;
         let r = self.ctl.tick(&self.curve(), temp, 0.5).unwrap();
         self.push(r);
+    }
+    // Poll workers on every heartbeat, but skip painting idle log and setup screens.
+    pub fn refresh(&mut self) -> bool {
+        use crate::hub::Tab;
+        let updating = self.hub.reading()
+            || self.hub.live.busy()
+            || self.scan.as_ref().is_some_and(|s| !s.ready);
+        let controlling = self.active();
+        let modal = self.modal;
+        #[cfg(windows)]
+        let updating = updating || self.access.busy() || self.startup.job.is_some();
+        self.tick();
+        let l = &self.hub.live;
+        let status = (l.ready(), l.stale(), !l.error.is_empty());
+        let changed = self.stream_status != status;
+        self.stream_status = status;
+        updating
+            || changed
+            || self.active() != controlling
+            || self.modal != modal
+            || self.modal == Modal::Guide && matches!(self.guide.step, 1 | 4)
+            || self.modal == Modal::Arm
+            || self.modal == Modal::None && matches!(self.hub.tab, Tab::Curves | Tab::Live)
     }
     pub fn tick(&mut self) {
         #[cfg(windows)]
@@ -467,6 +495,11 @@ impl App {
                     self.restart();
                 }
             }
+            Smoothing(show) if self.editing() => {
+                self.smoothing = show;
+                self.selected = Nothing;
+                self.drag = Nothing;
+            }
             Point(_) | Slider(_) if !self.active() => {
                 self.drag = act;
                 self.selected = act;
@@ -533,6 +566,17 @@ impl App {
             _ => {}
         }
     }
+    // Tab cycles through handles and reveals the matching side of the editor.
+    pub fn focus_next(&mut self) {
+        use Action::*;
+        self.selected = match self.selected {
+            Point(i) if i < 4 => Point(i + 1),
+            Point(_) => Slider(0),
+            Slider(i) if i < 3 => Slider(i + 1),
+            _ => Point(0),
+        };
+        self.smoothing = matches!(self.selected, Slider(_));
+    }
     pub fn drag_to(&mut self, [x, y]: Pos) {
         if self.active() || !self.editing() {
             return;
@@ -581,6 +625,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quiet_pages_sleep_and_live_charts_refresh() {
+        use crate::hub::Tab;
+        let mut a = App::new();
+        assert!(a.refresh());
+        a.hub.tab = Tab::Sessions;
+        assert!(!a.refresh());
+        a.hub.tab = Tab::Compare;
+        assert!(!a.refresh());
+        a.hub.live.pending = true;
+        assert!(a.refresh());
+        a.hub.live.pending = false;
+        a.hub.tab = Tab::Curves;
+        assert!(a.refresh());
+    }
+
+    #[test]
+    fn keyboard_reveals_sliders_and_toggling_clears_the_drag() {
+        let mut a = App::new();
+        a.hub.tab = crate::hub::Tab::Curves;
+        for _ in 0..6 {
+            a.focus_next()
+        }
+        assert!(a.smoothing);
+        assert_eq!(a.selected, Action::Slider(0));
+        a.action(Action::Slider(0));
+        a.action(Action::Smoothing(false));
+        let profile = a.curve();
+        a.adjust(1, 0);
+        a.drag_to([SLIDER_X, 0.]);
+        assert_eq!(a.curve(), profile);
+        assert_eq!(a.selected, Action::Nothing);
+        assert!(!a.smoothing);
+    }
     #[test]
     fn guide_only_opens_on_an_idle_interactive_first_launch() {
         let mut a = App::new();

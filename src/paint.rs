@@ -1,5 +1,5 @@
 //! Small GDI+ canvas. All handles are owned by one paint and released before returning.
-use std::ptr::null_mut;
+use std::{cell::RefCell, ptr::null_mut};
 use windows_sys::{
     Win32::Graphics::{Gdi::*, GdiPlus::*},
     core::w,
@@ -17,10 +17,25 @@ fn point([x, y]: Pos) -> PointF {
     PointF { X: x, Y: y }
 }
 
+// GDI+ reads the slice synchronously. A Pos and a C PointF are both two
+// consecutive f32s in x/y order, so no conversion buffer is necessary.
+fn points_ptr(points: &[Pos]) -> *const PointF {
+    const {
+        assert!(size_of::<Pos>() == size_of::<PointF>());
+        assert!(align_of::<Pos>() == align_of::<PointF>());
+    }
+    points.as_ptr().cast()
+}
+
 pub struct Canvas {
     g: *mut GpGraphics,
     format: *mut GpStringFormat,
     families: [*mut GpFontFamily; 2],
+    fonts: RefCell<Vec<(f32, bool, *mut GpFont)>>,
+    utf16: RefCell<Vec<u16>>,
+    brush: *mut GpSolidFill,
+    pen: *mut GpPen,
+    path: *mut GpPath,
 }
 
 impl Canvas {
@@ -33,6 +48,11 @@ impl Canvas {
                 g: null_mut(),
                 format: null_mut(),
                 families: [null_mut(); 2],
+                fonts: RefCell::new(Vec::with_capacity(16)),
+                utf16: RefCell::new(Vec::with_capacity(128)),
+                brush: null_mut(),
+                pen: null_mut(),
+                path: null_mut(),
             };
             GdipCreateFromHDC(buffer, &mut c.g);
             GdipScaleWorldTransform(c.g, scale, scale, MatrixOrderPrepend);
@@ -43,7 +63,17 @@ impl Canvas {
             GdipSetStringFormatTrimming(c.format, StringTrimmingEllipsisCharacter);
             GdipCreateFontFamilyFromName(w!("Segoe UI"), null_mut(), &mut c.families[0]);
             GdipCreateFontFamilyFromName(w!("Segoe UI Semibold"), null_mut(), &mut c.families[1]);
+            GdipCreateSolidFill(0, &mut c.brush);
+            GdipCreatePen1(0, 1., UnitPixel, &mut c.pen);
+            GdipSetPenLineJoin(c.pen, LineJoinRound);
+            GdipCreatePath(FillModeWinding, &mut c.path);
             draw(&c);
+            GdipDeletePath(c.path);
+            GdipDeletePen(c.pen);
+            GdipDeleteBrush(c.brush.cast());
+            for (_, _, font) in c.fonts.get_mut().drain(..) {
+                GdipDeleteFont(font);
+            }
             for f in c.families {
                 GdipDeleteFontFamily(f);
             }
@@ -56,12 +86,16 @@ impl Canvas {
         }
     }
 
-    fn fill(&self, color: u32, op: impl FnOnce(*mut GpBrush)) {
+    fn fill(&self, color: u32) -> *mut GpBrush {
         unsafe {
-            let mut brush = null_mut();
-            GdipCreateSolidFill(color, &mut brush);
-            op(brush.cast());
-            GdipDeleteBrush(brush.cast());
+            GdipSetSolidFillColor(self.brush, color);
+            self.brush.cast()
+        }
+    }
+    fn stroke(&self, width: f32, color: u32) {
+        unsafe {
+            GdipSetPenColor(self.pen, color);
+            GdipSetPenWidth(self.pen, width);
         }
     }
     pub fn clear(&self, color: u32) {
@@ -70,14 +104,18 @@ impl Canvas {
         }
     }
     pub fn rect(&self, [x, y, w, h]: Box2, r: f32, color: u32) {
-        self.fill(color, |b| unsafe {
-            if r == 0. {
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        unsafe {
+            let b = self.fill(color);
+            if r <= 0. {
                 GdipFillRectangle(self.g, b, x, y, w, h);
                 return;
             }
-            let d = 2. * r;
-            let mut path = null_mut();
-            GdipCreatePath(FillModeWinding, &mut path);
+            let d = (2. * r).min(w).min(h);
+            let path = self.path;
+            GdipResetPath(path);
             for (px, py, a) in [
                 (x, y, 180.),
                 (x + w - d, y, 270.),
@@ -88,42 +126,76 @@ impl Canvas {
             }
             GdipClosePathFigure(path);
             GdipFillPath(self.g, b, path);
-            GdipDeletePath(path);
-        });
+        }
     }
     pub fn dot(&self, [x, y]: Pos, r: f32, color: u32) {
-        self.fill(color, |b| unsafe {
-            GdipFillEllipse(self.g, b, x - r, y - r, 2. * r, 2. * r);
-        });
+        unsafe {
+            GdipFillEllipse(self.g, self.fill(color), x - r, y - r, 2. * r, 2. * r);
+        }
+    }
+    pub fn arc(&self, [x, y]: Pos, r: f32, start: f32, sweep: f32, width: f32, color: u32) {
+        if sweep == 0. || r <= 0. || width <= 0. {
+            return;
+        }
+        self.stroke(width, color);
+        unsafe {
+            GdipSetPenLineCap197819(self.pen, LineCapRound, LineCapRound, DashCapFlat);
+            GdipDrawArc(self.g, self.pen, x - r, y - r, 2. * r, 2. * r, start, sweep);
+            GdipSetPenLineCap197819(self.pen, LineCapFlat, LineCapFlat, DashCapFlat);
+        }
     }
     pub fn line(&self, points: &[Pos], width: f32, color: u32) {
         if points.len() < 2 {
             return;
         }
-        let pts: Vec<_> = points.iter().copied().map(point).collect();
+        self.stroke(width, color);
         unsafe {
-            let mut pen = null_mut();
-            GdipCreatePen1(color, width, UnitPixel, &mut pen);
-            GdipSetPenLineJoin(pen, LineJoinRound);
-            GdipDrawLines(self.g, pen, pts.as_ptr(), pts.len() as i32);
-            GdipDeletePen(pen);
+            GdipDrawLines(self.g, self.pen, points_ptr(points), points.len() as i32);
         }
     }
     pub fn area(&self, points: &[Pos], top: f32, bottom: f32) {
-        let pts: Vec<_> = points.iter().copied().map(point).collect();
+        self.area_tint(points, top, bottom, 0xff97efbc);
+    }
+    pub fn area_tint(&self, points: &[Pos], top: f32, bottom: f32, color: u32) {
+        if points.len() < 3 || top == bottom {
+            return;
+        }
+        let rgb = color & 0x00ff_ffff;
         unsafe {
             let mut b = null_mut();
             GdipCreateLineBrush(
                 &point([0., top]),
                 &point([0., bottom]),
-                0x505ae5bc,
-                0x065ae5bc,
+                0x4200_0000 | rgb,
+                rgb,
                 WrapModeTileFlipY,
                 &mut b,
             );
-            GdipFillPolygon2(self.g, b.cast(), pts.as_ptr(), pts.len() as i32);
+            GdipFillPolygon2(self.g, b.cast(), points_ptr(points), points.len() as i32);
             GdipDeleteBrush(b.cast());
         }
+    }
+    fn font(&self, size: f32, bold: bool) -> *mut GpFont {
+        let mut fonts = self.fonts.borrow_mut();
+        for &(s, weight, font) in fonts.iter() {
+            if s == size && weight == bold {
+                return font;
+            }
+        }
+        let mut font = null_mut();
+        unsafe {
+            GdipCreateFont(
+                self.families[bold as usize],
+                size,
+                FontStyleRegular,
+                UnitPixel,
+                &mut font,
+            );
+        }
+        if !font.is_null() {
+            fonts.push((size, bold, font));
+        }
+        font
     }
     pub fn text(
         &self,
@@ -134,16 +206,17 @@ impl Canvas {
         bold: bool,
         align: i32,
     ) {
-        let utf: Vec<_> = text.encode_utf16().collect();
-        self.fill(color, |b| unsafe {
-            let mut f = null_mut();
-            GdipCreateFont(
-                self.families[bold as usize],
-                size,
-                FontStyleRegular,
-                UnitPixel,
-                &mut f,
-            );
+        if text.is_empty() || w <= 0. || h <= 0. {
+            return;
+        }
+        let f = self.font(size, bold);
+        if f.is_null() {
+            return;
+        }
+        let mut utf = self.utf16.borrow_mut();
+        utf.clear();
+        utf.extend(text.encode_utf16());
+        unsafe {
             GdipSetStringFormatAlign(self.format, align);
             let rect = RectF {
                 X: x,
@@ -158,24 +231,23 @@ impl Canvas {
                 f,
                 &rect,
                 self.format,
-                b,
+                self.fill(color),
             );
-            GdipDeleteFont(f);
-        });
+        }
     }
     pub fn logo(&self, x: f32, y: f32, r: f32, color: u32) {
         self.dot([x, y], 0.18 * r, color);
+        let b = self.fill(color);
         for i in 0..6 {
-            let mut pts = Vec::new();
-            for j in 0..32 {
+            let pts: [PointF; 32] = std::array::from_fn(|j| {
                 let phi = j as f32 * std::f32::consts::TAU / 32.;
                 let dist = 0.61 + 0.36 * phi.cos();
                 let a = i as f32 * std::f32::consts::PI / 3. + 0.4 + 0.38 * phi.sin() - dist * 0.95;
-                pts.push(point([x + dist * r * a.cos(), y + dist * r * a.sin()]));
-            }
-            self.fill(color, |b| unsafe {
-                GdipFillPolygon2(self.g, b, pts.as_ptr(), pts.len() as i32);
+                point([x + dist * r * a.cos(), y + dist * r * a.sin()])
             });
+            unsafe {
+                GdipFillPolygon2(self.g, b, pts.as_ptr(), pts.len() as i32);
+            }
         }
     }
 }
