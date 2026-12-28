@@ -244,6 +244,7 @@ impl Scan {
             pipe: self.pipe,
             targets,
             automatic: false,
+            guided: false,
             gaming,
             sent: Instant::now(),
             reads: 0,
@@ -275,6 +276,7 @@ pub struct Link {
     pipe: Pipe,
     pub targets: Vec<Target>,
     pub automatic: bool,
+    pub guided: bool,
     pub gaming: bool,
     sent: Instant,
     pub reads: usize,
@@ -285,7 +287,7 @@ pub struct Link {
 }
 impl Link {
     pub fn grouped(&self) -> bool {
-        self.automatic || self.targets.len() > 1 || self.targets[0].fan.gpu
+        self.automatic || self.guided || self.targets.len() > 1 || self.targets[0].fan.gpu
     }
     pub fn writable(&self) -> bool {
         self.targets.iter().all(|t| t.fan.writable())

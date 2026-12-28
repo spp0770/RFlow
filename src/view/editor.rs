@@ -31,7 +31,7 @@ impl View<'_> {
             );
             self.button(
                 [819., 99., 189., 42.],
-                "Connect fans",
+                "Enable Control",
                 if a.guide_available() {
                     Connect
                 } else {
@@ -443,6 +443,8 @@ impl View<'_> {
                 "Heat override active"
             } else if link.targets[0].fan.gpu {
                 "Graphics card fan"
+            } else if link.guided {
+                "Setup preset"
             } else if link.automatic {
                 "Windows startup"
             } else {
@@ -537,7 +539,7 @@ impl View<'_> {
         } else if a.dirty() {
             "You have unsaved changes."
         } else {
-            "Connect one fan or several. You’ll confirm before their speeds change."
+            "Choose Enable Control to select fans. You’ll review them before their speeds change."
         };
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]
@@ -602,7 +604,7 @@ impl View<'_> {
                 self.button(
                     [826., 685., 182., 43.],
                     if l.writable() {
-                        "Enable control"
+                        "Review & enable"
                     } else {
                         "Monitor only"
                     },

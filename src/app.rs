@@ -1,5 +1,5 @@
 use crate::{
-    guide::Command,
+    guide::{Command, FINAL_STEP, Review},
     link::{self, Link},
     paint::{Box2, Pos, inside},
     profile,
@@ -373,7 +373,8 @@ impl App {
     // Poll workers on every heartbeat, but skip painting an idle editor.
     pub fn refresh(&mut self) -> bool {
         use crate::hub::Tab;
-        let updating = self.scan.as_ref().is_some_and(|s| !s.ready);
+        let updating = self.scan.as_ref().is_some_and(|s| !s.ready)
+            || matches!(self.guide.review, Review::Scanning(_) | Review::Preview(_));
         let controlling = self.active();
         let modal = self.modal;
         #[cfg(windows)]
@@ -409,8 +410,11 @@ impl App {
         crate::access::poll(self);
         #[cfg(windows)]
         crate::startup::poll(self);
-        self.update_curve();
         self.hub.live.poll();
+        if self.modal == Modal::Guide && self.guide.step == FINAL_STEP {
+            self.guide.poll(self.hub.live.likely_pump.as_deref());
+        }
+        self.update_curve();
     }
     fn update_curve(&mut self) {
         if let Some(scan) = self.scan.as_mut() {
@@ -545,10 +549,7 @@ impl App {
                 Cancel => Command::Skip,
                 _ => return,
             };
-            if let Some(tab) = self.guide.handle(cmd) {
-                self.modal = Modal::None;
-                self.hub.nav(crate::hub::Nav::Tab(tab));
-            }
+            self.setup_action(cmd, link::adapter);
             self.zones.clear();
             return;
         }
@@ -753,18 +754,56 @@ impl App {
             }
             Confirm if self.link.as_ref().is_some_and(Link::can_arm) => self.modal = Modal::Arm,
             Arm if self.modal == Modal::Arm && self.link.as_ref().is_some_and(Link::can_arm) => {
-                self.modal = Modal::None;
-                self.link.as_mut().unwrap().armed = true;
-                self.groups.takeover();
-                self.ctl = Controller::takeover();
-                self.selected = Nothing;
-                self.message.clear();
+                self.arm();
             }
             _ => {}
         }
     }
-    // Scanning never selects a header. Monitoring and enabling control
-    // both require separate choices, even if only one fan is available.
+    fn arm(&mut self) {
+        self.modal = Modal::None;
+        self.link.as_mut().unwrap().armed = true;
+        self.groups.takeover();
+        self.ctl = Controller::takeover();
+        self.selected = Action::Nothing;
+        self.message.clear();
+    }
+    pub(crate) fn setup_action(
+        &mut self,
+        cmd: Command,
+        adapter: impl FnOnce() -> std::path::PathBuf,
+    ) {
+        if self.modal != Modal::Guide || self.link.is_some() || self.scan.is_some() {
+            return;
+        }
+        let before = self.guide.step;
+        if let Some(tab) = self.guide.handle(cmd) {
+            self.modal = Modal::None;
+            self.hub.nav(crate::hub::Nav::Tab(tab));
+            let review = std::mem::take(&mut self.guide.review);
+            if cmd == Command::Enable
+                && let Review::Preview(link) = review
+            {
+                if !link.can_arm() {
+                    self.error("Readings expired. Reopen setup to check the fans again.".into());
+                    return;
+                }
+                self.groups.reset();
+                for t in &link.targets {
+                    self.groups
+                        .use_approved(t.group, Curve::preset(self.guide.preset));
+                }
+                self.link = Some(link);
+                self.restart();
+                self.arm();
+            }
+        } else if self.guide.step == FINAL_STEP
+            && (before != FINAL_STEP
+                || cmd == Command::Rescan && matches!(self.guide.review, Review::Unavailable(_)))
+        {
+            self.guide.start_review(adapter());
+        }
+    }
+    // The manual picker always starts empty.
     pub(crate) fn start_scan(&mut self, path: std::path::PathBuf) {
         match link::Scan::spawn(path) {
             Ok(scan) => {

@@ -1,5 +1,5 @@
 //! A curve number is a preference, never authority to control a device.
-//! Every session requires a fresh selection from the worker's own inventory.
+//! The guide and sign-in controller use temporary curves over the saved layout.
 use crate::{
     link::{Link, Scan},
     profile,
@@ -162,7 +162,6 @@ impl Groups {
     pub fn revert(&mut self) {
         self.layout = self.saved.clone();
     }
-    #[cfg(windows)]
     pub fn use_approved(&mut self, slot: usize, curve: Curve) {
         self.approved[slot] = Some(curve);
     }

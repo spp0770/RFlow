@@ -35,12 +35,15 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
         a.action(Action::Guide(match key {
             Keycode::Escape => Command::Skip,
             Keycode::Left | Keycode::Backspace => Command::Back,
-            Keycode::Right | Keycode::Return => Command::Next,
+            Keycode::Space => Command::Verify,
+            Keycode::Return => a.guide.enter(),
+            Keycode::Right => Command::Next,
             Keycode::Up => Command::Move(false),
             Keycode::Down => Command::Move(true),
             Keycode::Num1 => Command::Pick(0),
             Keycode::Num2 => Command::Pick(1),
             Keycode::Num3 => Command::Pick(2),
+            Keycode::Num4 => Command::Pick(3),
             _ => return,
         }));
         return;
@@ -123,10 +126,15 @@ pub fn run(smoke: bool) -> Result<(), String> {
             redraw = false;
             if smoke {
                 if app.modal == Modal::Guide {
-                    if app.guide.step < crate::guide::FINAL_STEP {
-                        key(&mut app, Keycode::Num3, Mod::NOMOD);
-                    }
                     let step = app.guide.step;
+                    if step < crate::guide::FINAL_STEP {
+                        let pick = if step == 1 {
+                            Keycode::Num4
+                        } else {
+                            Keycode::Num3
+                        };
+                        key(&mut app, pick, Mod::NOMOD);
+                    }
                     key(&mut app, Keycode::Return, Mod::NOMOD);
                     if app.modal == Modal::Guide && app.guide.step == step {
                         return Err("Setup guide did not advance".into());

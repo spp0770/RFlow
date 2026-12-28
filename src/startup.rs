@@ -733,12 +733,6 @@ impl State {
         } else {
             self.mode != Mode::Off
         };
-        let count = a.link.as_ref().map_or(0, |l| l.targets.len());
-        let target = if count == 1 {
-            "this fan".into()
-        } else {
-            format!("these {count} fans")
-        };
         let verifying = active
             && !checked
             && a.link
@@ -749,11 +743,11 @@ impl State {
         } else if waiting || verifying {
             "Checking fan speeds…".into()
         } else if active && !checked && self.mode == Mode::Cpu {
-            format!("Replace startup with {target}")
+            "Replace Windows startup curve settings".into()
         } else if active {
-            format!("Apply {target} at Windows sign-in")
+            "Apply these curve settings at Windows sign-in".into()
         } else if a.link.is_some() {
-            "Enable control to set up fan startup".into()
+            "You can set up Windows startup after enabling control.".into()
         } else if self.mode == Mode::Cpu {
             match &self.approved {
                 Some(Plan::Cpu(_)) if self.previous_curve(a).is_some() => {
@@ -870,7 +864,7 @@ pub fn poll(a: &mut App) {
                 ) {
                     a.message = match mode {
                         Mode::Cpu => {
-                            "Saved. RFlow will check these fans and apply their curves at sign-in."
+                            "Curve settings saved. RFlow will check each fan at Windows sign-in."
                         }
                         Mode::Monitor => "RFlow will open in the tray at sign-in. Monitoring only.",
                         Mode::Off => "Windows startup disabled. This session is unchanged.",

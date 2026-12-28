@@ -126,6 +126,7 @@ impl Plan {
                     && link.targets[0].fan.name == FAN
                     && old.curve == a.curve()
                     && old.slot == a.profiles.selected
+                    && old.curve == a.profiles.curves[a.profiles.selected]
             }
             Self::Fans(plan) => {
                 plan.cpu == a.machine.cpu

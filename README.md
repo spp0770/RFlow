@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.9.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.10.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -59,11 +59,20 @@ Run the same command again to install the version offered on the [install page](
 
 ## Start here
 
-Open **RFlow.exe** on Windows or **./rflow** on Linux. The setup guide asks whether your PC uses liquid cooling and whether another app controls your fans. If you don’t know, choose **I’m not sure**. Your answers help RFlow suggest what to check before you connect a fan. They never enable control or change a curve. On Windows, the guide also checks [PawnIO and sensor access](#windows).
+Open **RFlow.exe** on Windows or **./rflow** on Linux. On Windows, setup starts by checking [PawnIO and sensor access](#windows).
 
-Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Open Fan curve** and **Skip guide** both take you to the editor. To revisit setup, disconnect the fan in RFlow and choose **Sensors → Setup guide**.
+1. Choose **Water cooling**, **Air cooling** or **I’m not sure**. A water cooler usually has two tubes leading to a radiator.
+2. Choose **CPU**, **GPU**, **Both** or **I’m not sure**. With **Both**, the CPU fan follows the processor temperature and the graphics fans share a curve using the hottest selected GPU. Setup leaves case fans and pump headers alone.
+3. Choose **Quiet**, **Balanced** (recommended) or **Cool**. [**Review fans**](docs/setup-review.png) shows the actual fan names, temperatures and speeds before anything changes.
+4. [Check the cooling limits](#before-enabling-control). If the listed fans are correct, check the box and choose **Enable Control**. RFlow starts the preset immediately. **Restore & stop** releases the fans. The preset applies for this session and leaves your saved profiles, groups and Windows sign-in choices intact. You can [enable Windows startup](#start-minimized-with-windows) separately.
 
-The first normal launch of a major or minor release opens setup, even if an older release saved answers. RFlow fills in those answers from `guide.json`. Finish or skip once to save `guide-seen-<major>.<minor>.json` beside `profiles.json`. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
+![RFlow setup with Balanced selected](docs/setup.png)
+
+If you choose **I’m not sure** for fan control, you can finish without changing fan speeds. Setup requires a clearly identified CPU_FAN. For water or unknown cooling, it also checks for a separate, fast, read-only pump signal. A speed pattern cannot prove wiring. Setup lists supported spinning graphics fans only. When a requested fan type is unavailable, choose **Check again**, go back, or finish without control.
+
+Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow to go back. On the final review, **Space** toggles the safety check and **Enter** enables control only after that check. **Skip guide** exits without enabling control. To revisit setup, stop or disconnect the current selection and choose **Sensors → Setup guide**.
+
+The first normal launch of a major or minor release opens setup, even if an older release saved answers. Cooling answers are stored in `guide.json`. The `guide-seen-<major>.<minor>.json` file beside `profiles.json` remembers the fan selection and preset for that release line. Reopening setup always requires a fresh review to enable control. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
 
 ## Fan curve
 
@@ -72,12 +81,12 @@ The first normal launch of a major or minor release opens setup, even if an olde
 1. Choose one of four profiles and start with **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Tab** and the arrow keys to fine-tune.
 2. Use **Smoothing** to keep a brief temperature spike from causing a sudden burst of fan noise. Adjust how quickly the fan speeds up and how long it waits before slowing down.
 3. Choose **Save profile** or press **Ctrl+S** to save all four profiles. **Revert** discards unsaved edits. Saving a profile doesn’t link it to a physical fan.
-4. Choose **Connect fans** and check up to eight fans, including supported graphics card fans. Only select fans you recognize. Protected and read-only devices cannot join a control group.
+4. Choose **Enable Control** and check up to eight fans, including supported graphics card fans. Only select fans you recognize. Protected and read-only devices cannot join a control group.
 5. For multiple fans, click a curve number. Fans with the same number share one speed target. Choose an unused number for an independent curve. **Preview fans** shows live readings without changing speeds.
 6. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
-7. [Check the cooling limits](#before-enabling-control), then choose **Enable control** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
+7. [Check the cooling limits](#before-enabling-control), then choose **Review & enable** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
 
-Single motherboard fans still use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
+In the manual editor, single motherboard fans use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
 
 Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use their own GPU temperature. Each group follows the hottest input across its members, and shares one smoothing history. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
 
@@ -112,16 +121,16 @@ After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check fo
 
 You can have RFlow apply up to eight fans at **Windows sign-in**. Setup is optional. Each fan can use its own curve or share a curve with a group.
 
-1. Open a signed release as administrator once. If RFlow is already controlling fans, choose **Restore & stop** before changing the set.
-2. On **Fan curve**, choose **Connect fans**. Select every fan you want at sign-in, choose their curve numbers and preview the readings. Leave pumps and any uncertain connections out.
-3. Save your curves, then choose **Enable control** and **Confirm & enable**. Watch the speeds and check that all the intended fans respond.
-4. Check **Apply these fans at Windows sign-in** below the graph. The label shows how many fans you chose. If a different set is already saved, choose **Replace startup**. Wait for the saved message. No further confirmation is needed at sign-in.
+1. Open a signed release as administrator once. If you already enabled the desired preset in setup, go to step 4. Choose **Restore & stop** before changing an active selection.
+2. On **Fan curve**, choose **Enable Control**. Select every fan you want at sign-in, choose their curve numbers and preview the readings. Leave pumps and any uncertain connections out.
+3. Save your curves, then choose **Review & enable** and **Confirm & enable**. Watch the speeds and check that all the intended fans respond.
+4. Check **Apply these curve settings at Windows sign-in** below the graph. If a different set is already saved, choose **Replace Windows startup curve settings**. Wait for the saved message. No further confirmation is needed at sign-in.
 
 ![Windows sign-in checkbox below a four-fan selection with two graphics fans sharing Curve 2, using simulated readings](docs/startup.png)
 
 With no fans connected, **Start minimized with Windows · Monitor only** opens the tray app without taking control. Click its tray icon to reopen it. Clearing a checked startup box disables future launches. **Restore & stop** releases the fans for this session.
 
-RFlow saves a separate copy of the active fans, temperature mode, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. To change it, enable the new set once and check **Replace startup**. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
+RFlow saves a separate copy of the active fans, temperature mode, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. To change it, enable the new set once and check **Replace Windows startup curve settings**. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
 
 ### What happens at sign-in
 
@@ -170,7 +179,7 @@ On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, wa
 2. If prompted, save or revert unsaved curve edits first. Choose **Reopen as administrator** and review the Windows prompt for your copy of RFlow. Approving reopens the entire app with administrator rights for this session and scans again. Canceling leaves the original window open. Using credentials for a different Windows account opens that account’s settings. There is no automatic permission prompt at normal launch.
 3. If PawnIO is missing, choose **Install PawnIO** to install the signed driver for all users on this computer. Other applications can also use this driver. RFlow downloads the [official 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) over HTTPS, verifies its size, pinned SHA-256 and Windows signature, then runs the [standard install command](https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/namazso/PawnIO/2.2.0/namazso.PawnIO.installer.yaml) without a second wizard. You can cancel the download before installation starts. RFlow does not install the unrestricted edition, replace an existing driver or restart Windows.
 4. RFlow rescans after setup. If a restart is requested, restart Windows when convenient. Use **Check again** after a manual install or repair. A working driver does not guarantee every sensor is exposed. Windows setup is separate from Linux hardware discovery and the optional sign-in task.
-5. To consider fan control, close competing controllers, use **Fan curve → Connect fans** and compare readings with the firmware and your wiring. Scanning selects configuration devices and register banks but never changes fan settings. RFlow embeds the [signed hardware modules](vendor/pawnio).
+5. To consider fan control, close competing controllers, use **Fan curve → Enable Control** and compare readings with the firmware and your wiring. Scanning selects configuration devices and register banks but never changes fan settings. RFlow embeds the [signed hardware modules](vendor/pawnio).
 
 **Diagnostics** work in PowerShell with output redirected because RFlow is a GUI executable. Use `.\RFlow.exe --sensors | Out-Host` for a single set of readings. `.\RFlow.exe --list-gpus | Out-Host` reads Windows graphics driver telemetry without PawnIO or elevation. `.\RFlow.exe --list | Out-Host` inventories fans. Each F (motherboard or monitoring) or G (graphics) row shows the temporary index, device, RPM and eligibility. A dash in the final column means the header is eligible for confirmation.
 
@@ -199,7 +208,7 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 ## Before enabling control
 
 - Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit each processor, graphics card and cooler.
-- After three healthy readings, **Enable control** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
+- After three healthy readings, **Review & enable** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
 - Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
 

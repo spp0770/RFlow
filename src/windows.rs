@@ -103,7 +103,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
             format!(
                 "RFlow   {}   {:.0}°C   {}%   {} RPM",
                 a.header(),
-                a.ctl.reading.raw,
+                a.latest.map_or(0., |r| r.raw),
                 a.applied,
                 a.rpm
             )
@@ -320,10 +320,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         a.action(Action::Guide(match k {
                             VK_ESCAPE => Command::Skip,
                             VK_LEFT | VK_BACK => Command::Back,
-                            VK_RIGHT | VK_RETURN => Command::Next,
+                            VK_SPACE => Command::Verify,
+                            VK_RETURN => a.guide.enter(),
+                            VK_RIGHT => Command::Next,
                             VK_UP => Command::Move(false),
                             VK_DOWN => Command::Move(true),
-                            VK_1..=VK_3 => Command::Pick((k - VK_1) as usize),
+                            VK_1..=VK_4 => Command::Pick((k - VK_1) as usize),
                             _ => return,
                         }));
                     }

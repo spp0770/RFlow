@@ -224,11 +224,15 @@ fn fan_editor_and_sensor_navigation() {
                     .iter()
                     .all(|(_, action)| matches!(action, Action::Guide(_)))
             );
-            if i < FINAL_STEP {
+            if i < 2 {
                 assert_eq!(a.hit([788., 694.]), Action::Nothing);
-                // Third choice on each question opens curves with both answers unsure.
+                // Choose unsure on both questions.
                 a.action(a.hit([411., 478.]));
                 render(&mut a, &format!("guide{i}-picked"));
+            } else if i == 2 {
+                assert_eq!(a.guide.selection(), Some(1));
+                assert_eq!(a.hit([411., 360.]), Action::Guide(Command::Pick(1)));
+                assert_eq!(a.hit([788., 694.]), Action::Guide(Command::Next));
             } else {
                 assert!(
                     a.zones
@@ -315,6 +319,40 @@ fn fan_editor_and_sensor_navigation() {
         // using only a disposable test worker.
         if output.is_some() {
             let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/mock.exe");
+            a.modal = Modal::Guide;
+            a.guide.open();
+            for cmd in [
+                Command::Pick(0),
+                Command::Next,
+                Command::Pick(2),
+                Command::Next,
+            ] {
+                a.setup_action(cmd, || mock.clone());
+            }
+            render(&mut a, "setup-presets");
+            a.setup_action(Command::Next, || mock.clone());
+            render(&mut a, "setup-scanning");
+            let start = Instant::now();
+            while !a.guide.review.ready() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+                a.tick();
+            }
+            render(&mut a, "setup-review");
+            assert_eq!(a.hit([788., 694.]), Action::Nothing);
+            assert_eq!(a.hit([188., 516.]), Action::Guide(Command::Verify));
+            a.action(a.hit([188., 516.]));
+            render(&mut a, "setup-verified");
+            assert_eq!(a.hit([788., 694.]), Action::Guide(Command::Enable));
+            a.hub.live.likely_pump = Some("CPU_FAN".into());
+            assert!(a.refresh());
+            render(&mut a, "setup-blocked");
+            assert_eq!(a.hit([758., 496.]), Action::Guide(Command::Rescan));
+            assert_eq!(a.hit([788., 694.]), Action::Guide(Command::Next));
+            a.hub.live.likely_pump = Some("CPU_OPT".into());
+            a.action(Action::Cancel);
+            assert!(!a.active() && a.link.is_none());
+            a.guide = Default::default();
             a.start_scan(mock.clone());
             let start = Instant::now();
             while !a.scan.as_ref().unwrap().ready {
