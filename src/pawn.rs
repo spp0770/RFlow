@@ -1,6 +1,7 @@
 //! Native Windows worker. A scan owns its sensor handles for one interactive session.
 mod cpu;
 mod driver;
+pub(crate) use driver::Driver;
 mod fan;
 mod gpu;
 mod lpc;

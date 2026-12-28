@@ -54,7 +54,16 @@ pub fn board_vendor() -> String {
     )
 }
 pub fn machine() -> Machine {
+    let mut driver = value(
+        w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PawnIO"),
+        w!("DisplayVersion"),
+    );
+    let probe = crate::access::detect(&driver);
+    if driver.is_empty() && probe != crate::access::Probe::Missing {
+        driver = "Detected".into();
+    }
     Machine {
+        probe,
         board: value(
             w!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
             w!("BaseBoardProduct"),
@@ -63,10 +72,7 @@ pub fn machine() -> Machine {
             w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
             w!("ProcessorNameString"),
         ),
-        driver: value(
-            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PawnIO"),
-            w!("DisplayVersion"),
-        ),
+        driver,
         installed: !link::legacy()
             || link::adapter().exists()
                 && link::adapter()
@@ -184,7 +190,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 EndPaint(hwnd, &ps);
             }
             WM_TIMER if wp == 2 => {
-                if APP.with_borrow(|a| a.startup.job.is_none()) {
+                if APP.with_borrow(|a| a.startup.job.is_none() && !a.access.busy()) {
                     KillTimer(hwnd, 2);
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
@@ -192,15 +198,25 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_TIMER => {
                 let hidden = IsWindowVisible(hwnd) == 0;
                 let (error, idle) = APP.with_borrow_mut(|a| {
-                    if !hidden || a.link.is_some() || a.hub.live.busy() || a.startup.job.is_some() {
+                    if !hidden
+                        || a.link.is_some()
+                        || a.hub.live.busy()
+                        || a.startup.job.is_some()
+                        || a.access.busy()
+                    {
                         a.tick();
                     }
                     (
                         a.modal == Modal::Error,
-                        a.link.is_none() && !a.hub.live.busy() && a.startup.job.is_none(),
+                        a.link.is_none()
+                            && !a.hub.live.busy()
+                            && a.startup.job.is_none()
+                            && !a.access.busy(),
                     )
                 });
-                if hidden {
+                if APP.with_borrow(|a| a.access.reopened) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else if hidden {
                     if error {
                         show(hwnd);
                     } else if idle {
@@ -250,16 +266,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 if act == Action::Record {
                     SetTimer(hwnd, 1, 500, None);
                 }
-                if act == Action::Driver {
-                    ShellExecuteW(
-                        hwnd,
-                        w!("open"),
-                        w!("https://pawnio.eu/"),
-                        null(),
-                        null(),
-                        SW_SHOWNORMAL,
-                    );
-                }
                 InvalidateRect(hwnd, null(), 0);
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -308,6 +314,16 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         if lp & (1 << 30) != 0 {
                             return;
                         }
+                        if ctrl && a.access.page.is_some() {
+                            use crate::access::Request;
+                            a.action(Action::Access(match k {
+                                VK_A => Request::Elevate,
+                                VK_I => Request::Install,
+                                VK_R => Request::Recheck,
+                                _ => return,
+                            }));
+                            return;
+                        }
                         a.action(Action::Guide(match k {
                             VK_ESCAPE => Command::Skip,
                             VK_LEFT | VK_BACK => Command::Back,
@@ -342,7 +358,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     ShowWindow(hwnd, SW_HIDE);
                     APP.with_borrow(|a| a.hub.live.pause(true));
                     if APP.with_borrow(|a| {
-                        a.link.is_none() && !a.hub.live.busy() && a.startup.job.is_none()
+                        a.link.is_none()
+                            && !a.hub.live.busy()
+                            && a.startup.job.is_none()
+                            && !a.access.busy()
                     }) {
                         KillTimer(hwnd, 1);
                     }
@@ -388,7 +407,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 return 1;
             }
             WM_CLOSE => {
-                if APP.with_borrow(|a| a.startup.job.is_some()) {
+                if APP.with_borrow(|a| {
+                    a.access.cancel();
+                    a.startup.job.is_some() || a.access.busy()
+                }) {
                     SetTimer(hwnd, 2, 200, None);
                     return 0;
                 }
@@ -410,7 +432,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
 }
 
-pub fn run() {
+pub fn run(setup: Option<crate::access::Origin>) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let mut token = 0;
@@ -471,10 +493,14 @@ pub fn run() {
                 .is_some_and(|s| s == "--resume-cpu");
             let tray_start = resume || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
             let minimize = APP.with_borrow_mut(|a| {
-                a.initialize(!tray_start);
+                a.initialize(!tray_start && setup.is_none());
                 if let Err(e) = crate::startup::initialize(a, resume) {
                     a.error(e);
                     return false;
+                }
+                if let Some(origin) = setup {
+                    a.guide.open();
+                    crate::access::show(a, origin);
                 }
                 tray_start
             });

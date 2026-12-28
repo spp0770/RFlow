@@ -219,9 +219,14 @@ impl View<'_> {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join("    /    ");
-            c.text([28., 75., 830., 30.], &machine, 17., FG, true, LEFT);
+            let width = if l.gpu_only { 668. } else { 830. };
+            c.text([28., 75., width, 30.], &machine, 17., FG, true, LEFT);
             let subtitle = if l.gpu_only {
-                "Limited access   ·   Run as administrator with PawnIO for CPU and motherboard sensors"
+                if crate::link::legacy() {
+                    "Open the native app to set up sensor access."
+                } else {
+                    "Limited readings   ·   Use Sensor access for CPU and motherboard sensors"
+                }
             } else if l.stale() {
                 "Readings are stale. Check your drivers and rescan."
             } else if !l.status.is_empty() {
@@ -236,13 +241,26 @@ impl View<'_> {
                 "Select a sensor for recent history   ·   0 RPM may mean a stopped fan or an unused header"
             };
             c.text(
-                [28., 104., 838., 26.],
+                [28., 104., width, 26.],
                 subtitle,
                 14.,
                 if l.gpu_only || l.stale() { GOLD } else { DIM },
                 false,
                 LEFT,
             );
+            #[cfg(windows)]
+            if l.gpu_only && !crate::link::legacy() {
+                self.button(
+                    [706., 84., 160., 36.],
+                    "Sensor access",
+                    if a.guide_available() {
+                        Access(crate::access::Request::Show)
+                    } else {
+                        Nothing
+                    },
+                    DEEP,
+                );
+            }
             self.button(
                 [877., 84., 135., 36.],
                 "Rescan",

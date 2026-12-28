@@ -102,6 +102,43 @@ fn dashboard_navigation_and_replay() {
         let open = a.hit([671., 715.]);
         assert_eq!(open, Action::Guide(crate::guide::Command::Open));
         a.action(open);
+        use crate::access::{Origin, Probe, Request};
+        assert_eq!(a.access.page, Some(Origin::Guide));
+        let original_machine = std::mem::take(&mut a.machine);
+        a.machine.cpu = original_machine.cpu.clone();
+        a.machine.board = original_machine.board.clone();
+        a.machine.installed = true;
+        for (name, probe, admin, request) in [
+            ("access-missing", Probe::Missing, false, Request::Elevate),
+            ("access-install", Probe::Missing, true, Request::Install),
+            (
+                "access-unavailable",
+                Probe::Installed,
+                true,
+                Request::Recheck,
+            ),
+            ("access-ready", Probe::Ready, true, Request::Recheck),
+            ("access-elevate", Probe::Installed, false, Request::Elevate),
+        ] {
+            a.machine.admin = admin;
+            a.machine.probe = probe;
+            a.machine.driver = if probe == Probe::Missing {
+                String::new()
+            } else {
+                "2.2.0.0".into()
+            };
+            a.hub.live.gpu_only = a.machine.limited();
+            render(&mut a, name);
+            assert_eq!(a.hit([438., 546.]), Action::Access(request));
+            assert_eq!(
+                a.hit([930., 710.]),
+                Action::Guide(crate::guide::Command::Next)
+            );
+        }
+        a.machine = original_machine;
+        a.hub.live.gpu_only = false;
+        a.action(a.hit([930., 710.]));
+        assert!(a.access.page.is_none() && !a.access.busy());
         for i in 0..5 {
             assert!(a.modal == Modal::Guide);
             assert_eq!(a.guide.step, i);
@@ -133,6 +170,15 @@ fn dashboard_navigation_and_replay() {
         assert_eq!(a.guide.selection(), Some(3));
         a.action(Action::Cancel);
         a.guide = Default::default();
+        a.hub.live.gpu_only = true;
+        render(&mut a, "limited");
+        assert_eq!(a.hit([780., 104.]), Action::Access(Request::Show));
+        a.action(a.hit([780., 104.]));
+        assert_eq!(a.access.page, Some(Origin::Live));
+        render(&mut a, "access-live");
+        a.action(a.hit([911., 713.]));
+        assert!(a.modal == Modal::None);
+        a.hub.live.gpu_only = false;
         render(&mut a, "live");
         if output.is_some() {
             a.action(a.hit([140., 209.]));

@@ -4,7 +4,7 @@ use crate::{
     logs::Unit,
 };
 
-const STEPS: [&str; 5] = [
+const STEPS: &[&str] = &[
     "Your goal",
     "Cooling system",
     "Other fan apps",
@@ -20,21 +20,59 @@ impl View<'_> {
         let speeds = live.count(Unit::Rpm);
         let temps = live.count(Unit::Celsius);
         let target = g.destination(speeds > 0);
+        let has_setup = cfg!(windows) && !crate::link::legacy();
+        #[cfg(windows)]
+        let (access, shortcut, busy) = (
+            a.access.page.is_some(),
+            matches!(
+                a.access.page,
+                Some(crate::access::Origin::Live | crate::access::Origin::Curves)
+            ),
+            a.access.busy(),
+        );
+        #[cfg(not(windows))]
+        let (access, shortcut, busy) = (false, false, false);
+        let step = if access {
+            0
+        } else {
+            g.step + usize::from(has_setup)
+        };
+        let total = STEPS.len() + usize::from(has_setup);
         c.clear(BG);
         c.logo(46., 34., 18., MINT);
         c.text([72., 11., 92., 44.], "RFlow", 25., FG, true, LEFT);
         c.rect([162., 22., 1., 24.], 0., LINE);
-        c.text([182., 11., 180., 44.], "Setup guide", 17., DIM, true, LEFT);
-        c.dot([725., 34.], 4., MINT);
-        c.text([736., 14., 126., 39.], "Read only", 15., MINT, true, LEFT);
+        c.text(
+            [182., 11., 200., 44.],
+            if shortcut {
+                "Sensor access"
+            } else {
+                "Setup guide"
+            },
+            17.,
+            DIM,
+            true,
+            LEFT,
+        );
+        c.dot([667., 34.], 4., MINT);
+        c.text(
+            [678., 14., 184., 39.],
+            "Fans unchanged",
+            15.,
+            MINT,
+            true,
+            LEFT,
+        );
         self.button(
             [870., 14., 142., 39.],
-            if g.first_run() {
+            if shortcut {
+                "Close"
+            } else if g.first_run() {
                 "Skip guide"
             } else {
                 "Close guide"
             },
-            Guide(Command::Skip),
+            if busy { Nothing } else { Guide(Command::Skip) },
             EDGE,
         );
         c.rect([0., 65., WIDTH, 1.], 0., LINE);
@@ -42,20 +80,33 @@ impl View<'_> {
         self.panel([28., 94., 275., 551.]);
         c.text(
             [50., 112., 225., 30.],
-            &format!("STEP {} OF 5", g.step + 1),
+            &if shortcut {
+                "WINDOWS SETUP".into()
+            } else {
+                format!("STEP {} OF {total}", step + 1)
+            },
             13.,
             MINT,
             true,
             LEFT,
         );
-        for (i, label) in STEPS.iter().enumerate() {
-            let y = 176. + 52. * i as f32;
-            let (done, on) = (i < g.step, i == g.step);
+        #[cfg(windows)]
+        if shortcut {
+            self.access_sidebar()
+        }
+        let labels = has_setup
+            .then_some("Sensor access")
+            .into_iter()
+            .chain(STEPS.iter().copied());
+        for (i, label) in labels.take(if shortcut { 0 } else { total }).enumerate() {
+            let gap = if has_setup { 44. } else { 52. };
+            let y = 176. + gap * i as f32;
+            let (done, on) = (i < step, i == step);
             if i > 0 {
                 c.rect(
-                    [67., y - 37., 2., 22.],
+                    [67., y - gap + 15., 2., gap - 30.],
                     0.,
-                    if i <= g.step { MINT } else { LIT },
+                    if i <= step { MINT } else { LIT },
                 );
             }
             c.dot(
@@ -69,7 +120,9 @@ impl View<'_> {
                     EDGE
                 },
             );
-            if done {
+            if done && i == 0 && has_setup && live.gpu_only {
+                c.rect([62., y - 1., 12., 2.], 1., GOLD);
+            } else if done {
                 c.line(&[[62., y], [66., y + 4.], [74., y - 5.]], 2., MINT);
             } else {
                 c.text(
@@ -130,11 +183,20 @@ impl View<'_> {
         };
         c.dot([58., 600.], 4., col);
         c.text([69., 584., 208., 32.], state, 14., col, true, LEFT);
+        #[cfg(windows)]
+        if let Some(origin) = a.access.page {
+            self.sensor_access(origin);
+            return;
+        }
 
         match g.step {
             0 => {
                 self.intro(
-                    "Welcome to RFlow",
+                    if has_setup {
+                        "Choose a starting point"
+                    } else {
+                        "Welcome to RFlow"
+                    },
                     "What would you like to do first?",
                     "Three quick questions and a demo. Your answers stay on this PC.",
                 );
@@ -211,7 +273,7 @@ impl View<'_> {
         }
 
         c.rect([28., 670., 984., 1.], 0., LINE);
-        if g.step > 0 {
+        if step > 0 {
             self.button([28., 691., 114., 42.], "Back", Guide(Command::Back), EDGE);
         }
         let keys = match g.step {
@@ -238,7 +300,7 @@ impl View<'_> {
         );
     }
 
-    fn intro(&self, title: &str, line1: &str, line2: &str) {
+    pub(super) fn intro(&self, title: &str, line1: &str, line2: &str) {
         self.c
             .text([342., 95., 670., 49.], title, 29., FG, true, LEFT);
         self.c
@@ -506,7 +568,7 @@ impl View<'_> {
             _ => "Check for other cooling apps before letting RFlow control a fan.",
         };
         let access = if live.gpu_only {
-            "CPU and board readings need PawnIO and administrator access."
+            "For CPU and board readings, choose Sensor access on Live."
         } else if live.count(Unit::Rpm) == 0 || live.count(Unit::Celsius) == 0 {
             "Check sensor access and try Rescan in Live if readings are missing."
         } else {

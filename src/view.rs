@@ -2,6 +2,8 @@ use crate::hub::Tab;
 use crate::{app::*, paint::*};
 use Action::*;
 mod dashboard;
+#[cfg(windows)]
+mod sensor_access;
 mod welcome;
 use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
@@ -695,10 +697,10 @@ impl View<'_> {
                     );
                     let hint = if !m.installed {
                         "Legacy adapter missing. Reopen RFlow without --legacy."
-                    } else if m.driver.is_empty() {
-                        "Install PawnIO, then reopen RFlow as administrator to read sensors."
-                    } else if !m.admin {
-                        "Close RFlow, then right-click RFlow.exe and run as administrator."
+                    } else if !m.ready() && crate::link::legacy() {
+                        "Open the native RFlow app to set up sensor access."
+                    } else if !m.ready() {
+                        "Use Sensor access to check PawnIO and Windows permissions."
                     } else {
                         "Close other fan controllers. Verify the header before taking control."
                     };
@@ -706,8 +708,23 @@ impl View<'_> {
                 }
                 if m.ready() {
                     self.button([611., 523., 182., 39.], "Scan hardware", Scan, MINT);
-                } else if cfg!(windows) && m.driver.is_empty() {
-                    self.button([581., 523., 212., 39.], "Open PawnIO website", Driver, DEEP);
+                }
+                #[cfg(windows)]
+                if !m.ready() && !crate::link::legacy() {
+                    self.button(
+                        [581., 523., 212., 39.],
+                        if a.hub.live.busy() {
+                            "Stop recording first"
+                        } else {
+                            "Sensor access"
+                        },
+                        if a.hub.live.busy() {
+                            Nothing
+                        } else {
+                            Access(crate::access::Request::Show)
+                        },
+                        DEEP,
+                    );
                 }
             }
             Modal::Arm => {

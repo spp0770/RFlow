@@ -39,7 +39,8 @@ pub enum Action {
     Mode(bool),
     Page(usize),
     Monitor,
-    Driver,
+    #[cfg(windows)]
+    Access(crate::access::Request),
     Record,
     #[cfg(windows)]
     Startup,
@@ -63,6 +64,8 @@ pub enum Modal {
 
 #[derive(Default)]
 pub struct Machine {
+    #[cfg(windows)]
+    pub probe: crate::access::Probe,
     pub board: String,
     pub cpu: String,
     pub driver: String,
@@ -71,11 +74,27 @@ pub struct Machine {
 }
 impl Machine {
     pub fn ready(&self) -> bool {
+        #[cfg(windows)]
+        if self.probe != crate::access::Probe::Ready {
+            return false;
+        }
         self.admin && !self.driver.is_empty() && self.installed
+    }
+    pub fn limited(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.probe != crate::access::Probe::Ready || link::legacy()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            false
+        }
     }
 }
 
 pub struct App {
+    #[cfg(windows)]
+    pub access: crate::access::State,
     pub guide: crate::guide::Guide,
     #[cfg(windows)]
     pub startup: crate::startup::State,
@@ -115,6 +134,8 @@ impl App {
         };
         let saved = saved.unwrap_or_default();
         let mut a = Self {
+            #[cfg(windows)]
+            access: Default::default(),
             guide: Default::default(),
             #[cfg(windows)]
             startup: Default::default(),
@@ -148,8 +169,7 @@ impl App {
     }
     pub fn initialize(&mut self, interactive: bool) {
         self.machine = crate::machine();
-        self.hub
-            .init(cfg!(windows) && (!self.machine.ready() || link::legacy()));
+        self.hub.init(self.machine.limited());
         self.guide = crate::guide::Guide::load();
         self.offer_guide(interactive);
     }
@@ -160,7 +180,7 @@ impl App {
     }
     pub fn guide_available(&self) -> bool {
         #[cfg(windows)]
-        if self.startup.job.is_some() || self.startup.guard.is_some() {
+        if self.startup.job.is_some() || self.startup.guard.is_some() || self.access.busy() {
             return false;
         }
         self.modal == Modal::None
@@ -230,6 +250,8 @@ impl App {
         self.push(r);
     }
     pub fn tick(&mut self) {
+        #[cfg(windows)]
+        crate::access::poll(self);
         #[cfg(windows)]
         crate::startup::poll(self);
         self.update_curve();
@@ -314,6 +336,17 @@ impl App {
         let i = self.profiles.selected;
         self.hover = Nothing;
         if self.modal == Modal::Guide {
+            #[cfg(windows)]
+            {
+                if self.access.page.is_some() {
+                    crate::access::handle(self, act);
+                    return;
+                }
+                if act == Guide(Command::Back) && self.guide.step == 0 {
+                    crate::access::show(self, crate::access::Origin::Guide);
+                    return;
+                }
+            }
             let cmd = match act {
                 Guide(cmd) => cmd,
                 Cancel => Command::Skip,
@@ -344,7 +377,35 @@ impl App {
                 self.selected = Nothing;
                 self.guide.open();
                 self.modal = Modal::Guide;
+                #[cfg(windows)]
+                if !link::legacy() {
+                    crate::access::show(self, crate::access::Origin::Guide);
+                }
                 self.zones.clear();
+            }
+            #[cfg(windows)]
+            Access(crate::access::Request::Show)
+                if !link::legacy()
+                    && (self.guide_available()
+                        || (self.modal == Modal::Setup
+                            && !self.hub.live.busy()
+                            && self.link.is_none()
+                            && self.scan.is_none()
+                            && self.startup.job.is_none()
+                            && self.startup.guard.is_none())) =>
+            {
+                let origin = if self.modal == Modal::Setup {
+                    crate::access::Origin::Curves
+                } else {
+                    crate::access::Origin::Live
+                };
+                crate::access::show(self, origin);
+            }
+            #[cfg(windows)]
+            Go(crate::hub::Nav::Rescan) if self.guide_available() => {
+                self.machine = crate::machine();
+                self.hub.live.gpu_only = self.machine.limited();
+                self.hub.nav(crate::hub::Nav::Rescan)
             }
             #[cfg(windows)]
             Startup if self.modal == Modal::None => {

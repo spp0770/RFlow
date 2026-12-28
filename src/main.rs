@@ -14,6 +14,8 @@ mod view;
 mod worker;
 
 #[cfg(windows)]
+mod access;
+#[cfg(windows)]
 mod paint;
 #[cfg(windows)]
 mod pawn;
@@ -63,7 +65,10 @@ fn main() {
             }
         }
         Some("--list-gpus") => pawn::list_gpus(),
-        Some("--legacy" | "--resume-cpu" | "--tray") | None => windows::run(),
+        Some("--sensor-guide") => windows::run(Some(access::Origin::Guide)),
+        Some("--sensor-access") => windows::run(Some(access::Origin::Live)),
+        Some("--sensor-curves") => windows::run(Some(access::Origin::Curves)),
+        Some("--legacy" | "--resume-cpu" | "--tray") | None => windows::run(None),
         _ => std::process::exit(2),
     }
 }

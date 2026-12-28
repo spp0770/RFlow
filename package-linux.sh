@@ -32,5 +32,5 @@ with open("dist/RFlow/THIRD-PARTY.txt","w") as out:
                 license_path=root/"LICENSE"
         print(license_path.read_text(),file=out)
 PY
-tar -czf "dist/RFlow-v0.6.0-linux-$arch.tar.gz" -C dist RFlow
+tar -czf "dist/RFlow-v0.7.0-linux-$arch.tar.gz" -C dist RFlow
 sha256sum dist/*.tar.gz

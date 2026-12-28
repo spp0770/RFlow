@@ -33,12 +33,8 @@ pub enum Module {
 pub struct Driver(OwnedHandle);
 
 impl Driver {
-    pub fn load(module: Module) -> Result<Self> {
-        let bytes: &[u8] = match module {
-            Module::Amd => include_bytes!("../../vendor/pawnio/AMDFamily17.bin"),
-            Module::Intel => include_bytes!("../../vendor/pawnio/IntelMSR.bin"),
-            Module::Lpc => include_bytes!("../../vendor/pawnio/LpcIO.bin"),
-        };
+    // Probe the same device as the reader without loading a module or issuing I/O.
+    pub(crate) fn open() -> io::Result<Self> {
         let handle = unsafe {
             CreateFileW(
                 w!("\\\\?\\GLOBALROOT\\Device\\PawnIO"),
@@ -51,12 +47,20 @@ impl Driver {
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            return Err(format!(
-                "Cannot open PawnIO. Check the signed driver and administrator access. {}",
-                io::Error::last_os_error()
-            ));
+            return Err(io::Error::last_os_error());
         }
-        let driver = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    pub fn load(module: Module) -> Result<Self> {
+        let bytes: &[u8] = match module {
+            Module::Amd => include_bytes!("../../vendor/pawnio/AMDFamily17.bin"),
+            Module::Intel => include_bytes!("../../vendor/pawnio/IntelMSR.bin"),
+            Module::Lpc => include_bytes!("../../vendor/pawnio/LpcIO.bin"),
+        };
+        let driver = Self::open().map_err(|e| {
+            format!("Cannot open PawnIO. Check the signed driver and administrator access. {e}")
+        })?;
         driver
             .io(LOAD, bytes, false)
             .map_err(|e| format!("PawnIO module unavailable. {e}"))?;

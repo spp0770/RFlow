@@ -80,7 +80,7 @@ fn sid() -> Result<String> {
         result
     }
 }
-fn system_path(programs: bool) -> Result<PathBuf> {
+pub(crate) fn system_path(programs: bool) -> Result<PathBuf> {
     let mut buf = [0u16; 260];
     let ok = unsafe {
         if programs {
