@@ -375,6 +375,67 @@ impl View<'_> {
         );
     }
 
+    fn updates(&mut self) {
+        let (a, c) = (self.a, self.c);
+        let updates = &a.updates;
+        let panel = [224., 250., 592., 248.];
+        self.panel(panel);
+        self.zones.push((panel, Nothing));
+        c.logo(274., 299., 18., MINT);
+        c.text(
+            [306., 277., 280., 43.],
+            "RFlow updates",
+            23.,
+            FG,
+            true,
+            LEFT,
+        );
+        c.text(
+            [582., 277., 202., 43.],
+            concat!("Running v", env!("CARGO_PKG_VERSION")),
+            14.,
+            DIM,
+            false,
+            RIGHT,
+        );
+        c.text(
+            [256., 337., 528., 32.],
+            updates.message(),
+            16.,
+            if updates.available() { MINT } else { FG },
+            true,
+            LEFT,
+        );
+        let manual = cfg!(windows) && a.machine.admin && updates.available();
+        let note = if manual {
+            "Visit github.com/spp0770/RFlow/releases in your browser."
+        } else if a.active() {
+            "Choose Close to keep your curve running. Esc stops fan control."
+        } else {
+            "RFlow only checks when you ask. You decide what to install."
+        };
+        c.text([256., 370., 528., 30.], note, 14., DIM, false, LEFT);
+        self.button([256., 431., 109., 39.], "Close", Cancel, EDGE);
+        let show_link = updates.available() && !manual;
+        self.button(
+            [if show_link { 413. } else { 609. }, 431., 175., 39.],
+            if updates.busy() {
+                "Checking…"
+            } else {
+                "Check for updates"
+            },
+            if updates.busy() {
+                Nothing
+            } else {
+                CheckUpdates
+            },
+            if show_link { EDGE } else { MINT },
+        );
+        if show_link {
+            self.button([600., 431., 184., 39.], "View on GitHub", OpenRelease, MINT);
+        }
+    }
+
     fn overlay(&mut self) {
         let (a, c) = (self.a, self.c);
         self.zones.push(([0., 0., WIDTH, HEIGHT], Cancel));
@@ -393,6 +454,10 @@ impl View<'_> {
             return;
         }
         c.rect([0., 0., WIDTH, HEIGHT], 0., 0xc4090a12);
+        if a.modal == Modal::Updates {
+            self.updates();
+            return;
+        }
         if a.modal == Modal::Devices {
             self.devices();
             return;

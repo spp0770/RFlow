@@ -37,7 +37,9 @@ fn login_definition_uses_fixed_interactive_action() {
     ] {
         assert!(xml.contains(s));
     }
-    assert_eq!(xml.matches("<Exec>").count(), 1);
+    assert_eq!(xml.matches("<Exec>").count(), 2);
+    let sync=xml.find(r"<Command>C:\Programs &amp; Apps\RFlow\RFlowSync.exe</Command><Arguments>--sync-startup</Arguments>").unwrap();
+    assert!(sync < xml.find("--resume-cpu").unwrap());
 }
 #[test]
 #[ignore = "Build the Rust mock with cargo build --example mock first"]

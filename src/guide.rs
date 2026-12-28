@@ -34,6 +34,16 @@ pub enum Answer {
 const GOALS: [Goal; 4] = [Goal::Noise, Goal::Gaming, Goal::Curves, Goal::Explore];
 const ANSWERS: [Answer; 3] = [Answer::Yes, Answer::No, Answer::Unsure];
 
+// Keep answers compatible with older builds. Each release line has its own
+// marker so patch updates and switching back to a known line stay quiet.
+const SEEN_FILE: &str = concat!(
+    "guide-seen-",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".json"
+);
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Saved {
@@ -49,6 +59,7 @@ enum Saved {
 pub struct Guide {
     path: Option<PathBuf>,
     saved: Option<Saved>,
+    seen: bool,
     pub step: usize,
     pub goal: Option<Goal>,
     pub liquid: Option<Answer>,
@@ -69,15 +80,20 @@ impl Guide {
             }
             serde_json::from_slice(&fs::read(p).ok()?).ok()
         });
+        let seen = saved.is_some()
+            && path
+                .as_ref()
+                .is_some_and(|p| p.with_file_name(SEEN_FILE).is_file());
         Self {
             path,
             saved,
+            seen,
             ..Self::default()
         }
     }
 
     pub fn first_run(&self) -> bool {
-        self.saved.is_none()
+        !self.seen
     }
 
     pub fn open(&mut self) {
@@ -116,11 +132,16 @@ impl Guide {
     }
 
     fn save(&mut self, value: Saved) {
-        self.save_failed = !self
-            .path
-            .as_ref()
-            .is_some_and(|p| profile::write_json(p, &value).is_ok());
-        self.saved = Some(value);
+        // Skipping a new walkthrough must not replace earlier answers.
+        let keep_answers = value == Saved::Skipped && self.saved.is_some();
+        self.save_failed = !self.path.as_ref().is_some_and(|p| {
+            (keep_answers || profile::write_json(p, &value).is_ok())
+                && profile::write_json(&p.with_file_name(SEEN_FILE), &true).is_ok()
+        });
+        if !keep_answers {
+            self.saved = Some(value);
+        }
+        self.seen = true;
     }
 
     /// The only possible effect on the dashboard is navigation.
@@ -255,10 +276,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn first_run_skip_finish_and_cancel_are_separate_from_profiles() {
+    fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "rflow-guide-{}-{}",
+            "rflow-guide-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -266,6 +286,52 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn upgrades_offer_setup_without_discarding_legacy_answers() {
+        let dir = test_dir("upgrade");
+        let file = dir.join("guide.json");
+        let old = dir.join("guide-seen-0.7.json");
+        let current = dir.join(SEEN_FILE);
+        let load = || Guide::from_path(Some(file.clone()));
+        fs::write(&old, b"true").unwrap();
+        let legacy = br#"{"complete":{"goal":"gaming","liquid":"yes","other_app":"unsure"}}"#;
+        fs::write(&file, legacy).unwrap();
+
+        // A tray start, opening setup or relaunching as admin only reads state.
+        assert!(load().first_run());
+        let mut g = load();
+        g.open();
+        assert_eq!(g.goal, Some(Goal::Gaming));
+        assert_eq!(g.liquid, Some(Answer::Yes));
+        assert_eq!(g.other_app, Some(Answer::Unsure));
+        assert!(!current.exists() && load().first_run());
+        g.handle(Pick(2), true);
+        g.handle(Skip, true);
+        assert_eq!(fs::read(&file).unwrap(), legacy);
+        assert!(old.exists() && current.exists());
+        assert!(!load().first_run());
+
+        // A previous skip also needs an explicit decision on this line.
+        fs::remove_file(&current).unwrap();
+        fs::write(&file, br#""skipped""#).unwrap();
+        let mut g = load();
+        assert!(g.first_run() && g.saved == Some(Saved::Skipped));
+        complete(&mut g, [1, 0, 2], true);
+        assert!(!load().first_run());
+        assert_eq!(load().saved, g.saved);
+
+        fs::remove_file(current).unwrap();
+        fs::remove_file(old).unwrap();
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn first_run_skip_finish_and_cancel_are_separate_from_profiles() {
+        let dir = test_dir("fresh");
         let file = dir.join("guide.json");
         let profiles = dir.join("profiles.json");
         fs::write(&profiles, b"unchanged").unwrap();
@@ -302,6 +368,7 @@ mod tests {
         assert!(blocked.save_failed && !blocked.first_run());
         fs::remove_file(profiles).unwrap();
         fs::remove_file(file).unwrap();
+        fs::remove_file(dir.join(SEEN_FILE)).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 

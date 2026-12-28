@@ -5,4 +5,5 @@
 *.sh text eol=lf
 vendor/pawnio/** -text -whitespace linguist-vendored
 *.gpg binary
+packaging/windows/release.pub binary
 docs/apt/** -text -whitespace linguist-vendored

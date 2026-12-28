@@ -120,7 +120,12 @@ fn tray(hwnd: HWND, action: u32) -> bool {
 }
 
 fn show(hwnd: HWND) {
-    APP.with_borrow(|a| a.hub.live.pause(false));
+    APP.with_borrow_mut(|a| {
+        a.hub.live.pause(false);
+        // A monitor-only tray launch still owes the user their walkthrough.
+        // Existing dialogs and a running fan controller take precedence.
+        a.offer_guide(true);
+    });
     tray(hwnd, NIM_DELETE);
     unsafe {
         ShowWindow(hwnd, SW_RESTORE);

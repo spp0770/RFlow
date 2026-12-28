@@ -1,5 +1,9 @@
 //! Windows logon is opt-in. The elevated task runs a protected copy, never
 //! an executable or a script in Downloads, AppData or another writable path.
+mod signature;
+mod sync;
+pub use sync::{sync_at_logon, verified_release};
+
 use crate::{
     app::{App, Machine},
     link,
@@ -157,7 +161,9 @@ fn definition(account: &str, folder: &Path) -> String {
 <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{account}</UserId><Delay>PT15S</Delay></LogonTrigger></Triggers>
 <Principals><Principal id="User"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
-<Actions Context="User"><Exec><Command>{dir}\RFlow.exe</Command><Arguments>--resume-cpu</Arguments><WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
+<Actions Context="User">
+<Exec><Command>{dir}\RFlowSync.exe</Command><Arguments>--sync-startup</Arguments><WorkingDirectory>{dir}</WorkingDirectory></Exec>
+<Exec><Command>{dir}\RFlow.exe</Command><Arguments>--resume-cpu</Arguments><WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
 </Task>"#
     )
 }
@@ -231,33 +237,52 @@ fn install(plan: &Binding) -> Result<()> {
         return Err("Existing sign-in task. Disable it in Fan curve first.".into());
     }
     let exe = std::env::current_exe().map_err(err)?;
+    let bytes = fs::read(&exe).map_err(err)?;
     if exe != dir.join("RFlow.exe") {
-        atomic_file(&dir, "RFlow.exe", &fs::read(exe).map_err(err)?)?;
+        atomic_file(&dir, "RFlow.exe", &bytes)?;
     }
+    // A separate short-lived task action can update an unlocked controller.
+    atomic_file(&dir, "RFlowSync.exe", &bytes)?;
     atomic_file(&dir, "resume.json", &serde_json::to_vec(plan).map_err(err)?)?;
-    let xml = definition(&sid()?, &dir);
+    if let Err(e) = register(&dir, &name, false) {
+        let _ = fs::remove_file(dir.join("resume.json"));
+        return Err(e);
+    }
+    Ok(())
+}
+fn register(dir: &Path, name: &str, replace: bool) -> Result<()> {
+    let xml = definition(&sid()?, dir);
     let bytes: Vec<_> = std::iter::once(0xfeff)
         .chain(xml.encode_utf16())
         .flat_map(u16::to_le_bytes)
         .collect();
-    atomic_file(&dir, "logon.xml", &bytes)?;
+    atomic_file(dir, "logon.xml", &bytes)?;
     let file = dir.join("logon.xml");
-    let result = task(&[
+    let mut args = vec![
         "/Create",
         "/TN",
-        &name,
+        name,
         "/XML",
         file.to_str().ok_or("Invalid path")?,
-    ]);
-    let _ = fs::remove_file(file);
-    if let Err(e) = result {
-        let _ = fs::remove_file(dir.join("resume.json"));
-        return Err(e);
+    ];
+    if replace {
+        args.push("/F");
     }
-    if !our_task(&dir)? {
+    let result = task(&args);
+    let _ = fs::remove_file(file);
+    result?;
+    if !our_task(dir)? || !sync_registered(dir)? {
         return Err("Cannot verify RFlow task".into());
     }
     Ok(())
+}
+fn sync_registered(dir: &Path) -> Result<bool> {
+    let xml = task(&["/Query", "/TN", &task_name()?, "/XML"])?;
+    Ok(xml.contains("<Arguments>--sync-startup</Arguments>")
+        && xml.contains(&format!(
+            "<Command>{}</Command>",
+            xml_escape(&dir.join("RFlowSync.exe").to_string_lossy())
+        )))
 }
 fn uninstall() -> Result<()> {
     let dir = root()?;
@@ -448,8 +473,13 @@ pub fn install_and_run() -> Result<()> {
             return Err("Existing sign-in profile differs. Disable it in Fan curve first.".into());
         }
         let exe = std::env::current_exe().map_err(err)?;
+        let bytes = fs::read(&exe).map_err(err)?;
         if exe != dir.join("RFlow.exe") {
-            atomic_file(&dir, "RFlow.exe", &fs::read(exe).map_err(err)?)?;
+            atomic_file(&dir, "RFlow.exe", &bytes)?;
+        }
+        atomic_file(&dir, "RFlowSync.exe", &bytes)?;
+        if !sync_registered(&dir)? {
+            register(&dir, &task_name()?, true)?;
         }
         task(&["/Run", "/TN", &task_name()?])?;
         return Ok(());
@@ -491,6 +521,7 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
             serde_json::from_slice(&fs::read(dir.join("resume.json")).map_err(err)?)
                 .map_err(err)?;
         binding.check(a)?;
+        sync::refresh_helper(&dir);
         // Use the same scan for choosing and opening the channel. Never reuse
         // a device number from another boot, a file, or another process.
         let scan = scan()?;
@@ -573,7 +604,10 @@ pub fn poll(a: &mut App) {
         match result {
             Ok(mode) => {
                 a.startup.mode = mode;
-                if a.modal == crate::app::Modal::None {
+                if matches!(
+                    a.modal,
+                    crate::app::Modal::None | crate::app::Modal::Updates
+                ) {
                     a.message = match mode {
                         Mode::Cpu => {
                             "At sign-in, RFlow will check the hardware before restoring CPU_FAN."
@@ -585,7 +619,10 @@ pub fn poll(a: &mut App) {
                 }
             }
             Err(e) => {
-                if a.modal == crate::app::Modal::None {
+                if matches!(
+                    a.modal,
+                    crate::app::Modal::None | crate::app::Modal::Updates
+                ) {
                     a.message = e
                 }
             }

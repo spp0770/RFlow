@@ -215,9 +215,28 @@ impl View<'_> {
         }
         self.notice();
     }
-    fn notice(&self) {
+    fn notice(&mut self) {
         let a = self.a;
         let l = &a.hub.live;
+        let version = [750., 696., 78., 36.];
+        self.c.text(
+            version,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            14.,
+            if a.hover == Updates { MINT } else { FAINT },
+            false,
+            CENTER,
+        );
+        self.zones.push((version, Updates));
+        let (label, action, color) = if a.updates.busy() {
+            ("Checking…", Updates, EDGE)
+        } else if a.updates.available() {
+            ("Update available", Updates, DEEP)
+        } else {
+            ("Check for updates", CheckUpdates, EDGE)
+        };
+        self.button([834., 696., 174., 36.], label, action, color);
+        let area = [32., 696., 710., 36.];
         let (note, col) = if !l.error.is_empty() {
             (l.error.as_str(), ALERT)
         } else if l.stale() {
@@ -229,7 +248,7 @@ impl View<'_> {
             )
         } else if l.busy() {
             return self.c.text(
-                [32., 696., 976., 36.],
+                area,
                 &format!("Recording   ·   {} burst marks", l.marks),
                 14.,
                 DIM,
@@ -247,8 +266,7 @@ impl View<'_> {
         } else {
             return;
         };
-        self.c
-            .text([32., 696., 976., 36.], note, 14., col, false, LEFT);
+        self.c.text(area, note, 14., col, false, LEFT);
     }
     fn highlight(&mut self, i: usize, x: f32, w: f32) {
         let (a, c) = (self.a, self.c);

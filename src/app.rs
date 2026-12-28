@@ -22,6 +22,9 @@ pub fn xy(t: f32, duty: f32) -> Pos {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Guide(Command),
+    Updates,
+    CheckUpdates,
+    OpenRelease,
     Point(usize),
     Slider(usize),
     Smoothing(bool),
@@ -56,6 +59,7 @@ pub enum Action {
 pub enum Modal {
     None,
     Guide,
+    Updates,
     Headers,
     Setup,
     Devices,
@@ -97,6 +101,7 @@ pub struct App {
     #[cfg(windows)]
     pub access: crate::access::State,
     pub guide: crate::guide::Guide,
+    pub updates: crate::updates::State,
     #[cfg(windows)]
     pub startup: crate::startup::State,
     pub profiles: Profiles,
@@ -140,6 +145,7 @@ impl App {
             #[cfg(windows)]
             access: Default::default(),
             guide: Default::default(),
+            updates: Default::default(),
             #[cfg(windows)]
             startup: Default::default(),
             saved,
@@ -178,7 +184,7 @@ impl App {
         self.guide = crate::guide::Guide::load();
         self.offer_guide(interactive);
     }
-    fn offer_guide(&mut self, interactive: bool) {
+    pub(crate) fn offer_guide(&mut self, interactive: bool) {
         if interactive && self.guide.first_run() {
             self.action(Action::Guide(Command::Open));
         }
@@ -288,11 +294,13 @@ impl App {
         #[cfg(windows)]
         let updating = updating || self.access.busy() || self.startup.job.is_some();
         self.tick();
+        let update_finished = self.updates.poll();
         let l = &self.hub.live;
         let status = (l.ready(), l.stale(), !l.error.is_empty());
         let changed = self.stream_status != status;
         self.stream_status = status;
         updating
+            || update_finished
             || changed
             || self.active() != controlling
             || self.modal != modal
@@ -386,6 +394,27 @@ impl App {
         use Action::*;
         let i = self.profiles.selected;
         self.hover = Nothing;
+        // Closing the update panel must never cancel a startup check, clear
+        // hardware status or dismiss another dialog that replaced it.
+        if self.modal == Modal::Updates {
+            match act {
+                Cancel => self.modal = Modal::None,
+                CheckUpdates => self.updates.check(),
+                OpenRelease => self.updates.open_release(),
+                _ => return,
+            }
+            self.zones.clear();
+            return;
+        }
+        if self.modal == Modal::None && matches!(act, Updates | CheckUpdates) {
+            self.drag = Nothing;
+            self.modal = Modal::Updates;
+            if act == CheckUpdates {
+                self.updates.check();
+            }
+            self.zones.clear();
+            return;
+        }
         if self.modal == Modal::Guide {
             #[cfg(windows)]
             {
@@ -683,6 +712,34 @@ mod tests {
         assert!(!a.smoothing);
     }
     #[test]
+    fn update_panel_keeps_existing_recording_and_settings() {
+        let mut a = App::new();
+        let profiles = a.profiles;
+        a.hub.live.pending = true;
+        a.message = "Existing controller status".into();
+        a.action(Action::Updates);
+        assert!(a.modal == Modal::Updates && !a.updates.busy());
+        for action in [
+            Action::Record,
+            Action::Channel(2),
+            Action::Go(crate::hub::Nav::Tab(crate::hub::Tab::Curves)),
+            Action::Guide(Command::Open),
+        ] {
+            a.action(action);
+            assert!(a.modal == Modal::Updates);
+            assert!(a.hub.live.pending);
+            assert_eq!(a.profiles, profiles);
+            assert_eq!(a.hub.tab, crate::hub::Tab::Live);
+        }
+        a.action(Action::Cancel);
+        assert!(a.modal == Modal::None);
+        assert_eq!(a.message, "Existing controller status");
+        a.error("Sensor problem".into());
+        a.action(Action::Updates);
+        assert!(a.modal == Modal::Error && !a.updates.busy());
+    }
+
+    #[test]
     fn guide_only_opens_on_an_idle_interactive_first_launch() {
         let mut a = App::new();
         a.offer_guide(false);
@@ -695,6 +752,7 @@ mod tests {
         assert!(a.modal == Modal::Guide);
         let profiles = a.profiles;
         for action in [
+            Action::Updates,
             Action::Connect,
             Action::Record,
             Action::Arm,
@@ -795,6 +853,11 @@ mod tests {
         a.action(Action::Arm);
         assert!(a.active());
         a.action(Action::Guide(Command::Open));
+        assert!(a.active() && a.modal == Modal::None);
+        a.action(Action::Updates);
+        assert!(a.active() && a.modal == Modal::Updates);
+        wait(&mut a);
+        a.action(Action::Cancel);
         assert!(a.active() && a.modal == Modal::None);
         a.action(Action::Preset(2));
         a.action(Action::Channel(2));

@@ -140,6 +140,19 @@ fn dashboard_navigation_and_replay() {
         }
         render(&mut a, "live");
         let original = a.profiles;
+        // The version label opens the panel without contacting GitHub.
+        assert_eq!(a.hit([913., 713.]), Action::CheckUpdates);
+        assert_eq!(a.hit([788., 713.]), Action::Updates);
+        a.action(a.hit([788., 713.]));
+        assert!(a.modal == Modal::Updates && !a.updates.busy());
+        render(&mut a, "updates");
+        assert_eq!(a.hit([697., 450.]), Action::CheckUpdates);
+        assert_eq!(a.hit([369., 36.]), Action::Cancel);
+        assert_eq!(a.hit([308., 450.]), Action::Cancel);
+        a.action(a.hit([308., 450.]));
+        assert!(a.modal == Modal::None && !a.updates.busy());
+        assert_eq!(a.profiles, original);
+        render(&mut a, "live");
         let open = a.hit([830., 119.]);
         assert_eq!(open, Action::Guide(crate::guide::Command::Open));
         a.action(open);

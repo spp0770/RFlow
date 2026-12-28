@@ -10,6 +10,7 @@ mod profile;
 mod record;
 #[cfg(windows)]
 mod startup;
+mod updates;
 mod view;
 mod worker;
 
@@ -52,6 +53,12 @@ fn main() {
         }
         Some("--discover-cpu") => {
             let _ = pawn::run_cpu();
+        }
+        Some("--sync-startup") => startup::sync_at_logon(),
+        Some("--verify-release") => {
+            if !startup::verified_release() {
+                std::process::exit(1)
+            }
         }
         Some("--enable-cpu-startup") => {
             if let Err(e) = startup::install_and_run() {

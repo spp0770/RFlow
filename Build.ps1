@@ -1,4 +1,5 @@
 # Optional contributor packaging script. The application builds with cargo alone.
+param([switch] $SignRelease)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -16,7 +17,7 @@ try {
     if ($LASTEXITCODE -ne 0) {throw 'Could not build the Rust test fixture'}
     cargo test --locked --all-targets
     if ($LASTEXITCODE -ne 0) {throw 'Rust tests failed'}
-    cargo test --locked --bin rflow -- --ignored
+    cargo test --locked --bin rflow -- --ignored --skip live_github_metadata
     if ($LASTEXITCODE -ne 0) {throw 'Pipe integration tests failed'}
     cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
@@ -25,7 +26,15 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'rflow').version
     $dir = Join-Path $PSScriptRoot "dist\RFlow-v$version"
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    Copy-Item -LiteralPath 'target\release\rflow.exe' -Destination "$dir\RFlow.exe" -Force
+    if ($SignRelease) {
+        $signed = Join-Path $dir "RFlow.$([Guid]::NewGuid().ToString('N')).exe"
+        & .\packaging\windows\Sign-Release.ps1 -Executable 'target\release\rflow.exe' -Version $version -OutputPath $signed -Embed
+        $verification = Start-Process -FilePath $signed -ArgumentList '--verify-release' -PassThru -Wait -WindowStyle Hidden
+        if ($verification.ExitCode -ne 0) { throw 'RFlow release signature verification failed.' }
+        Move-Item -LiteralPath $signed -Destination "$dir\RFlow.exe" -Force
+    } else {
+        Copy-Item -LiteralPath 'target\release\rflow.exe' -Destination "$dir\RFlow.exe" -Force
+    }
     Copy-Item -LiteralPath 'LICENSE','README.md' -Destination $dir -Force
     $licenses = foreach ($dep in $metadata.packages) {
         if ($dep.name -in 'windows-sys','windows-link','serde','serde_core','serde_json','memchr','itoa','zmij') {

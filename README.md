@@ -65,7 +65,11 @@ For a manual install, extract the archive and open **RFlow.exe** on Windows or *
 
 Use the mouse or the up and down arrows to choose, **Enter** to continue and the left arrow to go back. **Skip guide** or **Esc** opens Overview. Revisit **Overview → Setup guide** when you’re disconnected and not recording. A possible pump label is an estimate based on speed. Answers can change tips and which tab opens, but they never identify a device or grant permission to control it.
 
-Finishing saves just the three answers in `guide.json` beside `profiles.json`. Skipping on first use saves only a skip marker. Closing a replay discards edits. Exiting the app midway leaves the previous file alone. Sign-in launches and command-line tasks bypass the walkthrough.
+The first normal launch of a major or minor release opens setup, even if an older release saved answers. RFlow fills in those answers from `guide.json`. Finish or skip once to save `guide-seen-<major>.<minor>.json` beside `profiles.json`. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
+
+### Check for updates
+
+On **Overview**, select **Check for updates** beside the running version. RFlow contacts GitHub only on request and looks for releases, including previews, with a matching Windows or Linux download. The check never installs software or stops a running curve. Linux uses `curl` for this check. Elevated sessions display the release page address so you can open it in your normal browser.
 
 ## Explore the dashboard
 
@@ -83,7 +87,11 @@ The checkbox on **Fan curve** is off by default. In **Monitor only** mode it ope
 
 RFlow registers a [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) for the current account with administrator access to PawnIO. It stores a protected executable and the approved curve under Program Files. The task starts 15 seconds after sign-in. Firmware retains control until the CPU, motherboard, selected profile, controller, automatic fan mode, two RPM signals and idle conditions match. The startup worker waits for at least 32 fresh samples, then checks the response to an initial full-speed command. Expect a brief ramp. A mismatch prevents takeover or triggers a restore attempt. **CPU_OPT and all other channels stay read-only during this session.** Never rely on tachometer speeds alone to prove wiring. Disable startup before changing cooling hardware.
 
-Click the tray icon to reopen RFlow. Unchecking the box removes the sign-in entry and leaves the current session alone. **Restore & stop** releases the current fan. To replace a startup curve or update the protected copy, uncheck the box, exit, then enable it again from the desired build after verifying the new profile. An edited profile or a different selected slot prevents automatic control.
+Click the tray icon to reopen RFlow. Unchecking the box removes the sign-in entry and leaves the current session alone. **Restore & stop** releases the current fan. To replace a startup curve, uncheck the box and enable it again after verifying the new profile. An edited profile or a different selected slot prevents automatic control.
+
+Starting with 0.8.1, the CPU_FAN task runs a short local check before starting the controller. After a WinGet upgrade, the next sign-in can use the newer RFlow release from the default user or machine portable package folder. The protected helper verifies the RFlow release signature, keeps the previous executable as `RFlow.previous.exe` and replaces only the program. It leaves the hardware binding and profile intact. Older, unsigned or damaged packages are ignored. There is no background updater or network request at sign-in. Custom WinGet package roots require a manual upgrade.
+
+Tasks created before 0.8.1 lack this helper. To migrate one manually, disable the old sign-in entry, restore and exit, then enable sign-in from a verified newer build with your saved CPU_FAN curve running. Recheck the selected profile before enabling it.
 
 ## Record a fan burst
 
