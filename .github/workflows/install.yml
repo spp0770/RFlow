@@ -1,0 +1,65 @@
+name: Installers
+on:
+  workflow_dispatch:
+  push:
+    paths: ['docs/install.*', '.github/workflows/install.yml']
+  pull_request:
+    paths: ['docs/install.*', '.github/workflows/install.yml']
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test Windows download and Start menu shortcut in an isolated profile
+        shell: ${{ matrix.shell }}
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Test profile\Local'
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'Test profile\Roaming'
+          ./docs/install.ps1
+          $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RFlow.lnk'
+          $app = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          if (!(Test-Path -LiteralPath $app) -or !$app.StartsWith($env:LOCALAPPDATA)) {throw 'Bad shortcut'}
+          $created = (Get-Item -LiteralPath $app).LastWriteTimeUtc
+          ./docs/install.ps1
+          if ((Get-Item -LiteralPath $app).LastWriteTimeUtc -ne $created) {throw 'Reinstalled existing app'}
+          [IO.File]::AppendAllText($app, 'tampered')
+          try { ./docs/install.ps1; throw 'Accepted modified copy' }
+          catch { if ($_.Exception.Message -notlike '*differs from this release*') { throw } }
+
+  linux:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install runtime and headless GUI test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsdl2-2.0-0 libcairo2 desktop-file-utils xauth xvfb fonts-dejavu-core
+      - name: Test download, menu entry, launch and repeat installation
+        run: |
+          export HOME="$RUNNER_TEMP/Test user"
+          export XDG_DATA_HOME="$HOME/Test data"
+          export PATH="$HOME/.local/bin:$PATH"
+          sh docs/install.sh
+          test -x "$HOME/.local/bin/rflow"
+          desktop-file-validate "$XDG_DATA_HOME/applications/rflow.desktop"
+          xvfb-run -a rflow --smoke-test
+          sh docs/install.sh
+          printf tampered >> "$HOME/.local/bin/rflow"
+          if sh docs/install.sh; then exit 1; fi
+          rm "$HOME/.local/bin/rflow"
+          printf unrelated > "$HOME/.local/bin/rflow"
+          if sh docs/install.sh; then exit 1; fi
+          test "$(cat "$HOME/.local/bin/rflow")" = unrelated
