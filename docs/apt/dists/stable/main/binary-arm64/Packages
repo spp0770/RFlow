@@ -1,17 +1,17 @@
 Package: rflow
 Architecture: arm64
-Version: 0.7.0-1
+Version: 0.8.0-1
 Priority: optional
 Section: utils
 Maintainer: RFlow contributors <spp0770@users.noreply.github.com>
 Installed-Size: 760
 Depends: libc6 (>= 2.39), libgcc-s1, libsdl2-2.0-0, libcairo2
-Filename: pool/arm64/rflow_0.7.0-1_arm64.deb
-Size: 290812
-MD5sum: 9f7744f3b2f51d2f6f0467a9f7c5a10c
-SHA1: e54fc4c79accccdd3bfcb159a47fe14e0e177669
-SHA256: c2d06b3a7739633753f04eb89937a7641f6367018745a25060c42f14a66ad2ac
-SHA512: 6d7f0b4a1c3c1fa59fc71378a39ec6b34ad5a4bbbb9d788fbfcc550945331e6ee5012149f0b0a3561e29cb1c242e2106b294486363a3ae103c9ca6f5249b851e
+Filename: pool/arm64/rflow_0.8.0-1_arm64.deb
+Size: 295360
+MD5sum: 70d2af077d61fdc00c949bb8124a8a89
+SHA1: 2a6909f4588688c87c4b4a31a490e1b28d3e45eb
+SHA256: 238b16c2c9641fed51d1c112f85eb6bcee785975324271b035e237a3160f1edc
+SHA512: fc4440c286eddba8fc7aa7f51e388bc00f85ac62e5a2f8fd3cc13a8bfc4d878d414514d0d3514aeb832579767cdd712ff052ec680b02030e68770ededf64e4c0
 Homepage: https://github.com/spp0770/RFlow
 Description: lightweight fan and temperature monitor
  Record sessions, compare logs and tune fan curves on supported hardware.

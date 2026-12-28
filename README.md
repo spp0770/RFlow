@@ -32,8 +32,8 @@ Launch **RFlow** from Applications or run `rflow`. Update with your system packa
 
 | Build | Minimum glibc | Standalone package without repository setup |
 | --- | --- | --- |
-| x64 (amd64) | 2.34 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/amd64/rflow_0.7.0-1_amd64.deb) |
-| ARM64 | 2.39 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/arm64/rflow_0.7.0-1_arm64.deb) |
+| x64 (amd64) | 2.34 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/amd64/rflow_0.8.0-1_amd64.deb) |
+| ARM64 | 2.39 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/arm64/rflow_0.8.0-1_arm64.deb) |
 
 Choose one installation method. A previous per-user Linux installation in `~/.local/bin` can take priority over the APT copy at `/usr/bin/rflow`.
 

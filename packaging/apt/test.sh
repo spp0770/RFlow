@@ -28,10 +28,10 @@ fi
 apt update -o APT::Update::Error-Mode=any
 apt-cache policy rflow
 apt install -y rflow
-test "$(dpkg-query -W -f='${Version}' rflow)" = '0.7.0-1'
+test "$(dpkg-query -W -f='${Version}' rflow)" = '0.8.0-1'
 case "$(dpkg --print-architecture)" in
-    amd64) sha=a48ad127945d6779ea9cdb17874f66dd81852439ccc535d973d4d231ed354bd3 ;;
-    arm64) sha=323fbc566473644c51168aae19326d5c3dd7b558848b5a3baa1dbf795224947f ;;
+    amd64) sha=3110999a82a06567487e7b56580cf063b6896c4a55c9aec0c8838d6800119bc9 ;;
+    arm64) sha=326d5737fb485faea421c8370f875fe2ded50ff94571ca1cf308e27e6501f39b ;;
     *) exit 1 ;;
 esac
 echo "$sha  /usr/bin/rflow" | sha256sum -c -
