@@ -1,6 +1,11 @@
 name: Packages
 on:
   workflow_dispatch:
+    inputs:
+      live:
+        description: Test the public APT repository
+        type: boolean
+        default: false
   push:
     paths: ['packaging/**', 'docs/apt/**', '.github/workflows/packages.yml']
   pull_request:
@@ -53,7 +58,6 @@ jobs:
             winget.exe settings --disable LocalManifestFiles
           }
 
-
   apt:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -70,3 +74,28 @@ jobs:
           name: unsigned-apt
           path: dist/apt
           if-no-files-found: error
+
+  apt-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo bash packaging/apt/test.sh ${{ inputs.live && 'live' || 'checkout' }}
+
+  debian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test installation on Debian 12
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:bookworm-slim \
+            bash packaging/apt/test.sh ${{ inputs.live && 'live' || 'checkout' }}

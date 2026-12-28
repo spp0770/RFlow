@@ -1,0 +1,44 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Mon, 28 Dec 2026 11:13:29 +0000
+Label: RFlow
+Origin: RFlow
+Suite: stable
+MD5Sum:
+ 9b2c75676ca76b88f22ea931fe6e0d95             1387 main/binary-amd64/Packages
+ b6f6efa983106d8b915073f04adf96dd              794 main/binary-amd64/Packages.gz
+ c2001cc45dbd30e6a3a01183fefdf3b2             1387 main/binary-arm64/Packages
+ 9f929fd4f19be6a2582c89ceb620c925              793 main/binary-arm64/Packages.gz
+SHA1:
+ cbebb76024a1d44d1d26a090a1515f6df46adf58             1387 main/binary-amd64/Packages
+ c9ccfdbde2ff90d068262980e0a108f7004d631d              794 main/binary-amd64/Packages.gz
+ e90221ffd556a5dd5a40d3da2bbe4b74941bbdb3             1387 main/binary-arm64/Packages
+ 94e766c2f5ac1665571a210d100ddf88a529470c              793 main/binary-arm64/Packages.gz
+SHA256:
+ 38c5a7bd56a8b0daa40f50558aeb24da93326baeebaf1a1caa00bc09bf9bdccf             1387 main/binary-amd64/Packages
+ bfd0578027080541c69b1e63f7be7220acc29b7b938c09c00ae6d89f8b0bd151              794 main/binary-amd64/Packages.gz
+ d6ff01400462126369c76de67676469f9df6ce50f6870a44c392edbe1f59a313             1387 main/binary-arm64/Packages
+ 1e1a9cfe88ccb29217bcd7af77357ca626deca59e5cc560e28723abe23e4c781              793 main/binary-arm64/Packages.gz
+SHA512:
+ cde841c110e8a05b4071e4ecd8e6b0ddcf20a0ef4cfbf7ef21fe6040cf14e85e657f3ab25b6235678913c2b9f6a07d7c3dcdc6f8206a85eb097f53d0014651b0             1387 main/binary-amd64/Packages
+ 5340f1893c0a62ab981dd745987329966289285b24dde0fb7d58cd06c5724dad11ecaaae3d39f2c39c3b8cb005aa19a89e5a1c9d907ed63aa74576c0ac1e33c2              794 main/binary-amd64/Packages.gz
+ fbcc1c5bb607b11b098794d2acb42b844b8ced065aca4bcc9b49c876fe6c6b8a92401e6c0740949809783e948259516f735177266bc58d0524b5a96c2e9dc4a1             1387 main/binary-arm64/Packages
+ e84d71e5d7a4ef48b6b35bc4c0ff624fe3ef705e9daeb8a0076a8cc1f319450e5106a30f9b1bf69b45ba6018d3ca763cacdc58d86d9688f908be96ffad8b661e              793 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCAAdFiEEJvsR8/vn8xn1+wZwHRY2hzft9XcFAmsyRLwACgkQHRY2hzft
+9XdvJgwAyXcfnPGPOPg4FSH2p5C6z+iwSc/JR3N7RBGIDg6/lfavbTYigiFmrq96
+YtNUwWKhBMomwKj5wdbwMJGqUnYl3CKs0NLc99ygFLZOnBb7Sz/VDEIL/t+Dj89g
+oDN2ATdRUpbNYfXWP5W2PqOL5ZESjo4iH6pqmGqXJelCl/VQyhLYCF3ISt8A6+R3
+rvL+8YvMwKy974Xj9V7cUAO713BF26+QXxfKTyWOj7NYKo7TdjhtGNg73n35ljlB
+LheqR7CBGZOOhgNjruACu3oQcMPLc/kLQXGRHA3Hj9awBtdRHQBmashHGzqqeuwY
+ZFNxPDXy/fFAVs6Kaf0M2BeDVELEp2FP3t3jdlHwOx+PTj3wN0GZehOkAIRJvedg
+oskJlgVYInaA3fsej8WRjN4bMr/E5zuEL9S5fFBal7pap3iVE+32Balmoy6JCWTT
+FTvyiS2hc+BFbDp8eD+m90xYiudqvS9acbapcu3QfzFv1JGyT9bYVcpCLNKFcsiN
+fF+7lzmf
+=jJns
+-----END PGP SIGNATURE-----
