@@ -484,7 +484,11 @@ impl View<'_> {
         }
         c.text(
             [179., 581. - shift, 675., 30.],
-            "Applies to this session only. Your startup settings stay separate.",
+            if cfg!(windows) {
+                "After checking these fans, you can save them for Windows startup."
+            } else {
+                "Your selection applies to this session."
+            },
             14.,
             FG,
             true,
@@ -596,16 +600,16 @@ impl View<'_> {
             let note = if updates.failed() {
                 "Retry the download or check GitHub for a newer release."
             } else if a.resumable() {
-                detail = "RFlow will recheck CPU_FAN before resuming your curve.";
-                "RFlow will return control to the motherboard and restart."
+                detail = "RFlow will recheck each saved fan before resuming control.";
+                "RFlow will release the fans and restart."
             } else {
                 "RFlow will restart automatically. Your saved curves stay in place."
             };
             #[cfg(windows)]
             let note = if updates.startup_only() {
-                "Use this version at sign-in. Your saved CPU_FAN curve stays in place."
+                "Use this version at sign-in. Your saved fan curves stay in place."
             } else if a.startup.mode == crate::startup::Mode::Cpu && !a.machine.admin {
-                detail = "Windows may ask for permission to update CPU_FAN startup.";
+                detail = "Windows may ask for permission to update fan startup.";
                 note
             } else {
                 note

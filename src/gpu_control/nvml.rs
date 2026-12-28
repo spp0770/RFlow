@@ -90,6 +90,8 @@ struct Api {
     count: Count,
     by_index: ByIndex,
     name: Name,
+    #[cfg(windows)]
+    uuid: Option<Name>,
     fans: Number,
     limits: Range,
     temp: Read,
@@ -114,6 +116,10 @@ impl Api {
             count: sym!(c"nvmlDeviceGetCount_v2", Count),
             by_index: sym!(c"nvmlDeviceGetHandleByIndex_v2", ByIndex),
             name: sym!(c"nvmlDeviceGetName", Name),
+            #[cfg(windows)]
+            uuid: lib
+                .get(c"nvmlDeviceGetUUID")
+                .map(|p| unsafe { std::mem::transmute::<*mut c_void, Name>(p) }),
             fans: sym!(c"nvmlDeviceGetNumFans", Number),
             limits: sym!(c"nvmlDeviceGetMinMaxFanSpeed", Range),
             temp: sym!(c"nvmlDeviceGetTemperature", Read),
@@ -153,6 +159,21 @@ fn checked(status: i32) -> Result<()> {
     }
 }
 impl Driver for Cooler {
+    #[cfg(windows)]
+    fn identity(&self) -> Option<String> {
+        let mut buf = [0u8; 96];
+        if unsafe { self.api.uuid?(self.device, buf.as_mut_ptr(), buf.len() as u32) } != 0 {
+            return None;
+        }
+        let id = CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok()?;
+        if !id.starts_with("GPU-")
+            || id.len() < 20
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+        Some(format!("nv:{id}:{}", self.id))
+    }
     fn sample(&self) -> Result<(u32, u32)> {
         let mut t = 0;
         // nvmlFanSpeedInfo_v1_t: size | revision<<24, fan index, measured RPM.

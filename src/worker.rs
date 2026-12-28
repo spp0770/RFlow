@@ -22,9 +22,19 @@ struct Channel {
     temperature: u32,
     rpm: u32,
     duty: u32,
+    started: bool,
 }
 
 pub trait Hardware {
+    fn accepts(&self, _cmd: &str) -> bool {
+        true
+    }
+    fn standby(&self, _index: usize) -> bool {
+        false
+    }
+    fn minimum(&self, _index: usize) -> u32 {
+        40
+    }
     // Only verified graphics-driver outputs bypass the motherboard pump heuristic.
     fn graphics_fan(&self, _index: usize) -> bool {
         false
@@ -43,6 +53,9 @@ pub trait Hardware {
         mut read: impl FnMut() -> Result<Option<String>>,
         mut send: impl FnMut(String) -> Result<()>,
     ) -> Result<()> {
+        if !self.accepts(open) {
+            return Err("The approved fan selection changed.".into());
+        }
         let mut args = open.split_whitespace();
         if args.next() != Some("OPEN") {
             return Err("Invalid sensor request".into());
@@ -80,6 +93,7 @@ pub trait Hardware {
                 temperature: 0,
                 rpm: 0,
                 duty: 0,
+                started: false,
             });
         }
         if channels.is_empty() {
@@ -125,17 +139,31 @@ pub trait Hardware {
                     if c.fast {
                         return Err(FAST_WARNING.into());
                     }
-                    if c.healthy < 3 || !spinning {
-                        return Err("Fan stalled or invalid control request".into());
-                    }
                     self.writable(c.index)?;
                     let n = fields
                         .next()
                         .and_then(|f| f.parse::<u32>().ok())
                         .filter(|v| (40..=100).contains(v))
                         .ok_or("Invalid duty")?;
+                    // Only a previously approved zero-RPM GPU can wait for
+                    // firmware to spin it up. A stall after takeover is a fault.
+                    if !c.started
+                        && self.graphics_fan(c.index)
+                        && self.standby(c.index)
+                        && (!spinning || c.healthy < 3)
+                    {
+                        if rpm > 10000 {
+                            return Err("Invalid GPU RPM".into());
+                        }
+                        c.healthy = if spinning { c.healthy + 1 } else { 0 };
+                        c.duty = 0;
+                        continue;
+                    }
+                    if c.healthy < 3 || !spinning {
+                        return Err("Fan stalled or invalid control request".into());
+                    }
                     c.hot = raw >= 83000 || c.hot && raw >= 76000;
-                    let floor = if !active || c.hot {
+                    let floor = if !c.started || c.hot {
                         100
                     } else if raw >= 80000 {
                         90
@@ -144,7 +172,7 @@ pub trait Hardware {
                     } else {
                         40
                     };
-                    c.duty = n.max(floor);
+                    c.duty = n.max(floor).max(self.minimum(c.index));
                 }
                 if fields.next().is_some() {
                     return Err("Unexpected command data".into());
@@ -157,6 +185,9 @@ pub trait Hardware {
                         demand[c.group] = demand[c.group].max(c.duty);
                     }
                     for c in &mut channels {
+                        if c.duty == 0 {
+                            continue;
+                        }
                         c.duty = demand[c.group];
                         if last.elapsed() > Duration::from_secs(1)
                             || wall.elapsed().map_or(true, |d| d > Duration::from_secs(1))
@@ -165,6 +196,7 @@ pub trait Hardware {
                         }
                         active = true;
                         self.apply(c.index, c.duty)?;
+                        c.started = true;
                     }
                 }
                 use std::fmt::Write as _;

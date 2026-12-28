@@ -53,6 +53,7 @@ pub struct Radeon {
     destroy: Destroy,
     query: Query,
     index: i32,
+    identity: Option<String>,
 }
 impl Drop for Radeon {
     fn drop(&mut self) {
@@ -101,6 +102,7 @@ impl Radeon {
                 destroy,
                 query,
                 index: 0,
+                identity: None,
             };
             let mut len = 0;
             if count(ctx, &mut len) != 0 || !(1..=128).contains(&len) {
@@ -122,6 +124,16 @@ impl Radeon {
                     && matches!(adapter.vendor, 1002 | 0x1002)
                 {
                     amd.index = adapter.index;
+                    if let Ok(udid) = std::ffi::CStr::from_bytes_until_nul(&adapter.udid)
+                        && udid.to_bytes().len() >= 12
+                    {
+                        let id = udid
+                            .to_bytes()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        amd.identity = Some(format!("amd:{id}:0"));
+                    }
                     return Some(amd);
                 }
             }
@@ -197,6 +209,9 @@ impl Cooler {
     }
 }
 impl Driver for Cooler {
+    fn identity(&self) -> Option<String> {
+        self.gpu.identity.clone()
+    }
     fn sample(&self) -> Result<(u32, u32)> {
         let mut t = [8, 0];
         let mut rpm = [16, 2, 0, 0];

@@ -22,11 +22,33 @@ pub fn adapter() -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct Fan {
     pub gpu: bool,
+    #[cfg(windows)]
+    pub key: Option<String>,
     pub name: String,
     pub rpm: u32,
     pub reason: String,
 }
 impl Fan {
+    pub fn from_row(row: &[&str], expected: usize) -> Result<Self, String> {
+        let [kind @ ("F" | "G"), id, name, rpm, reason, tail @ ..] = row else {
+            return Err("Invalid fan row".into());
+        };
+        if expected >= 512
+            || id.parse() != Ok(expected)
+            || name.is_empty()
+            || !(tail.is_empty() || *kind == "G" && tail.len() == 1)
+        {
+            return Err("Invalid fan identity".into());
+        }
+        Ok(Self {
+            gpu: *kind == "G",
+            name: name.to_string(),
+            rpm: rpm.parse().map_err(|_| "Invalid RPM")?,
+            reason: reason.to_string(),
+            #[cfg(windows)]
+            key: tail.first().map(|k| k.to_string()),
+        })
+    }
     pub fn writable(&self) -> bool {
         self.reason == "-"
     }
@@ -100,6 +122,13 @@ impl Scan {
         Self::start(path, "--discover")
     }
     #[cfg(windows)]
+    pub fn approved() -> Result<Self, String> {
+        Self::start(
+            std::env::current_exe().map_err(|e| e.to_string())?,
+            "--discover-startup",
+        )
+    }
+    #[cfg(windows)]
     pub fn cpu_only() -> Result<Self, String> {
         Self::start(
             std::env::current_exe().map_err(|e| e.to_string())?,
@@ -160,18 +189,8 @@ impl Scan {
                     self.cpu = cpu.to_string();
                     self.gpu = gpu.to_string();
                 }
-                [tag @ ("F" | "G"), id, name, rpm, reason]
-                    if !self.ready
-                        && self.fans.len() < 512
-                        && id.parse::<usize>() == Ok(self.fans.len())
-                        && !name.is_empty() =>
-                {
-                    self.fans.push(Fan {
-                        gpu: *tag == "G",
-                        name: name.to_string(),
-                        rpm: rpm.parse().map_err(|_| "Invalid RPM")?,
-                        reason: reason.to_string(),
-                    });
+                ["F" | "G", ..] if !self.ready => {
+                    self.fans.push(Fan::from_row(&f, self.fans.len())?)
                 }
                 ["READY"] if !self.ready && !self.cpu.is_empty() && !self.fans.is_empty() => {
                     self.ready = true;
@@ -209,22 +228,22 @@ impl Scan {
             {
                 return Err("Select separate, controllable fans.".into());
             }
-            if selection.len() == 1 {
-                cmd.push_str(&format!(" {index} {}", u8::from(mix)));
-            } else {
-                cmd.push_str(&format!(" {index}:{group} {}", u8::from(mix)));
-            }
+            append_open(&mut cmd, selection.len(), index, group, mix);
             targets.push(Target {
                 fan,
                 group,
                 sample: Sample::default(),
+                waiting: false,
             });
         }
         self.pipe.send(&cmd)?;
         self.pipe.send("READ")?;
         Ok(Link {
+            #[cfg(windows)]
+            protected_pump: crate::startup::pump_ok(&self.fans),
             pipe: self.pipe,
             targets,
+            automatic: false,
             gaming,
             sent: Instant::now(),
             reads: 0,
@@ -236,14 +255,26 @@ impl Scan {
     }
 }
 
+pub fn append_open(cmd: &mut String, count: usize, index: usize, group: usize, mix: bool) {
+    if count == 1 {
+        cmd.push_str(&format!(" {index} {}", u8::from(mix)));
+    } else {
+        cmd.push_str(&format!(" {index}:{group} {}", u8::from(mix)));
+    }
+}
+
 pub struct Target {
+    pub waiting: bool,
     pub fan: Fan,
     pub group: usize,
     pub sample: Sample,
 }
 pub struct Link {
+    #[cfg(windows)]
+    pub protected_pump: bool,
     pipe: Pipe,
     pub targets: Vec<Target>,
+    pub automatic: bool,
     pub gaming: bool,
     sent: Instant,
     pub reads: usize,
@@ -254,7 +285,7 @@ pub struct Link {
 }
 impl Link {
     pub fn grouped(&self) -> bool {
-        self.targets.len() > 1 || self.targets[0].fan.gpu
+        self.automatic || self.targets.len() > 1 || self.targets[0].fan.gpu
     }
     pub fn writable(&self) -> bool {
         self.targets.iter().all(|t| t.fan.writable())
@@ -310,13 +341,16 @@ impl Link {
         let mut spinning = true;
         for t in &mut self.targets {
             let s = parse(fields.next().ok_or("Missing fan reading")?)?;
-            if (s.applied > 0) != self.expecting_write {
+            if s.applied > 0 {
+                t.waiting = false
+            }
+            if (s.applied > 0) != self.expecting_write && !(t.waiting && s.applied == 0) {
                 return Err("Unexpected control state".into());
             }
             if !self.armed && !t.fan.gpu && s.rpm >= crate::worker::FAST_TACH && t.fan.writable() {
                 t.fan.reason = crate::worker::FAST_WARNING.into();
             }
-            spinning &= (150..=10000).contains(&s.rpm);
+            spinning &= t.waiting && s.rpm <= 10000 || (150..=10000).contains(&s.rpm);
             t.sample = s;
         }
         if fields.next().is_some() {

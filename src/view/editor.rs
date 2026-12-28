@@ -51,7 +51,16 @@ impl View<'_> {
             c.text([243., 97., 380., 45.], a.header(), 16., FG, true, CENTER);
             c.text(
                 [684., 99., 165., 40.],
-                &format!("{n} {}", if a.active() { "active" } else { "in preview" }),
+                &if !a.active() {
+                    format!("{n} in preview")
+                } else if l.targets.iter().any(|t| t.waiting) {
+                    format!(
+                        "{} of {n} active",
+                        l.targets.iter().filter(|t| !t.waiting).count()
+                    )
+                } else {
+                    format!("{n} active")
+                },
                 15.,
                 MINT,
                 true,
@@ -386,7 +395,11 @@ impl View<'_> {
                 );
                 c.text(
                     [882., b[1], 95., 39.],
-                    &format!("{} RPM", t.sample.rpm),
+                    &if t.waiting && a.active() && t.sample.rpm == 0 {
+                        "Auto · idle".into()
+                    } else {
+                        format!("{} RPM", t.sample.rpm)
+                    },
                     13.,
                     FG,
                     true,
@@ -428,12 +441,12 @@ impl View<'_> {
             [696., 571., 290., 36.],
             if r.guard {
                 "Heat override active"
+            } else if link.targets[0].fan.gpu {
+                "Graphics card fan"
+            } else if link.automatic {
+                "Windows startup"
             } else {
-                if link.grouped() {
-                    "Graphics card fan"
-                } else {
-                    CHANNELS[a.profiles.selected]
-                }
+                CHANNELS[a.profiles.selected]
             },
             14.,
             if r.guard { GOLD } else { DIM },
@@ -505,7 +518,14 @@ impl View<'_> {
         let msg = if !a.message.is_empty() {
             &a.message
         } else if a.active() {
-            "Press Esc to restore automatic control for all selected fans."
+            if a.link
+                .as_ref()
+                .is_some_and(|l| l.targets.iter().any(|t| t.waiting))
+            {
+                "Idle GPU fans stay automatic until they spin up. Esc restores all fans."
+            } else {
+                "Press Esc to restore automatic control for all selected fans."
+            }
         } else if let Some(l) = &a.link {
             if let Some(reason) = l.reason() {
                 reason
@@ -522,37 +542,21 @@ impl View<'_> {
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]
         {
-            use crate::startup::Mode;
-            let checked = a.startup.mode != Mode::Off;
+            let (checked, enabled, title) = a.startup.checkbox(a);
             let waiting = a.startup.guard.is_some() && !a.active();
-            let busy = a.startup.job.is_some() || a.updates.installing();
-            let cpu = a.startup.mode == Mode::Cpu || (!checked && a.active());
-            let title = if a.slot().is_some() {
-                if a.startup.mode == Mode::Cpu {
-                    "Windows startup  ·  CPU_FAN only"
-                } else if checked {
-                    "Windows startup  ·  Monitor only"
-                } else {
-                    "Manual controls  ·  This session only"
-                }
-            } else if a.updates.installing() {
-                "Startup settings paused during the update"
-            } else if busy {
-                "Updating Windows startup…"
-            } else if waiting {
-                "Checking CPU_FAN and CPU_OPT…"
-            } else if cpu {
-                "Start minimized with Windows  ·  CPU_FAN"
-            } else {
-                "Start minimized with Windows  ·  Monitor only"
-            };
-            let b = [32., 686., 401., 42.];
-            if a.slot().is_some() {
-                c.text([32., 686., 408., 42.], title, 14., DIM, false, LEFT);
-            } else {
-                if a.hover == Startup {
-                    c.rect(b, 8., PANEL);
-                }
+            if a.startup.previous_curve(a).is_some() && !a.updates.installing() {
+                self.button(
+                    [489., 685., 202., 43.],
+                    "Load startup curve",
+                    LoadStartup,
+                    EDGE,
+                );
+            }
+            let b = [32., 686., 450., 42.];
+            if enabled && a.hover == Startup {
+                c.rect(b, 8., PANEL);
+            }
+            if enabled || checked {
                 c.rect(
                     [39., 698., 18., 18.],
                     5.,
@@ -563,21 +567,21 @@ impl View<'_> {
                 } else {
                     c.rect([40.5, 699.5, 15., 15.], 3.5, BG);
                 }
-                c.text(
-                    [67., 686., 365., 42.],
-                    title,
-                    14.,
-                    if checked { MINT } else { DIM },
-                    true,
-                    LEFT,
-                );
-                if waiting {
-                    self.button([821., 685., 187., 43.], "Cancel startup", Disconnect, EDGE);
-                    return;
-                }
-                if !busy {
-                    self.zones.push((b, Startup));
-                }
+            }
+            c.text(
+                [67., 686., 450., 42.],
+                &title,
+                14.,
+                if checked { MINT } else { DIM },
+                true,
+                LEFT,
+            );
+            if waiting {
+                self.button([821., 685., 187., 43.], "Cancel startup", Disconnect, EDGE);
+                return;
+            }
+            if enabled {
+                self.zones.push((b, Startup));
             }
         }
         if let Some(l) = &a.link {

@@ -2,6 +2,7 @@ use super::*;
 fn fan(name: &str, rpm: u32, writable: bool) -> link::Fan {
     link::Fan {
         gpu: false,
+        key: None,
         name: name.into(),
         rpm,
         reason: if writable { "-" } else { "read only" }.into(),
@@ -61,7 +62,7 @@ fn startup_waits_for_idle_and_checks_the_response() {
     fs::create_dir(&dir).unwrap();
     let mut guard = Guard {
         dir: dir.clone(),
-        binding,
+        binding: Plan::Cpu(binding),
         started: Instant::now(),
         low: 0,
         armed: None,
@@ -95,6 +96,8 @@ fn startup_waits_for_idle_and_checks_the_response() {
     // an automatic takeover. Require a live, verified controller.
     let mut app = App::new();
     app.machine.admin = true;
+    app.machine.cpu.clear();
+    app.machine.board.clear();
     app.startup.mode = Mode::Cpu;
     app.profiles.selected = 0;
     app.profiles.curves[0] = curve;

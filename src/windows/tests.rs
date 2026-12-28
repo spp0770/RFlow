@@ -377,7 +377,21 @@ fn fan_editor_and_sensor_navigation() {
             a.action(Action::Confirm);
             assert!(a.modal == Modal::Arm);
             render(&mut a, "group-confirm");
-            a.action(Action::Cancel);
+            a.action(Action::Arm);
+            while a
+                .link
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .any(|t| t.sample.applied == 0)
+            {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+                a.tick()
+            }
+            render(&mut a, "group-startup");
+            assert_eq!(a.hit([80., 707.]), Action::Startup);
             a.action(Action::Disconnect);
             render(&mut a, "group-stopped");
             assert!(a.link.is_none() && a.latest.is_none());

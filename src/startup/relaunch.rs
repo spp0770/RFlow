@@ -16,7 +16,7 @@ use windows_sys::Win32::{
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "The updated program changed. Check the installation before restarting.";
 const FAILED: &str = "Update installed. RFlow couldn’t restart. Please try again.";
-const UNSAFE: &str = "Couldn’t verify CPU_FAN startup. Your current session is still open.";
+const UNSAFE: &str = "Couldn’t verify fan startup. Your current session is still open.";
 
 pub struct Restart {
     path: PathBuf,

@@ -5,7 +5,12 @@ mod nvml;
 use crate::worker::Hardware;
 use crate::worker::Result;
 
+const STOPPED: &str = "Wait for the GPU fan to spin, then rescan.";
 pub trait Driver {
+    #[cfg(windows)]
+    fn identity(&self) -> Option<String> {
+        None
+    }
     fn sample(&self) -> Result<(u32, u32)>;
     // None means driver-managed. A manual policy MUST have readable target duty.
     fn target(&self) -> Result<Option<u32>>;
@@ -39,7 +44,7 @@ impl Fan {
         }
         let reason = match driver.target() {
             Ok(None) if (150..=10000).contains(&rpm) => None,
-            Ok(None) => Some("Wait for the GPU fan to spin, then rescan.".into()),
+            Ok(None) => Some(STOPPED.into()),
             Ok(Some(_)) => Some("GPU fan already under manual control.".into()),
             Err(e) => Some(e),
         };
@@ -124,9 +129,36 @@ pub struct Rack<H> {
     pub base: H,
     pub offset: usize,
     pub extra: Vec<Fan>,
+    pub private_ids: bool,
+    pub approved: Option<String>,
+    pub paired_cpu: Option<usize>,
+}
+#[cfg(windows)]
+impl Fan {
+    pub fn allow_idle(&mut self) {
+        if self.initial == 0
+            && self.reason.as_deref() == Some(STOPPED)
+            && self.driver.target() == Ok(None)
+        {
+            self.reason = None;
+        }
+    }
 }
 #[cfg(windows)]
 impl<H: Hardware> Hardware for Rack<H> {
+    fn accepts(&self, cmd: &str) -> bool {
+        self.approved.as_ref().is_none_or(|line| line == cmd)
+    }
+    fn standby(&self, index: usize) -> bool {
+        self.approved.is_some() && self.graphics_fan(index)
+    }
+    fn minimum(&self, index: usize) -> u32 {
+        if self.paired_cpu == Some(index) {
+            42
+        } else {
+            40
+        }
+    }
     fn describe(&self) -> String {
         let mut lines = self.base.describe();
         if self.extra.is_empty() {
@@ -135,6 +167,14 @@ impl<H: Hardware> Hardware for Rack<H> {
         lines.truncate(lines.len() - "READY".len());
         for (i, f) in self.extra.iter().enumerate() {
             f.describe(&mut lines, self.offset + i);
+            if self.private_ids
+                && let Some(key) = f.driver.identity()
+            {
+                lines.pop();
+                lines.push('\t');
+                lines.push_str(&key);
+                lines.push('\n');
+            }
         }
         lines.push_str("READY");
         lines
@@ -227,6 +267,75 @@ mod tests {
         assert_eq!(s.writes.get(), 0);
         assert_eq!(s.resets.get(), 0);
         (s, f)
+    }
+    #[cfg(windows)]
+    #[test]
+    fn protected_rack_waits_for_gpu_then_restores_on_stall() {
+        struct Board(Vec<u32>);
+        impl Hardware for Board {
+            fn writable(&self, i: usize) -> Result<()> {
+                assert_eq!(i, 0);
+                Ok(())
+            }
+            fn describe(&self) -> String {
+                unreachable!()
+            }
+            fn select(&self, i: usize, _: bool) -> Result<()> {
+                self.writable(i)
+            }
+            fn sample(&mut self, _: usize, _: bool) -> Result<(u32, u32)> {
+                Ok((53000, 900))
+            }
+            fn apply(&mut self, i: usize, n: u32) -> Result<()> {
+                self.writable(i)?;
+                self.0.push(n);
+                Ok(())
+            }
+            fn restore(&mut self, i: usize) -> Result<()> {
+                self.apply(i, 0)
+            }
+        }
+        let (s, mut fan) = probe(0, None);
+        fan.allow_idle();
+        let approved = "OPEN 0:0 0 1:1 0";
+        let mut rack = Rack {
+            base: Board(vec![]),
+            offset: 1,
+            extra: vec![fan],
+            private_ids: true,
+            approved: Some(approved.into()),
+            paired_cpu: Some(0),
+        };
+        for cmd in ["OPEN 0 0", "OPEN 0:0 0 1:0 0", "OPEN 0:0 0 1:1 0 2:2 0"] {
+            assert!(rack.serve(cmd, || Ok(None), |_| Ok(())).is_err());
+        }
+        let mut i = 0;
+        let error = rack
+            .serve(
+                approved,
+                || {
+                    i += 1;
+                    if i == 6 {
+                        s.rpm.set(1750);
+                    }
+                    if i == 11 {
+                        s.rpm.set(0);
+                    }
+                    assert!(i <= 11);
+                    Ok(Some(if i <= 3 { "READ" } else { "SET 40 48" }.into()))
+                },
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(error.starts_with("RESTORED "));
+        assert_eq!(rack.base.0, [100, 42, 42, 42, 42, 42, 42, 0]);
+        assert_eq!(
+            (s.writes.get(), s.resets.get(), s.target.get()),
+            (2, 1, None)
+        );
+        let (_, mut manual) = probe(0, Some(55));
+        manual.allow_idle();
+        assert!(manual.check().is_err());
     }
     #[test]
     fn stopped_and_manually_owned_gpu_fans_are_read_only() {

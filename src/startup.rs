@@ -3,7 +3,10 @@
 mod desktop;
 mod relaunch;
 mod replace;
+mod selection;
 mod signature;
+use selection::{Plan, Selection};
+pub(crate) use selection::{for_worker, pump_ok};
 mod sync;
 mod update;
 pub use relaunch::Restart;
@@ -163,7 +166,7 @@ fn definition(account: &str, folder: &Path) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>RFlow · guarded CPU_FAN smoothing at sign-in. Disable on the Fan curve tab.</Description></RegistrationInfo>
+<RegistrationInfo><Description>RFlow · approved fan curves at sign-in. Disable on the Fan curve tab.</Description></RegistrationInfo>
 <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{account}</UserId><Delay>PT15S</Delay></LogonTrigger></Triggers>
 <Principals><Principal id="User"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
@@ -226,7 +229,19 @@ fn atomic_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     }
     result.map_err(err)
 }
-fn install(plan: &Binding) -> Result<()> {
+fn release_package() -> Result<(PathBuf, Vec<u8>)> {
+    let path = sync::update_executable().ok_or("Cannot find this RFlow release.")?;
+    let bytes = sync::read_package(&path).ok_or("Cannot read this RFlow release.")?;
+    let version = sync::signed_version(&bytes)
+        .ok_or("Use a signed RFlow release for automatic fan control.")?;
+    if Some(version) != sync::installed(&path)
+        || Some(version.map(u32::from)) != crate::updates::version(env!("CARGO_PKG_VERSION"))
+    {
+        return Err("RFlow changed on disk. Reopen it before enabling startup.".into());
+    }
+    Ok((path, bytes))
+}
+fn install(plan: &impl Serialize) -> Result<()> {
     let dir = root()?;
     for path in [dir.parent().unwrap(), dir.as_path()] {
         match fs::create_dir(path) {
@@ -242,8 +257,7 @@ fn install(plan: &Binding) -> Result<()> {
     if task(&["/Query", "/TN", &name, "/XML"]).is_ok() {
         return Err("Existing sign-in task. Disable it in Fan curve first.".into());
     }
-    let exe = std::env::current_exe().map_err(err)?;
-    let bytes = fs::read(&exe).map_err(err)?;
+    let (exe, bytes) = release_package()?;
     if exe != dir.join("RFlow.exe") {
         atomic_file(&dir, "RFlow.exe", &bytes)?;
     }
@@ -371,11 +385,13 @@ pub enum Mode {
 pub struct State {
     pub mode: Mode,
     pub guard: Option<Guard>,
+    approved: Option<Plan>,
+    pending: Option<Plan>,
     pub job: Option<std::thread::JoinHandle<Result<Mode>>>,
 }
 pub struct Guard {
     dir: PathBuf,
-    binding: Binding,
+    binding: Plan,
     started: Instant,
     low: u32,
     armed: Option<Instant>,
@@ -390,18 +406,25 @@ fn report(dir: &Path, text: &str) {
     );
 }
 impl Guard {
-    // A configured task alone does not mean this window owns CPU_FAN.
+    // A configured task alone does not mean this window owns the fans.
     // Only the verified sign-in controller may request a guarded restart.
     pub fn can_resume(&self, a: &App) -> bool {
         a.startup.mode == Mode::Cpu
             && a.machine.admin
             && self.response
             && self.armed.is_some()
-            && self.binding.curve == a.curve()
-            && self.binding.slot == a.profiles.selected
-            && a.applied >= 42
+            && self.binding.matches(a)
             && a.link.as_ref().is_some_and(|l| {
-                l.targets.len() == 1 && l.armed && !l.gaming && l.targets[0].fan.name == FAN
+                l.armed
+                    && match &self.binding {
+                        Plan::Cpu(_) => a.applied >= 42,
+                        Plan::Fans(_) => {
+                            l.automatic
+                                && l.targets
+                                    .iter()
+                                    .all(|t| t.waiting || t.sample.applied >= 40)
+                        }
+                    }
             })
     }
 
@@ -411,15 +434,74 @@ impl Guard {
                 .nth(1)
                 .is_some_and(|s| s == "--resume-cpu")
             && self.binding.check(a).is_ok()
-            && fs::read(self.dir.join("resume.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Binding>(&b).ok())
-                .as_ref()
-                == Some(&self.binding)
+            && Plan::read(&self.dir).as_ref() == Ok(&self.binding)
     }
 
     pub fn note(&self, text: &str) {
         report(&self.dir, text)
+    }
+    pub fn update_set(
+        &mut self,
+        link: &mut link::Link,
+        groups: &mut crate::groups::Groups,
+    ) -> Result<()> {
+        let Plan::Fans(plan) = &self.binding else {
+            return Err("Unexpected fan plan.".into());
+        };
+        if !link.automatic || !plan.matches(link) || !plan.curves_match(groups) {
+            return Err("Approved fans or curves changed.".into());
+        }
+        let cpu = plan.paired_cpu().map(|i| link.targets[i].sample);
+        if let Some(time) = self.armed {
+            if !link.armed
+                || link
+                    .targets
+                    .iter()
+                    .any(|t| !t.waiting && t.sample.applied < 40)
+            {
+                return Err("Lost fan control. Restoring automatic mode.".into());
+            }
+            if let Some(s) = cpu {
+                if s.applied < 42 || !(400..=2310).contains(&s.rpm) {
+                    return Err("CPU_FAN speed or duty check failed.".into());
+                }
+                if s.rpm >= 1550 && s.applied >= 82 {
+                    self.response = true;
+                }
+                if time.elapsed() > Duration::from_secs(8) && !self.response {
+                    return Err("CPU_FAN did not respond. Restoring automatic mode.".into());
+                }
+            } else {
+                self.response = true
+            }
+            if self.response && !self.settled {
+                self.note(&format!(
+                    "Startup controls verified for {} fans. Idle graphics fans wait for firmware.",
+                    link.targets.len()
+                ));
+                self.settled = true;
+            }
+        } else {
+            if self.started.elapsed() > Duration::from_secs(120) {
+                return Err("Fans not ready for automatic control.".into());
+            }
+            if let Some(s) = cpu {
+                if !(450..=2300).contains(&s.rpm) {
+                    return Err("CPU_FAN speed changed. Startup skipped.".into());
+                }
+                self.low += u32::from(s.rpm < 1300);
+                if link.reads < 32 || self.low < 8 || s.raw >= 75. || s.rpm > 1450 {
+                    return Ok(());
+                }
+            }
+            if link.reads >= 6 && link.can_arm() {
+                self.note("Fan checks passed. Verifying control.");
+                self.armed = Some(Instant::now());
+                groups.takeover();
+                link.armed = true;
+            }
+        }
+        Ok(())
     }
     pub fn update(
         &mut self,
@@ -428,10 +510,13 @@ impl Guard {
         curve: Curve,
         ctl: &mut rflow::Controller,
     ) -> Result<()> {
+        let Plan::Cpu(binding) = &self.binding else {
+            return Err("Wrong startup mode".into());
+        };
         if link.targets.len() != 1
             || link.targets[0].fan.name != FAN
             || link.gaming
-            || curve != self.binding.curve
+            || curve != binding.curve
             || !(400..=2310).contains(&s.rpm)
         {
             return Err("CPU_FAN speed, target or profile changed".into());
@@ -525,8 +610,7 @@ pub fn install_and_run() -> Result<()> {
         if previous != plan {
             return Err("Existing sign-in profile differs. Disable it in Fan curve first.".into());
         }
-        let exe = std::env::current_exe().map_err(err)?;
-        let bytes = fs::read(&exe).map_err(err)?;
+        let (exe, bytes) = release_package()?;
         if exe != dir.join("RFlow.exe") {
             atomic_file(&dir, "RFlow.exe", &bytes)?;
         }
@@ -561,25 +645,40 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
     let dir = root()?;
     if dir.join("resume.json").is_file() && (!a.machine.admin || our_task(&dir).unwrap_or(false)) {
         a.startup.mode = Mode::Cpu;
+        a.startup.approved = Plan::read(&dir).ok();
+        if let Some(Plan::Cpu(old)) = &a.startup.approved
+            && (old.slot != a.profiles.selected || old.curve != a.curve())
+        {
+            a.message="Your saved profile differs from startup. Load the earlier curve or enable your preferred fans.".into()
+        }
     }
     if !resume {
         return Ok(());
     }
     if a.startup.mode != Mode::Cpu || std::env::current_exe().map_err(err)? != dir.join("RFlow.exe")
     {
-        return Err("CPU_FAN sign-in task or installation changed.".into());
+        return Err("RFlow sign-in task or installation changed.".into());
     }
     let mut start = || -> Result<()> {
-        let binding: Binding =
-            serde_json::from_slice(&fs::read(dir.join("resume.json")).map_err(err)?)
-                .map_err(err)?;
+        let binding = Plan::read(&dir)?;
         binding.check(a)?;
         sync::refresh_helper(&dir);
-        // Use the same scan for choosing and opening the channel. Never reuse
-        // a device number from another boot, a file, or another process.
-        let scan = scan()?;
-        let i = pair(&scan.fans)?;
-        a.link = Some(scan.open(i, false)?);
+        match &binding {
+            Plan::Cpu(_) => {
+                let scan = scan()?;
+                let i = pair(&scan.fans)?;
+                a.link = Some(scan.open(i, false)?);
+            }
+            Plan::Fans(p) => {
+                let mut scan = link::Scan::approved()?;
+                while !scan.ready {
+                    scan.poll()?;
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                p.open(a, scan)?;
+            }
+        }
+        a.startup.approved = Some(binding.clone());
         a.restart();
         a.startup.guard = Some(Guard {
             dir: dir.clone(),
@@ -593,54 +692,156 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
         a.hub.tab = crate::hub::Tab::Curves;
         report(
             &dir,
-            "Checking CPU_FAN and protected CPU_OPT before takeover.",
+            "Checking saved fans before takeover. Pump headers stay read-only.",
         );
         Ok(())
     };
     let result = start();
     if let Err(e) = &result {
-        report(&dir, &format!("Skipped CPU_FAN. {e}"))
+        report(&dir, &format!("Skipped automatic control. {e}"))
     }
     result
 }
+impl State {
+    pub fn previous_curve(&self, a: &App) -> Option<(usize, Curve)> {
+        let Plan::Cpu(old) = self.approved.as_ref()? else {
+            return None;
+        };
+        (a.link.is_none()
+            && !a.dirty()
+            && self.job.is_none()
+            && old.cpu == a.machine.cpu
+            && old.board == a.machine.board
+            && old.slot < a.profiles.curves.len()
+            && old.curve.valid()
+            && (old.slot != a.profiles.selected || old.curve != a.curve()))
+        .then_some((old.slot, old.curve))
+    }
+    fn same(&self, a: &App) -> bool {
+        self.mode == Mode::Cpu
+            && self
+                .approved
+                .as_ref()
+                .is_some_and(|p| p.matches(a) && !(matches!(p, Plan::Cpu(_)) && a.dirty()))
+    }
+    pub fn checkbox(&self, a: &App) -> (bool, bool, String) {
+        let busy = self.job.is_some() || a.updates.installing();
+        let waiting = self.guard.is_some() && !a.active();
+        let active = a.active();
+        let checked = if active {
+            self.same(a)
+        } else {
+            self.mode != Mode::Off
+        };
+        let count = a.link.as_ref().map_or(0, |l| l.targets.len());
+        let target = if count == 1 {
+            "this fan".into()
+        } else {
+            format!("these {count} fans")
+        };
+        let verifying = active
+            && !checked
+            && a.link
+                .as_ref()
+                .is_some_and(|l| l.targets.iter().any(|t| t.sample.applied == 0));
+        let title = if busy {
+            "Updating Windows startup…".into()
+        } else if waiting || verifying {
+            "Checking fan speeds…".into()
+        } else if active && !checked && self.mode == Mode::Cpu {
+            format!("Replace startup with {target}")
+        } else if active {
+            format!("Apply {target} at Windows sign-in")
+        } else if a.link.is_some() {
+            "Enable control to set up fan startup".into()
+        } else if self.mode == Mode::Cpu {
+            match &self.approved {
+                Some(Plan::Cpu(_)) if self.previous_curve(a).is_some() => {
+                    "CPU_FAN startup paused  ·  Profile changed".into()
+                }
+                Some(Plan::Cpu(_)) => "Windows startup  ·  CPU_FAN".into(),
+                Some(plan) => format!(
+                    "Windows startup  ·  {} saved fan{}",
+                    plan.count(),
+                    if plan.count() > 1 { "s" } else { "" }
+                ),
+                None => "Windows startup  ·  Check settings".into(),
+            }
+        } else {
+            "Start minimized with Windows  ·  Monitor only".into()
+        };
+        (
+            checked,
+            !busy && !waiting && !verifying && (active || a.link.is_none()),
+            title,
+        )
+    }
+}
+
+// Replace only the protected snapshot for an existing, verified task. Keep
+// its program, sync action and task identity stable across upgrades.
+fn save_startup(mode: Mode, previous: Option<&Plan>, plan: &Plan) -> Result<()> {
+    if mode == Mode::Cpu {
+        let dir = root()?;
+        let exe = dir.join("RFlow.exe");
+        if !sync::plain(&dir) || !our_task(&dir)? || Plan::read(&dir).ok().as_ref() != previous {
+            return Err("Startup changed. Reopen RFlow and review the saved fans.".into());
+        }
+        let (_, bytes) = release_package()?;
+        let version = sync::signed_version(&bytes)
+            .ok_or("Invalid RFlow release.")?
+            .map(u32::from);
+        if sync::read_package(&exe).as_ref() != Some(&bytes) {
+            update::install_update(&exe, &bytes, version).map_err(err)?;
+        }
+        if sync::read_package(&exe).as_ref() != Some(&bytes) {
+            return Err("Update your startup copy first.".into());
+        }
+        atomic_file(&dir, "resume.json", &serde_json::to_vec(plan).map_err(err)?)?;
+    } else {
+        install(plan)?;
+        if mode == Mode::Monitor
+            && let Err(e) = set_tray(false)
+        {
+            uninstall()?;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
 pub fn toggle(a: &mut App) -> Result<()> {
-    if a.startup.job.is_some() {
+    if !a.startup.checkbox(a).1 {
         return Ok(());
     }
     let mode = a.startup.mode;
-    let plan = if mode == Mode::Off && a.active() {
-        if a.header() != FAN
-            || a.link
-                .as_ref()
-                .is_none_or(|l| l.gaming || l.targets.len() != 1)
-            || a.applied == 0
-        {
-            return Err("Sign-in control requires a running CPU-only CPU_FAN profile.".into());
-        }
-        Some(Binding::capture(a)?)
+    if (mode == Mode::Cpu || a.active()) && !a.machine.admin {
+        return Err("Open RFlow as administrator once to change automatic fan control.".into());
+    }
+    let next = if a.active() && !a.startup.same(a) {
+        Some(Plan::Fans(Selection::capture(a)?))
     } else {
         None
     };
-    if mode == Mode::Cpu && !a.machine.admin {
-        return Err("Reopen as administrator to disable the CPU_FAN task.".into());
-    }
+    let previous = a.startup.approved.clone();
+    a.startup.pending = next.clone();
     a.startup.job = Some(
         std::thread::Builder::new()
             .name("RFlow sign-in".into())
-            .spawn(move || match mode {
-                Mode::Cpu => {
-                    uninstall()?;
-                    Ok(Mode::Off)
+            .spawn(move || {
+                if let Some(plan) = next {
+                    save_startup(mode, previous.as_ref(), &plan)?;
+                    return Ok(Mode::Cpu);
                 }
-                Mode::Monitor => {
-                    set_tray(false)?;
-                    Ok(Mode::Off)
-                }
-                Mode::Off => {
-                    if let Some(plan) = plan {
-                        install(&plan)?;
-                        Ok(Mode::Cpu)
-                    } else {
+                match mode {
+                    Mode::Cpu => {
+                        uninstall()?;
+                        Ok(Mode::Off)
+                    }
+                    Mode::Monitor => {
+                        set_tray(false)?;
+                        Ok(Mode::Off)
+                    }
+                    Mode::Off => {
                         set_tray(true)?;
                         Ok(Mode::Monitor)
                     }
@@ -662,13 +863,14 @@ pub fn poll(a: &mut App) {
         match result {
             Ok(mode) => {
                 a.startup.mode = mode;
+                a.startup.approved = a.startup.pending.take();
                 if matches!(
                     a.modal,
                     crate::app::Modal::None | crate::app::Modal::Updates
                 ) {
                     a.message = match mode {
                         Mode::Cpu => {
-                            "At sign-in, RFlow will check the hardware before restoring CPU_FAN."
+                            "Saved. RFlow will check these fans and apply their curves at sign-in."
                         }
                         Mode::Monitor => "RFlow will open in the tray at sign-in. Monitoring only.",
                         Mode::Off => "Windows startup disabled. This session is unchanged.",

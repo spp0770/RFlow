@@ -60,6 +60,7 @@ pub struct Groups {
     pub picks: Vec<(usize, usize)>,
     pub menu: Option<usize>,
     pub focus: usize,
+    approved: [Option<Curve>; MAX_FANS],
     layout: Layout,
     saved: Layout,
     pub controllers: [Controller; MAX_FANS],
@@ -71,6 +72,7 @@ impl Groups {
             picks: vec![],
             menu: None,
             focus: 0,
+            approved: [None; MAX_FANS],
             saved: layout.clone(),
             layout,
             controllers: Default::default(),
@@ -85,6 +87,7 @@ impl Groups {
     }
     pub fn reset(&mut self) {
         self.picks.clear();
+        self.approved.fill(None);
         self.menu = None;
         self.focus = 0;
         self.layout = self.saved.clone();
@@ -159,8 +162,12 @@ impl Groups {
     pub fn revert(&mut self) {
         self.layout = self.saved.clone();
     }
+    #[cfg(windows)]
+    pub fn use_approved(&mut self, slot: usize, curve: Curve) {
+        self.approved[slot] = Some(curve);
+    }
     pub fn curve(&self, slot: usize) -> Curve {
-        self.layout.curves[slot]
+        self.approved[slot].unwrap_or(self.layout.curves[slot])
     }
     pub fn edit(&mut self, slot: usize) -> &mut Curve {
         &mut self.layout.curves[slot]
@@ -175,7 +182,8 @@ impl Groups {
         }
         for (i, raw) in max.into_iter().enumerate() {
             if raw > 0. {
-                self.controllers[i].tick(&self.layout.curves[i], raw, dt)?;
+                let curve = self.curve(i);
+                self.controllers[i].tick(&curve, raw, dt)?;
             }
         }
         let mut duties = [0.; MAX_FANS];

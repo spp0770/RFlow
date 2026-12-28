@@ -53,6 +53,9 @@ fn main() {
         Some("--discover") => {
             let _ = pawn::run(false);
         }
+        Some("--discover-startup") => {
+            let _ = pawn::run_startup();
+        }
         Some("--discover-cpu") => {
             let _ = pawn::run_cpu();
         }

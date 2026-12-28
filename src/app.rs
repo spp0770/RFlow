@@ -49,6 +49,8 @@ pub enum Action {
     Access(crate::access::Request),
     #[cfg(windows)]
     Startup,
+    #[cfg(windows)]
+    LoadStartup,
     Go(crate::hub::Nav),
     Disconnect,
     Confirm,
@@ -210,7 +212,7 @@ impl App {
                 return Some("Wait for Windows startup settings to finish saving.");
             }
             if self.startup.guard.is_some() && !self.active() {
-                return Some("Wait for RFlow to finish checking CPU_FAN at startup.");
+                return Some("Wait for the startup fan checks to finish.");
             }
             if self.access.busy() || self.access.page.is_some() || self.access.reopened {
                 return Some("Finish sensor setup first.");
@@ -258,7 +260,7 @@ impl App {
                 .is_some_and(|guard| guard.check_restart(self))
         {
             self.updates
-                .restart_error("CPU_FAN settings changed. Restore & stop before restarting.");
+                .restart_error("Startup settings changed. Restore & stop before restarting.");
             self.modal = Modal::Updates;
             return;
         }
@@ -438,7 +440,11 @@ impl App {
         let Some(s) = link.poll()? else { return Ok(()) };
         #[cfg(windows)]
         if let Some(guard) = &mut self.startup.guard {
-            guard.update(link, &s, curve, &mut self.ctl)?;
+            if link.automatic {
+                guard.update_set(link, &mut self.groups)?;
+            } else {
+                guard.update(link, &s, curve, &mut self.ctl)?;
+            }
         }
         let dt = if link.reads == 1 {
             0.5
@@ -472,7 +478,7 @@ impl App {
         #[cfg(windows)]
         if let Some(guard) = self.startup.guard.take() {
             guard.note(&format!(
-                "CPU_FAN stopped. Firmware restore result {result:?}"
+                "Fan control stopped. Firmware restore result {result:?}"
             ));
         }
         self.restart();
@@ -589,11 +595,17 @@ impl App {
                 self.hub.nav(crate::hub::Nav::Rescan)
             }
             #[cfg(windows)]
-            Startup
-                if self.modal == Modal::None
-                    && !self.updates.installing()
-                    && self.slot().is_none() =>
-            {
+            LoadStartup if self.modal == Modal::None && !self.updates.installing() => {
+                if let Some((slot, curve)) = self.startup.previous_curve(self) {
+                    self.profiles.selected = slot;
+                    self.profiles.curves[slot] = curve;
+                    self.selected = Nothing;
+                    self.restart();
+                    self.message = "Earlier CPU_FAN curve loaded. Choose Save profile to keep it or Revert to undo.".into();
+                }
+            }
+            #[cfg(windows)]
+            Startup if self.modal == Modal::None && !self.updates.installing() => {
                 if let Err(e) = crate::startup::toggle(self) {
                     self.message = e;
                 }
@@ -781,6 +793,10 @@ impl App {
         self.smoothing = matches!(self.selected, Slider(_));
     }
     pub fn drag_to(&mut self, [x, y]: Pos) {
+        #[cfg(windows)]
+        if self.startup.guard.is_some() {
+            return;
+        }
         if self.active() || !self.editing() {
             return;
         }

@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.9.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.9.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -75,9 +75,9 @@ The first normal launch of a major or minor release opens setup, even if an olde
 4. Choose **Connect fans** and check up to eight fans, including supported graphics card fans. Only select fans you recognize. Protected and read-only devices cannot join a control group.
 5. For multiple fans, click a curve number. Fans with the same number share one speed target. Choose an unused number for an independent curve. **Preview fans** shows live readings without changing speeds.
 6. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
-7. [Check the cooling limits](#before-enabling-control), then choose **Enable control** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your CPU_FAN curve, stop that session before choosing a different set of fans in the same window.
+7. [Check the cooling limits](#before-enabling-control), then choose **Enable control** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
 
-Single motherboard fans still use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup curve stays separate. Saving group settings never enables control at sign-in.
+Single motherboard fans still use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
 
 Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use their own GPU temperature. Each group follows the hottest input across its members, and shares one smoothing history. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
 
@@ -101,26 +101,37 @@ Starting with v0.8.5, **Update now** restarts RFlow automatically after it insta
 
 **Updating from v0.8.3 or v0.8.4?** The older updater may still ask you to wait until sign-in. Once it says the update is installed, close and reopen RFlow once. You don’t need to restart Windows.
 
-If the approved CPU_FAN sign-in controller performs the update, it returns control to the motherboard before restarting. The new copy repeats the checks described below before resuming the saved curve. A separate dashboard never starts fan control on its own. Elevated portable copies without a protected startup image reopen through the Windows desktop and may need sensor access again.
+When the sign-in controller performs the update, it releases all selected fans before restarting. The new copy repeats the checks below before resuming the approved curves. A separate dashboard never starts fan control on its own. Elevated portable copies without a protected startup image reopen through the Windows desktop and may need sensor access again.
 
-After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older CPU_FAN copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
+After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
 
-- **Windows** also checks RFlow’s release signature and version. If you enabled CPU_FAN at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curve run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
+- **Windows** also checks RFlow’s release signature and version. If you enabled fan control at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curves run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
 - **Linux** can update a portable copy you own using `curl`, `sha256sum`, `tar` and `gzip`. For an APT or system installation, use your software manager.
 
 ## Start minimized with Windows
 
-The checkbox on **Fan curve** is off by default. In **Monitor only** mode it opens RFlow in the notification area at sign-in without requesting elevation or applying a profile. Clear the checkbox to remove that startup entry before switching modes.
+You can have RFlow apply up to eight fans at **Windows sign-in**. Setup is optional. Each fan can use its own curve or share a curve with a group.
 
-**CPU_FAN** mode is a separate opt-in for a previously tested curve. Save the profile, verify the CPU-only connection and enable control before checking the box. This first automatic control path is limited to the Ryzen 7 7800X3D, Gigabyte X870 AORUS ELITE WIFI7 or ICE, primary IT8696E CPU_FAN and a separate fast CPU_OPT signal. The curve must have a minimum duty of at least 42%. Other machines can use minimized monitoring and the regular manual controls.
+1. Open a signed release as administrator once. If RFlow is already controlling fans, choose **Restore & stop** before changing the set.
+2. On **Fan curve**, choose **Connect fans**. Select every fan you want at sign-in, choose their curve numbers and preview the readings. Leave pumps and any uncertain connections out.
+3. Save your curves, then choose **Enable control** and **Confirm & enable**. Watch the speeds and check that all the intended fans respond.
+4. Check **Apply these fans at Windows sign-in** below the graph. The label shows how many fans you chose. If a different set is already saved, choose **Replace startup**. Wait for the saved message. No further confirmation is needed at sign-in.
 
-RFlow registers a [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) for the current account with administrator access to PawnIO. It stores a protected executable and the approved curve under Program Files. The task starts 15 seconds after sign-in. Firmware retains control until the CPU, motherboard, selected profile, controller, automatic fan mode, two RPM signals and idle conditions match. The startup worker waits for at least 32 fresh samples, then checks the response to an initial full-speed command. Expect a brief ramp. A mismatch prevents takeover or triggers a restore attempt. **CPU_OPT and all other channels stay read-only during this session.** Never rely on tachometer speeds alone to prove wiring. Disable startup before changing cooling hardware.
+![Windows sign-in checkbox below a four-fan selection with two graphics fans sharing Curve 2, using simulated readings](docs/startup.png)
 
-Click the tray icon to reopen RFlow. Unchecking the box removes the sign-in entry and leaves the current session alone. **Restore & stop** releases the current fan. To replace a startup curve, uncheck the box and enable it again after verifying the new profile. An edited profile or a different selected slot prevents automatic control.
+With no fans connected, **Start minimized with Windows · Monitor only** opens the tray app without taking control. Click its tray icon to reopen it. Clearing a checked startup box disables future launches. **Restore & stop** releases the fans for this session.
 
-Starting with 0.8.1, the CPU_FAN task runs a short local check before starting the controller. After a WinGet upgrade, the next sign-in can use the newer RFlow release from the default user or machine portable package folder. The protected helper verifies the RFlow release signature, keeps the previous executable as `RFlow.previous.exe` and replaces only the program. It leaves the hardware binding and profile intact. Older, unsigned or damaged packages are ignored. There is no background updater or network request at sign-in. Custom WinGet package roots require a manual upgrade.
+RFlow saves a separate copy of the active fans, temperature mode, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. To change it, enable the new set once and check **Replace startup**. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
 
-Tasks created before 0.8.1 lack this helper. To migrate one manually, disable the old sign-in entry, restore and exit, then enable sign-in from a verified newer build with your saved CPU_FAN curve running. Recheck the selected profile before enabling it.
+### What happens at sign-in
+
+The [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) starts minimized about 15 seconds after you sign in. The signed controller checks the computer, controller and header names, graphics driver IDs, fan channels, control modes, temperatures and speeds again. A missing, ambiguous or protected output prevents the set from starting. A stopped graphics fan stays under automatic control until it spins and supplies healthy readings. Expect a brief full-speed ramp when a fan first comes under control. A stall after takeover triggers an attempt to restore all selected outputs.
+
+**CPU_OPT and reserved pump headers stay read-only.** On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, motherboard startup also requires the separate fast CPU_OPT signal. CPU_FAN waits for at least 32 samples and an idle interval, then must respond to the initial speed increase. Its startup group has a 42% minimum. Speed readings cannot prove wiring. Disable startup before changing cooling hardware.
+
+Starting with 0.8.1, the sign-in task runs a short local check before starting the controller. After a WinGet upgrade, the next sign-in can use the newer RFlow release from the default user or machine portable package folder. The protected helper verifies the RFlow release signature, keeps the previous executable as `RFlow.previous.exe` and replaces only the program. It leaves the approved fans and curves intact. Older, unsigned or damaged packages are ignored. There is no background updater or network request at sign-in. Custom WinGet package roots require a manual upgrade.
+
+Tasks created before 0.8.1 lack this helper. To migrate one manually, disable the old sign-in entry, restore and exit, then enable sign-in from a verified newer build with your selected fans running. Recheck the selected profile before enabling it.
 
 ## Passive pump detection
 
@@ -205,7 +216,7 @@ Raw heat overrides acoustic settings. RFlow uses the same fixed thresholds acros
 | 80°C to under 83°C | 90% |
 | 83°C and above | 100%, held until below 76°C, then normal release rules |
 
-Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow/profiles.json` (default `~/.config/rflow/profiles.json`). Saving a profile alone never grants control. The optional Windows CPU_FAN sign-in binding is stored separately.
+Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow/profiles.json` (default `~/.config/rflow/profiles.json`). Saving a profile alone never grants control. The optional Windows sign-in selection is stored separately.
 
 ## Build and test
 

@@ -72,6 +72,7 @@ struct Inventory {
     io: Option<Lpc>,
     aux: Option<Lpc>,
     x870: bool,
+    startup_pair: bool,
     fans: Vec<Fan>,
 }
 
@@ -179,6 +180,7 @@ impl Inventory {
             io: controller.ok(),
             aux,
             x870,
+            startup_pair: false,
             fans,
         }
     }
@@ -282,7 +284,19 @@ impl Hardware for Inventory {
                 .as_ref()
                 .ok_or("Controller lost")?
                 .transaction(|io| {
-                    if io.cpu_only {
+                    if self.startup_pair && channel.index != 0 {
+                        let opt = Channel {
+                            chip: io.chip,
+                            index: 4,
+                        };
+                        if io.chip != lpc::Chip::Ite(0x8696)
+                            || io.slot != 0
+                            || !(2200..=3450).contains(&opt.rpm(io)?)
+                        {
+                            return Err("Protected CPU_OPT signal changed.".into());
+                        }
+                    }
+                    if io.cpu_only || self.startup_pair && channel.index == 0 {
                         let manual = self.fans[index]
                             .control
                             .as_ref()
@@ -321,7 +335,7 @@ impl Hardware for Inventory {
             .as_ref()
             .ok_or("Controller lost")?
             .transaction(|io| {
-                if io.cpu_only {
+                if io.cpu_only || self.startup_pair && channel.index == 0 {
                     checked_pair(io, channel, output.touched())?;
                     if duty < 42 {
                         return Err("Below startup duty floor".into());
@@ -352,6 +366,26 @@ impl Hardware for Inventory {
     }
 }
 pub fn run(list: bool) -> Result<()> {
+    worker::run(Ok(inventory(!list)), list)
+}
+pub fn run_startup() -> Result<()> {
+    worker::run(
+        (|| {
+            let plan = crate::startup::for_worker()?;
+            let mut hw = inventory(true);
+            hw.base.startup_pair = plan.paired_board();
+            for fan in &mut hw.extra {
+                fan.allow_idle();
+            }
+            let (cmd, cpu) = plan.authorize(&hw.describe())?;
+            hw.approved = Some(cmd);
+            hw.paired_cpu = cpu;
+            Ok(hw)
+        })(),
+        false,
+    )
+}
+fn inventory(private_ids: bool) -> crate::gpu_control::Rack<Inventory> {
     let cpu = Cpu::open().ok().filter(|cpu| cpu.read().is_ok());
     let mut inv = Inventory::detect(cpu, false);
     let mut extra = crate::gpu_control::nvidia();
@@ -372,14 +406,14 @@ pub fn run(list: bool) -> Result<()> {
         inv.fans.retain(|f| !matches!(f.source, Source::None));
     }
     let offset = inv.fans.len();
-    worker::run(
-        Ok(crate::gpu_control::Rack {
-            base: inv,
-            offset,
-            extra,
-        }),
-        list,
-    )
+    crate::gpu_control::Rack {
+        base: inv,
+        offset,
+        extra,
+        private_ids,
+        approved: None,
+        paired_cpu: None,
+    }
 }
 
 fn valid_pair(fan: u32, opt: u32, manual: bool) -> bool {
