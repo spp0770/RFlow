@@ -27,6 +27,9 @@ section {padding:20px 24px;border:1px solid var(--line);border-radius:16px;backg
 h2 {display:flex;align-items:center;gap:12px;font-size:20px;font-weight:600;letter-spacing:-.3px;margin:0}
 .version {font-weight:500;letter-spacing:0;font-size:13px;color:var(--dim)}
 svg {flex-shrink:0}
+section p a {display:inline;font-size:inherit}
+section p:last-child {margin:14px 0 0}
+section strong {color:var(--fg)}
 section p {margin:9px 0 16px;font-size:15px}
 .shell {justify-content:space-between;border-radius:10px;background:#0d1113;border:1px solid var(--line);padding:11px 12px 11px 18px}
 code {font:14px/1.65 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;user-select:all}
@@ -70,7 +73,7 @@ footer p {max-width:655px}
 <circle r="75" fill="none" stroke="#36484a" stroke-dasharray="2 7.42" stroke-width="5"/><circle r="64" fill="#152925" stroke="#2b5b51"/><use href="#fan" transform="rotate(-10)"/>
 </svg>
 <h1>Install RFlow</h1>
-<p>Monitor temperatures, tune fan curves and compare recordings. Choose your system and paste one command in a regular terminal.</p>
+<p>Monitor temperatures, tune fan curves and compare recordings. Choose your system below. RFlow starts in monitoring mode.</p>
 </div>
 <section>
 <div class="head"><h2><svg width="24" height="24" viewBox="0 0 24 24" fill="#82baff" aria-hidden="true"><path d="M1 3.8 10.1 2.5V11H1zm10.6-1.5L23 .7V11H11.6zM1 12.5h9.1v8.7L1 20zm10.6 0H23v10.8l-11.4-1.7z"/></svg>Windows <span class="version">x64</span></h2>
@@ -78,15 +81,27 @@ footer p {max-width:655px}
 <p>Use PowerShell, then open RFlow from the Start menu. The guide helps you set up sensor access.</p>
 <div class="shell"><code id="win">Invoke-RestMethod https://spp0770.github.io/RFlow/<wbr>install.ps1 | Invoke-Expression</code>
 <button data-for="win" aria-label="Copy PowerShell command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<p><a href="https://github.com/microsoft/winget-pkgs/pull/519693">WinGet submission ↗</a> is under review. Until it’s published, use PowerShell above or <a href="https://github.com/spp0770/RFlow/releases/download/v0.7.0/RFlow-v0.7.0-windows-x64.zip">download the ZIP</a>.</p>
+</section>
+<section id="apt">
+<div class="head"><h2><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffbf86" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7v10l10 5 10-5V7L12 2Zm0 10 10-5M2 7l10 5v10M7 4.5l10 5v4"/></svg>Debian &amp; Ubuntu <span class="version">APT</span></h2>
+<a href="https://github.com/spp0770/RFlow#debian-and-ubuntu">Setup details ↗</a></div>
+<p><strong>First time only</strong> · <a href="apt/setup/v1/rflow-repo.deb" download>Download rflow-repo.deb ↓</a> to add RFlow’s signed repository. Open a terminal in the download folder and run this command.</p>
+<div class="shell"><code id="setup">sudo apt install ./rflow-repo.deb &amp;&amp; sudo apt update</code>
+<button data-for="setup" aria-label="Copy APT setup command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<p><strong>Install RFlow</strong> · Launch it from Applications or type <code>rflow</code>.</p>
+<div class="shell"><code id="apt-install">sudo apt install rflow</code>
+<button data-for="apt-install" aria-label="Copy APT install command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<p>For x64 with glibc 2.34+ or ARM64 with glibc 2.39+. Prefer a standalone package? Download the <a href="apt/pool/amd64/rflow_0.7.0-1_amd64.deb" download>x64 .deb</a> or <a href="apt/pool/arm64/rflow_0.7.0-1_arm64.deb" download>ARM64 .deb</a>.</p>
 </section>
 <section>
-<div class="head"><h2><svg width="25" height="25" fill="none" stroke="#5ae5bc" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="3" width="21" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h6"/></svg>Linux <span class="version">x64 &amp; ARM64</span></h2>
+<div class="head"><h2><svg width="25" height="25" fill="none" stroke="#5ae5bc" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="3" width="21" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h6"/></svg>Linux without APT <span class="version">x64 &amp; ARM64</span></h2>
 <a href="https://github.com/spp0770/RFlow/blob/main/docs/install.sh">Read script ↗</a></div>
 <p>Use your desktop account, then open RFlow from Applications. Requires SDL2 and Cairo.</p>
 <div class="shell"><code id="linux">curl -fsSL https://spp0770.github.io/RFlow/<wbr>install.sh | sh</code>
 <button data-for="linux" aria-label="Copy Linux command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
 </section>
-<footer><p>These commands run scripts from this project. Each checks the release download with SHA-256. Your fan curves, drivers and startup settings stay unchanged.</p>
+<footer><p>The PowerShell and shell scripts verify downloads with SHA-256. APT verifies signed repository metadata. Your fan curves, drivers and startup settings stay unchanged.</p>
 <a href="https://github.com/spp0770/RFlow/releases">Manual downloads ↗</a></footer>
 </main>
 <script>

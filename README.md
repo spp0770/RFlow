@@ -4,6 +4,35 @@ A native Rust dashboard for Windows and Linux. Watch temperatures and fan speeds
 
 [Install RFlow](https://spp0770.github.io/RFlow/) · [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
+## Package managers
+
+### Windows
+
+[WinGet submission #519693](https://github.com/microsoft/winget-pkgs/pull/519693) is under review. The requested command is `winget install RFlow`. Until **spp0770.RFlow** appears in the public catalog, use the [PowerShell installer](#install-with-one-command) or [download the ZIP](https://github.com/spp0770/RFlow/releases/download/v0.7.0/RFlow-v0.7.0-windows-x64.zip). WinGet installs a portable app. Run `rflow` in a new terminal to open it.
+
+### Debian and Ubuntu
+
+RFlow provides its own signed APT repository. **Once per computer**, [download rflow-repo.deb](https://spp0770.github.io/RFlow/apt/setup/v1/rflow-repo.deb) and open a terminal in the folder containing it. This adds the package source, a key scoped to that source and an APT preference allowing only `rflow` and `rflow-repo` from the host. See [package verification](packaging/README.md) for the setup file checksum and key fingerprint.
+
+```sh
+sudo apt install ./rflow-repo.deb && sudo apt update
+```
+
+Install RFlow and its dependencies with the usual command.
+
+```sh
+sudo apt install rflow
+```
+
+Launch **RFlow** from Applications or run `rflow`. Update with your system packages. To uninstall the app and remove the package source, use `sudo apt purge rflow rflow-repo`. This leaves your own settings and recordings in place.
+
+| Build | Minimum glibc | Standalone package without repository setup |
+| --- | --- | --- |
+| x64 (amd64) | 2.34 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/amd64/rflow_0.7.0-1_amd64.deb) |
+| ARM64 | 2.39 | [Download .deb](https://spp0770.github.io/RFlow/apt/pool/arm64/rflow_0.7.0-1_arm64.deb) |
+
+Choose one installation method. A previous per-user Linux installation in `~/.local/bin` can take priority over the APT copy at `/usr/bin/rflow`.
+
 ## Install with one command
 
 Use a regular terminal. These commands run RFlow’s published installer for the current user. Review the [PowerShell script](docs/install.ps1) or [Linux script](docs/install.sh) before running it. Both check the release archive and executable against pinned SHA-256 values.
