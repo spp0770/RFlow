@@ -103,7 +103,7 @@ pub struct Reading {
     pub guard: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Controller {
     pub reading: Reading,
     history: Option<[f32; 2]>,

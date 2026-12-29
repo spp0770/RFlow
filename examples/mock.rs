@@ -9,7 +9,10 @@ mod usb {
 }
 use worker::{Hardware, Result};
 
-struct Mock;
+struct Mock {
+    mode: String,
+    cycles: u32,
+}
 impl Hardware for Mock {
     fn describe(&self) -> String {
         "T\tTest CPU\tGPU\nF\t0\tCPU_FAN\t900\t-\nF\t1\tGPU fan\t990\tMonitoring only\nF\t2\tSYS_FAN2\t850\t-\nG\t3\tRTX 3080 / fan 1\t2850\t-\nG\t4\tRTX 3080 / fan 2\t2990\t-\nF\t5\tCPU_OPT\t2700\tProtected pump\nREADY".into()
@@ -21,6 +24,13 @@ impl Hardware for Mock {
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+        if index == 0 && self.cycles >= 4 {
+            match self.mode.as_str() {
+                "--fake-heat" => return Ok((87000, 1600)),
+                "--fake-stall" => return Ok((49000, 0)),
+                _ => {}
+            }
+        }
         Ok((
             if index >= 3 {
                 67000
@@ -43,6 +53,9 @@ impl Hardware for Mock {
         matches!(index, 3 | 4)
     }
     fn apply(&mut self, index: usize, _: u32) -> Result<()> {
+        if index == 0 {
+            self.cycles += 1;
+        }
         if self.writable(index).is_err() {
             return Err("Read-only fan".into());
         }
@@ -53,5 +66,11 @@ impl Hardware for Mock {
     }
 }
 fn main() {
-    let _ = worker::run(Ok(Mock), false);
+    let _ = worker::run(
+        Ok(Mock {
+            mode: std::env::args().nth(1).unwrap_or_default(),
+            cycles: 0,
+        }),
+        false,
+    );
 }

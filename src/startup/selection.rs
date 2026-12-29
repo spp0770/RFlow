@@ -542,6 +542,13 @@ mod tests {
             a.stop();
         }
         assert!(a.profiles == saved && a.startup.guard.is_none());
+        assert!(!a.startup.can_start(&a));
+        a.machine.admin = true;
+        a.startup.protected_copy = true;
+        a.modal = crate::app::Modal::None;
+        assert!(a.startup.can_start(&a));
+        a.machine.admin = false;
+        assert!(!a.startup.can_start(&a));
         fs::remove_file(dir.join("session.txt")).unwrap();
         fs::remove_dir(dir).unwrap();
     }

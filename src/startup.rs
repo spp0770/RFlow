@@ -385,6 +385,7 @@ pub enum Mode {
 pub struct State {
     pub mode: Mode,
     pub guard: Option<Guard>,
+    protected_copy: bool,
     approved: Option<Plan>,
     pending: Option<Plan>,
     pub job: Option<std::thread::JoinHandle<Result<Mode>>>,
@@ -430,13 +431,15 @@ impl Guard {
 
     pub fn check_restart(&self, a: &App) -> bool {
         self.can_resume(a)
-            && std::env::args_os()
-                .nth(1)
-                .is_some_and(|s| s == "--resume-cpu")
+            && a.startup.protected_copy
+            && std::env::current_exe().ok().as_ref() == Some(&self.dir.join("RFlow.exe"))
             && self.binding.check(a).is_ok()
             && Plan::read(&self.dir).as_ref() == Ok(&self.binding)
     }
 
+    pub fn verified(&self) -> bool {
+        self.settled && self.response && self.armed.is_some()
+    }
     pub fn note(&self, text: &str) {
         report(&self.dir, text)
     }
@@ -643,6 +646,9 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
         a.startup.mode = Mode::Monitor
     }
     let dir = root()?;
+    a.startup.protected_copy = a.machine.admin
+        && !link::legacy()
+        && std::env::current_exe().ok().as_ref() == Some(&dir.join("RFlow.exe"));
     if dir.join("resume.json").is_file() && (!a.machine.admin || our_task(&dir).unwrap_or(false)) {
         a.startup.mode = Mode::Cpu;
         a.startup.approved = Plan::read(&dir).ok();
@@ -655,12 +661,36 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
     if !resume {
         return Ok(());
     }
-    if a.startup.mode != Mode::Cpu || std::env::current_exe().map_err(err)? != dir.join("RFlow.exe")
+    start_approved(a, dir)
+}
+
+// A deliberate restart from the protected dashboard gets exactly the
+// sign-in checks. Cached names, UI selections and old RPMs grant no access.
+pub fn resume_saved(a: &mut App) -> Result<()> {
+    if !a.startup.can_start(a) {
+        return Err("Saved fan controls are unavailable.".into());
+    }
+    let dir = root()?;
+    if !our_task(&dir)?
+        || !sync::verified_release()
+        || Plan::read(&dir).ok().as_ref() != a.startup.approved.as_ref()
+    {
+        return Err("Startup settings changed. Reopen RFlow to check your fans.".into());
+    }
+    start_approved(a, dir)
+}
+fn start_approved(a: &mut App, dir: PathBuf) -> Result<()> {
+    if a.startup.mode != Mode::Cpu
+        || !a.startup.protected_copy
+        || std::env::current_exe().map_err(err)? != dir.join("RFlow.exe")
     {
         return Err("RFlow sign-in task or installation changed.".into());
     }
     let mut start = || -> Result<()> {
         let binding = Plan::read(&dir)?;
+        if Some(&binding) != a.startup.approved.as_ref() {
+            return Err("Saved fan selection changed.".into());
+        }
         binding.check(a)?;
         sync::refresh_helper(&dir);
         match &binding {
@@ -703,6 +733,15 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
     result
 }
 impl State {
+    pub fn can_start(&self, a: &App) -> bool {
+        self.protected_copy
+            && a.machine.admin
+            && self.mode == Mode::Cpu
+            && self.approved.is_some()
+            && a.guide_available()
+            && !a.dirty()
+            && !a.updates.restarting()
+    }
     pub fn previous_curve(&self, a: &App) -> Option<(usize, Curve)> {
         let Plan::Cpu(old) = self.approved.as_ref()? else {
             return None;

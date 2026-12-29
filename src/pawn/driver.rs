@@ -143,7 +143,13 @@ impl Lock {
     pub fn with<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         // Keep ownership on this thread. Release even after an I/O error.
         let h = self.0.as_raw_handle();
-        match unsafe { WaitForSingleObject(h, 250) } {
+        // A brief sensor scan can hold the ISA/PCI mutex. Retry only
+        // acquisition, never an operation which might have written a PWM.
+        let mut status = unsafe { WaitForSingleObject(h, 250) };
+        if status == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            status = unsafe { WaitForSingleObject(h, 150) };
+        }
+        match status {
             WAIT_OBJECT_0 | WAIT_ABANDONED => {
                 let result = f();
                 unsafe {

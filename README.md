@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.10.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.10.2. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -141,6 +141,14 @@ The [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/tasksch
 Starting with 0.8.1, the sign-in task runs a short local check before starting the controller. After a WinGet upgrade, the next sign-in can use the newer RFlow release from the default user or machine portable package folder. The protected helper verifies the RFlow release signature, keeps the previous executable as `RFlow.previous.exe` and replaces only the program. It leaves the approved fans and curves intact. Older, unsigned or damaged packages are ignored. There is no background updater or network request at sign-in. Custom WinGet package roots require a manual upgrade.
 
 Tasks created before 0.8.1 lack this helper. To migrate one manually, disable the old sign-in entry, restore and exit, then enable sign-in from a verified newer build with your selected fans running. Recheck the selected profile before enabling it.
+
+## If control stops
+
+Once the first settings and any Windows startup checks are verified, a dedicated Rust thread runs the active curves every half second. It keeps reading temperatures and requesting fan speeds while the dashboard is busy or minimized. The hardware worker still checks fresh readings, pump protection, emergency cooling and the connection on every request.
+
+A stalled fan, unreliable readings, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
+
+When **Windows startup** shows saved fans but control is off, the elevated startup copy offers **Resume saved fans**. Check the last error first. The button rechecks the approved hardware, curves, pump signals and current fan speeds before applying anything. It cannot bypass safety checks. A failed check leaves the fans under their existing control.
 
 ## Passive pump detection
 

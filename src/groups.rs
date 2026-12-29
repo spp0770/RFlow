@@ -56,6 +56,7 @@ impl Layout {
     }
 }
 
+#[derive(Clone)]
 pub struct Groups {
     pub picks: Vec<(usize, usize)>,
     pub menu: Option<usize>,

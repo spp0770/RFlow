@@ -135,6 +135,13 @@ impl Scan {
             "--discover-cpu",
         )
     }
+    #[cfg(test)]
+    pub(crate) fn fixture(mode: &str) -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/debug/examples")
+            .join(format!("mock{}", std::env::consts::EXE_SUFFIX));
+        Self::start(path, mode).unwrap()
+    }
     fn start(path: PathBuf, mode: &str) -> Result<Self, String> {
         let mut cmd = Command::new(&path);
         #[cfg(windows)]
@@ -246,7 +253,7 @@ impl Scan {
         Ok(Link {
             #[cfg(windows)]
             protected_pump: crate::startup::pump_ok(&self.fans),
-            pipe: self.pipe,
+            pipe: Some(self.pipe),
             targets,
             automatic: false,
             guided: false,
@@ -269,6 +276,7 @@ pub fn append_open(cmd: &mut String, count: usize, index: usize, group: usize, m
     }
 }
 
+#[derive(Clone)]
 pub struct Target {
     pattern: crate::worker::Pattern,
     pub waiting: bool,
@@ -279,7 +287,7 @@ pub struct Target {
 pub struct Link {
     #[cfg(windows)]
     pub protected_pump: bool,
-    pipe: Pipe,
+    pipe: Option<Pipe>,
     pub targets: Vec<Target>,
     pub automatic: bool,
     pub guided: bool,
@@ -292,6 +300,38 @@ pub struct Link {
     restored: bool,
 }
 impl Link {
+    // The dashboard retains a read-only projection of the selected fans.
+    // Only the control thread owns the live connection after handoff.
+    pub fn detach(&mut self) -> Self {
+        Self {
+            #[cfg(windows)]
+            protected_pump: self.protected_pump,
+            pipe: self.pipe.take(),
+            targets: self.targets.clone(),
+            automatic: self.automatic,
+            guided: self.guided,
+            gaming: self.gaming,
+            sent: self.sent,
+            reads: self.reads,
+            healthy: self.healthy,
+            armed: self.armed,
+            expecting_write: self.expecting_write,
+            restored: self.restored,
+        }
+    }
+    fn direct(&mut self) -> Result<&mut Pipe, String> {
+        self.pipe
+            .as_mut()
+            .ok_or_else(|| "Fan control has moved to the background.".into())
+    }
+    pub fn acknowledged(&self) -> bool {
+        self.armed
+            && self.expecting_write
+            && self
+                .targets
+                .iter()
+                .all(|t| t.sample.applied > 0 || t.waiting)
+    }
     pub fn grouped(&self) -> bool {
         self.automatic || self.guided || self.targets.len() > 1 || self.targets[0].fan.gpu
     }
@@ -339,10 +379,7 @@ impl Link {
             && self.sent.elapsed().as_secs_f32() < 2.
     }
     pub fn poll(&mut self) -> Result<Option<Sample>, String> {
-        if self.sent.elapsed().as_secs_f32() > 2. {
-            return Err("Hardware sample timed out".into());
-        }
-        let received = self.pipe.receive().map_err(|e| {
+        let received = self.direct()?.receive().map_err(|e| {
             if let Some(reason) = e.strip_prefix("RESTORED ") {
                 self.restored = true;
                 format!("{reason} Original fan setting restored.")
@@ -350,6 +387,11 @@ impl Link {
                 e
             }
         })?;
+        // Prefer the worker's actual failure and restore acknowledgement
+        // over a generic UI timeout, but never accept stale sample data.
+        if self.sent.elapsed().as_secs_f32() > 2. {
+            return Err("Hardware sample timed out".into());
+        }
         let Some(line) = received else {
             return Ok(None);
         };
@@ -397,9 +439,9 @@ impl Link {
             for duty in duties {
                 let _ = write!(cmd, " {duty:.0}");
             }
-            self.pipe.send(&cmd)?;
+            self.direct()?.send(&cmd)?;
         } else {
-            self.pipe.send("READ")?;
+            self.direct()?.send("READ")?;
         }
         self.expecting_write = self.armed;
         self.sent = Instant::now();
@@ -409,14 +451,17 @@ impl Link {
         if self.restored {
             return Ok(());
         }
-        let _ = self.pipe.send("STOP");
-        drop(self.pipe.input);
+        let mut pipe = self
+            .pipe
+            .take()
+            .ok_or("Hardware connection already handed off.")?;
+        let _ = pipe.send("STOP");
+        drop(pipe.input);
         if !self.armed {
             return Ok(());
         }
         let end = Instant::now() + Duration::from_secs(3);
-        while let Ok(line) = self
-            .pipe
+        while let Ok(line) = pipe
             .output
             .recv_timeout(end.saturating_duration_since(Instant::now()))
         {
@@ -459,7 +504,7 @@ mod tests {
             link.request(50.).unwrap();
         }
         assert_eq!(wait(&mut link).unwrap().applied, 100);
-        link.pipe.send("READ").unwrap();
+        link.direct().unwrap().send("READ").unwrap();
         let err = wait(&mut link).unwrap_err();
         assert!(err.contains("Original fan setting restored."));
         assert!(link.stop().is_ok());

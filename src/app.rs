@@ -51,6 +51,8 @@ pub enum Action {
     Startup,
     #[cfg(windows)]
     LoadStartup,
+    #[cfg(windows)]
+    ResumeSaved,
     Go(crate::hub::Nav),
     Disconnect,
     Confirm,
@@ -114,6 +116,8 @@ pub struct App {
     pub latest: Option<Reading>,
     pub modal: Modal,
     pub link: Option<Link>,
+    control: Option<crate::control::Session>,
+    pub last_fault: Option<String>,
     pub scan: Option<link::Scan>,
     pub fan: Option<usize>,
     pub groups: crate::groups::Groups,
@@ -155,6 +159,8 @@ impl App {
             latest: None,
             modal: Modal::None,
             link: None,
+            control: None,
+            last_fault: None,
             scan: None,
             fan: None,
             groups: crate::groups::Groups::new(saved.curves[saved.selected]),
@@ -435,18 +441,19 @@ impl App {
             return;
         }
         if let Err(e) = self.live_tick() {
-            self.stop();
-            if self.modal == Modal::Error {
-                self.message = format!("{e} {}", self.message);
-            } else {
-                self.error(e);
-            }
+            self.finish(Some(e));
         }
     }
     fn live_tick(&mut self) -> Result<(), String> {
         let curve = self.curve();
         let link = self.link.as_mut().unwrap();
-        let next = link.poll()?;
+        let next = if let Some(control) = &self.control {
+            control
+                .poll(link, &mut self.groups, &mut self.ctl)?
+                .then(|| link.targets[0].sample)
+        } else {
+            link.poll()?
+        };
         self.hub.live.risks.check(link)?;
         let Some(s) = next else { return Ok(()) };
         #[cfg(windows)]
@@ -457,25 +464,59 @@ impl App {
                 guard.update(link, &s, curve, &mut self.ctl)?;
             }
         }
+        if self.control.is_some() {
+            if link.grouped() {
+                self.focused_reading();
+            } else {
+                self.rpm = s.rpm;
+                self.applied = s.applied;
+                self.latest = Some(self.ctl.reading);
+            }
+            return Ok(());
+        }
         let dt = if link.reads == 1 {
             0.5
         } else {
             self.last.elapsed().as_secs_f32()
         };
         self.last = Instant::now();
-        if link.grouped() {
+        let grouped = link.grouped();
+        let ready = link.acknowledged();
+        #[cfg(windows)]
+        let ready = ready
+            && self
+                .startup
+                .guard
+                .as_ref()
+                .is_none_or(|guard| guard.verified());
+        if grouped {
             self.groups.tick(link, dt)?;
-            self.focused_reading();
-            return Ok(());
+        } else {
+            self.rpm = s.rpm;
+            self.applied = s.applied;
+            let r = self.ctl.tick(&curve, s.raw, dt)?;
+            link.request(r.duty)?;
+            self.latest = Some(r);
         }
-        self.rpm = s.rpm;
-        self.applied = s.applied;
-        let r = self.ctl.tick(&curve, s.raw, dt)?;
-        link.request(r.duty)?;
-        self.latest = Some(r);
+        if ready {
+            self.control = Some(crate::control::Session::start(
+                link,
+                &self.groups,
+                &self.ctl,
+                curve,
+                self.last,
+            )?);
+            self.last_fault = None;
+        }
+        if grouped {
+            self.focused_reading();
+        }
         Ok(())
     }
     pub fn stop(&mut self) {
+        self.finish(None)
+    }
+    fn finish(&mut self, mut fault: Option<String>) {
         if self.scan.take().is_some() {
             self.modal = Modal::None;
         }
@@ -484,17 +525,45 @@ impl App {
         self.message.clear();
         let was_active = link.armed;
         let count = link.targets.len();
-        let result = link.stop();
+        let mut summary = Vec::new();
+        if was_active || fault.is_some() {
+            for t in &link.targets {
+                summary.push(serde_json::json!({
+                    "fan": t.fan.name,
+                    "temperature_c": t.sample.raw,
+                    "rpm": t.sample.rpm,
+                    "applied_percent": t.sample.applied
+                }));
+            }
+        }
+        let result = if let Some(session) = self.control.take() {
+            let (reason, restored) = session.finish();
+            fault = reason.or(fault);
+            restored
+        } else {
+            link.stop()
+        };
         self.groups.reset();
         #[cfg(windows)]
         if let Some(guard) = self.startup.guard.take() {
             guard.note(&format!(
-                "Fan control stopped. Firmware restore result {result:?}"
+                "Fan control stopped. {} Firmware restore result {result:?}",
+                fault.as_deref().unwrap_or("Stop requested.")
             ));
         }
         self.restart();
-        if let Err(e) = result {
-            self.error(e)
+        if fault.is_some() || result.is_err() {
+            let reason = fault.as_deref().unwrap_or("Fan control stopped.");
+            let text = match &result {
+                Err(e) => format!("{reason} {e}"),
+                Ok(()) if was_active && !reason.contains("setting restored") => {
+                    format!("{reason} Original fan settings restored.")
+                }
+                Ok(()) => reason.to_owned(),
+            };
+            let _ = profile::record_fault(&text, &summary);
+            self.last_fault = Some(format!("Last stop · {text}"));
+            self.error(text);
         } else if was_active && count > 1 {
             self.message = format!("Original settings restored for {count} fans.");
         } else if was_active {
@@ -601,6 +670,14 @@ impl App {
                 self.machine = crate::machine();
                 self.hub.live.gpu_only = self.machine.limited();
                 self.hub.nav(crate::hub::Nav::Rescan)
+            }
+            #[cfg(windows)]
+            ResumeSaved if self.startup.can_start(self) => {
+                self.message.clear();
+                self.zones.clear();
+                if let Err(e) = crate::startup::resume_saved(self) {
+                    self.error(e);
+                }
             }
             #[cfg(windows)]
             LoadStartup if self.modal == Modal::None && !self.updates.installing() => {
@@ -1135,5 +1212,77 @@ mod tests {
         a.action(Action::Updates);
         a.action(Action::Disconnect);
         assert!(a.link.is_none() && a.modal == Modal::None);
+    }
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    use std::{thread, time::Duration};
+    fn engage(mode: &str, group: bool) -> App {
+        let mut a = App::new();
+        let mut scan = link::Scan::fixture(mode);
+        let start = Instant::now();
+        while !scan.ready {
+            scan.poll().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        let picks = if group {
+            vec![(0, 0), (2, 0), (3, 1)]
+        } else {
+            vec![(0, 0)]
+        };
+        a.link = Some(scan.open_many(&picks, false).unwrap());
+        while a.control.is_none() {
+            thread::sleep(Duration::from_millis(20));
+            a.tick();
+            assert!(
+                a.modal != Modal::Error && start.elapsed() < Duration::from_secs(5),
+                "{}",
+                a.message
+            );
+            if a.link.as_ref().unwrap().can_arm() {
+                a.action(Action::Confirm);
+                a.action(Action::Arm);
+            }
+        }
+        a
+    }
+    #[test]
+    #[ignore = "Uses a separate Rust hardware fixture"]
+    fn unresponsive_dashboard_does_not_interrupt_group_or_heat_response() {
+        let mut a = engage("--fake-heat", true);
+        let before = a.link.as_ref().unwrap().reads;
+        // Longer than the independent watchdog. No application ticks or
+        // redraws. The simulated CPU heats up partway through this pause.
+        thread::sleep(Duration::from_millis(3400));
+        a.tick();
+        assert!(a.active(), "{}", a.message);
+        let l = a.link.as_ref().unwrap();
+        assert!(l.reads >= before + 4);
+        assert_eq!(l.targets[0].sample.raw, 87.);
+        assert_eq!(l.targets[0].sample.applied, 100);
+        assert_eq!(l.targets[1].sample.applied, 100);
+        assert!(l.targets[2].sample.applied < 100);
+        a.stop();
+        assert!(a.control.is_none() && a.modal == Modal::None);
+    }
+    #[test]
+    #[ignore = "Uses a separate Rust hardware fixture"]
+    fn stalled_fan_stops_while_window_is_busy_and_keeps_reason() {
+        let mut a = engage("--fake-stall", false);
+        thread::sleep(Duration::from_millis(3100));
+        assert!(a.control.as_ref().unwrap().ended());
+        a.tick();
+        assert!(!a.active() && a.modal == Modal::Error);
+        assert!(
+            a.message.contains("stalled") && a.message.contains("restored"),
+            "{}",
+            a.message
+        );
+        a.action(Action::Cancel);
+        assert!(a.last_fault.as_deref().unwrap().contains("stalled"));
+        assert!(a.control.is_none() && a.link.is_none());
     }
 }

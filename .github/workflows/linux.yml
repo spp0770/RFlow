@@ -28,6 +28,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
+      - run: cargo build --locked --example mock
+      - run: cargo test --locked --bin rflow continuity_tests -- --ignored
       - run: cargo build --locked --release
       - run: xvfb-run -a target/release/rflow --smoke-test
       - run: bash package-linux.sh

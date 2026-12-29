@@ -29,6 +29,15 @@ impl View<'_> {
                 false,
                 LEFT,
             );
+            #[cfg(windows)]
+            if a.startup.can_start(a) {
+                self.button(
+                    [617., 99., 190., 42.],
+                    "Resume saved fans",
+                    ResumeSaved,
+                    EDGE,
+                );
+            }
             self.button(
                 [819., 99., 189., 42.],
                 "Enable Control",
@@ -536,6 +545,8 @@ impl View<'_> {
             } else {
                 "Monitoring only. Check that you’ve selected the right fan before enabling control."
             }
+        } else if let Some(reason) = &a.last_fault {
+            reason.as_str()
         } else if a.dirty() {
             "You have unsaved changes."
         } else {

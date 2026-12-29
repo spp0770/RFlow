@@ -42,9 +42,18 @@ fn cooler(vid: u16, pid: u16) -> Option<Cooler> {
     Some(Cooler { name, vid, pid })
 }
 
+// Device trees can change while enumerating USB interfaces. Re-read
+// only an incomplete inventory. A real match immediately locks the board.
+fn inventory(mut probe: impl FnMut() -> Result<Vec<Cooler>, ()>) -> Result<Vec<Cooler>, ()> {
+    probe().or_else(|_| {
+        std::thread::sleep(Duration::from_millis(25));
+        probe()
+    })
+}
+
 pub fn screen() -> crate::worker::Screen {
     crate::worker::Screen::new(
-        || match native::detect() {
+        || match inventory(native::detect) {
             Ok(v) if v.is_empty() => None,
             Ok(_) => Some(AMBIGUOUS),
             Err(_) => Some(UNKNOWN),
@@ -76,7 +85,7 @@ pub struct Monitor {
 }
 impl Monitor {
     pub fn new() -> Self {
-        let devices = native::detect();
+        let devices = inventory(native::detect);
         #[cfg(windows)]
         let input = match devices.as_deref() {
             Ok([one]) => windows::Input::open(*one),
@@ -133,6 +142,16 @@ pub fn list() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incomplete_scans_retry_once_and_a_real_match_always_wins() {
+        let pump = cooler(0x1e71, 0x170e).unwrap();
+        let mut probes = [Err(()), Ok(vec![pump])].into_iter();
+        assert_eq!(inventory(|| probes.next().unwrap()), Ok(vec![pump]));
+        let mut probes = [Ok(vec![pump])].into_iter();
+        assert_eq!(inventory(|| probes.next().unwrap()), Ok(vec![pump]));
+        let mut probes = [Err(()), Err(())].into_iter();
+        assert_eq!(inventory(|| probes.next().unwrap()), Err(()));
+    }
     #[test]
     fn exact_models_only() {
         for id in [

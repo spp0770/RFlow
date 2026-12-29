@@ -4,7 +4,7 @@ pub const READS: usize = 10;
 pub const FAST_TACH: u32 = 2400;
 pub const FAST_WARNING: &str = "Possible pump or high-speed fan. Monitoring only.";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Pattern {
     speeds: [u16; READS],
     next: usize,

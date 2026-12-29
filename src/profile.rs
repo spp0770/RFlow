@@ -36,6 +36,34 @@ pub fn load() -> io::Result<Profiles> {
     Ok(profiles)
 }
 
+// Keep one local fault report, never a stream of fan readings. The file
+// is diagnostic only and never grants control or changes startup settings.
+pub fn record_fault(reason: &str, samples: &[serde_json::Value]) -> io::Result<()> {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let data = serde_json::json!({
+        "version":env!("CARGO_PKG_VERSION"),"unix_time":time.as_secs(),
+        "reason":reason,"last_readings":samples
+    });
+    #[cfg(not(test))]
+    let file = path()?.with_file_name("last-stop.json");
+    #[cfg(test)]
+    let file = std::env::temp_dir().join(format!("rflow-stop-{}.json", std::process::id()));
+    write_json(&file, &data)?;
+    #[cfg(test)]
+    {
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(saved["reason"], reason);
+        assert_eq!(
+            saved["last_readings"].as_array().unwrap().len(),
+            samples.len()
+        );
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
 pub fn save(p: &Profiles) -> io::Result<()> {
     if !p.valid() {
         return Err(io::Error::other("Invalid curves"));

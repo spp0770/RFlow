@@ -8,6 +8,12 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_millis(2200);
+// Elapsed monotonic time is authoritative. Wall time also detects suspend
+// on systems where the monotonic clock pauses. A small backward time
+// correction is not a missed heartbeat.
+fn expired(elapsed: Duration, wall: SystemTime, limit: Duration) -> bool {
+    elapsed > limit || wall.elapsed().unwrap_or_else(|e| e.duration()) > limit
+}
 #[path = "pattern.rs"]
 mod pattern;
 pub use pattern::{FAST_TACH, FAST_WARNING, Pattern, READS};
@@ -165,7 +171,7 @@ pub trait Hardware {
                 if cmd == "STOP" {
                     break;
                 }
-                if last.elapsed() > TIMEOUT || wall.elapsed().map_or(true, |d| d > TIMEOUT) {
+                if expired(last.elapsed(), wall, TIMEOUT) {
                     return Err("Controller heartbeat expired".into());
                 }
                 last = Instant::now();
@@ -244,8 +250,14 @@ pub trait Hardware {
                         c.duty = 0;
                         continue;
                     }
-                    if c.healthy < 3 || !spinning {
-                        return Err("Fan stalled or invalid control request".into());
+                    if !spinning {
+                        return Err(format!(
+                            "Fan stalled or invalid speed on output {} ({rpm} RPM).",
+                            c.index
+                        ));
+                    }
+                    if c.healthy < 3 {
+                        return Err("Fan has too few healthy readings.".into());
                     }
                     c.hot = raw >= 83000 || c.hot && raw >= 76000;
                     let floor = if !c.started || c.hot {
@@ -274,9 +286,7 @@ pub trait Hardware {
                             continue;
                         }
                         c.duty = demand[c.group];
-                        if last.elapsed() > Duration::from_secs(1)
-                            || wall.elapsed().map_or(true, |d| d > Duration::from_secs(1))
-                        {
+                        if expired(last.elapsed(), wall, Duration::from_secs(1)) {
                             return Err("Stale control batch".into());
                         }
                         active = true;
@@ -367,6 +377,21 @@ mod tests {
         board: u32,
         after: Option<u32>,
         actions: Vec<(usize, u32)>,
+    }
+    #[test]
+    fn small_clock_corrections_do_not_mask_real_heartbeat_gaps() {
+        let now = SystemTime::now();
+        assert!(!expired(
+            Duration::from_millis(500),
+            now + Duration::from_millis(200),
+            TIMEOUT
+        ));
+        assert!(expired(Duration::from_secs(3), now, TIMEOUT));
+        assert!(expired(
+            Duration::from_millis(100),
+            now - Duration::from_secs(10),
+            TIMEOUT
+        ));
     }
     const LOCK: &str = "USB pump detected";
     impl Hardware for Bench {
