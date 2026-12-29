@@ -617,6 +617,10 @@ impl View<'_> {
         } else if let Some(l) = &a.link {
             if let Some(reason) = l.reason() {
                 reason
+            } else if l.speed_hold() {
+                "High or steady speed. Let the PC idle while RFlow checks again. Leave unknown connections alone."
+            } else if l.automatic {
+                "Checking saved fans. Leave the PC idle for about a minute while temperatures and speeds settle."
             } else if l.grouped() {
                 "Preview only. Save curves to remember assignments. Check every fan before enabling control."
             } else {

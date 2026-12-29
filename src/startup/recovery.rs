@@ -300,6 +300,9 @@ mod tests {
         let mut a = App::new();
         a.wake = wake;
         let binding = plan(&mut a, dir);
+        if let Plan::Fans(p) = &binding {
+            a.hub.live.risks.saved = p.saved_headers();
+        }
         let mut scan = link::Scan::fixture(mode);
         while !scan.ready {
             scan.poll().unwrap();
@@ -314,6 +317,42 @@ mod tests {
         connect_with_wake(mode, dir, None)
     }
 
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn saved_high_speed_fans_pass_preview_and_startup_with_separate_pump() {
+        let dir = std::env::temp_dir().join(format!("rflow-plateau-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = connect("--saved-plateau", &dir);
+        let link = a.link.as_ref().unwrap();
+        assert!(link.automatic && link.reads >= 32 && link.protected_pump && link.armed);
+        assert_eq!(link.targets.len(), 3);
+        assert!(
+            link.targets
+                .iter()
+                .all(|t| !t.fan.name.contains("OPT") && t.sample.applied >= 40)
+        );
+        a.stop();
+        assert!(a.hub.live.risks.contains("CPU_OPT"));
+        // The same dashboard must allow an explicit manual session too.
+        a.modal = Modal::Devices;
+        a.scan = Some(link::Scan::fixture("--saved-plateau"));
+        until(&mut a, |a| a.scan.as_ref().is_some_and(|s| s.ready));
+        for n in [0, 2, 3] {
+            a.action(Action::Fan(n));
+        }
+        a.action(Action::Monitor);
+        until(&mut a, |a| a.link.as_ref().is_some_and(|l| l.reads >= 12));
+        assert!(a.link.as_ref().unwrap().can_arm());
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        until(&mut a, |a| a.active() && a.applied > 0);
+        assert!(a.active() && a.link.as_ref().unwrap().targets.len() == 3);
+        a.stop();
+        for name in ["resume.json", "session.txt"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     #[ignore = "Requires the isolated Rust mock worker"]
     fn editing_saved_fans_keeps_the_guard_and_only_explicit_saves_change_resume() {

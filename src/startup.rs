@@ -8,7 +8,7 @@ mod replace;
 mod selection;
 mod signature;
 use selection::{Plan, Selection};
-pub(crate) use selection::{for_worker, pump_ok};
+pub(crate) use selection::{for_worker, pump_ok, saved_headers};
 mod sync;
 mod update;
 pub use relaunch::Restart;
@@ -675,6 +675,16 @@ pub fn install_and_run() -> Result<()> {
 }
 #[cfg(test)]
 mod tests;
+fn refresh_headers(a: &mut App) {
+    a.hub.live.risks.saved = match &a.startup.approved {
+        Some(Plan::Fans(plan))
+            if a.machine.admin && plan.check(&a.machine).is_ok() && sync::verified_release() =>
+        {
+            plan.saved_headers()
+        }
+        _ => Default::default(),
+    };
+}
 pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
     if tray_enabled() {
         a.startup.mode = Mode::Monitor
@@ -686,6 +696,7 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
     if dir.join("resume.json").is_file() && (!a.machine.admin || our_task(&dir).unwrap_or(false)) {
         a.startup.mode = Mode::Cpu;
         a.startup.approved = Plan::read(&dir).ok();
+        refresh_headers(a);
         if let Some(Plan::Cpu(old)) = &a.startup.approved
             && (old.slot != a.profiles.selected || old.curve != a.curve())
         {
@@ -969,6 +980,7 @@ pub fn poll(a: &mut App) {
             Ok(mode) => {
                 a.startup.mode = mode;
                 a.startup.approved = a.startup.pending.take();
+                refresh_headers(a);
                 // Only a completed protected write can change the resume
                 // baseline. The running thread retains its initial hardware
                 // authorization until the next complete handoff.

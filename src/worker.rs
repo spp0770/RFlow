@@ -97,6 +97,11 @@ pub trait Hardware {
     fn minimum(&self, _index: usize) -> u32 {
         40
     }
+    // Implementations may supply corroboration for a speed plateau only
+    // after checking a separate protected tachometer on this very sample.
+    fn paired_fan(&self, _index: usize) -> bool {
+        false
+    }
     // Only verified graphics-driver outputs bypass the motherboard pump heuristic.
     fn graphics_fan(&self, _index: usize) -> bool {
         false
@@ -228,7 +233,8 @@ pub trait Hardware {
                         && (if c.started {
                             rpm >= FAST_TACH
                         } else {
-                            c.pattern.observe(rpm)
+                            c.pattern.observe(rpm);
+                            c.pattern.blocked(self.paired_fan(c.index))
                         });
                     if !setting {
                         if !spinning {
@@ -398,6 +404,7 @@ mod tests {
     #[derive(Default)]
     struct Bench {
         board: u32,
+        paired: bool,
         after: Option<u32>,
         actions: Vec<(usize, u32)>,
     }
@@ -418,6 +425,9 @@ mod tests {
     }
     const LOCK: &str = "USB pump detected";
     impl Hardware for Bench {
+        fn paired_fan(&self, i: usize) -> bool {
+            i == 0 && self.paired
+        }
         fn select(&self, i: usize, _: bool) -> Result<()> {
             assert!(i < 2);
             Ok(())
@@ -482,6 +492,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hw.actions, [(1, 100), (1, 0)]);
+    }
+    #[test]
+    fn confirmed_pair_only_resolves_a_bounded_speed_plateau() {
+        for rpm in [1709, 2090, 2150, 2151, 2400, 3111] {
+            let mut hw = bench(rpm);
+            hw.paired = true;
+            assert_eq!(
+                batch(&mut hw, Screen::new(|| Some(LOCK), Duration::ZERO)).unwrap_err(),
+                LOCK
+            );
+            assert!(hw.actions.is_empty());
+            let result = batch(&mut hw, Screen::new(|| None, Duration::ZERO));
+            if rpm <= 2150 {
+                result.unwrap();
+                assert!(hw.actions.contains(&(0, 100)));
+            } else {
+                assert_eq!(result.unwrap_err(), FAST_WARNING);
+                assert!(hw.actions.is_empty());
+            }
+        }
     }
     #[test]
     fn rechecks_before_first_write_and_latches_across_disconnect() {

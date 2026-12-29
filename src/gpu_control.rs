@@ -159,6 +159,9 @@ impl<H: Hardware> Hardware for Rack<H> {
     fn standby(&self, index: usize) -> bool {
         self.approved.is_some() && self.graphics_fan(index)
     }
+    fn paired_fan(&self, index: usize) -> bool {
+        index < self.offset && self.base.paired_fan(index)
+    }
     fn cpu_trip(&self) -> u8 {
         self.base.cpu_trip()
     }

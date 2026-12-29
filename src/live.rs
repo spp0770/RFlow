@@ -204,7 +204,14 @@ impl Live {
                     .observe(&self.values, &mut self.risks, link, frame.pump_speed);
                 let (hint, pump) = self.detector.guidance();
                 self.likely_pump = pump.map(str::to_owned);
-                self.hint = if pump.is_none()
+                self.hint = if self
+                    .names
+                    .iter()
+                    .any(|n| self.risks.waiting(n) && !self.risks.contains(n))
+                {
+                    "High or steady speed. Let the PC idle while RFlow rechecks the affected fans."
+                        .into()
+                } else if pump.is_none()
                     && self
                         .names
                         .iter()

@@ -8,20 +8,43 @@ pub const FAST_WARNING: &str = "Possible pump or high-speed fan. Monitoring only
 pub struct Pattern {
     speeds: [u16; READS],
     next: usize,
-    suspect: bool,
+    fast: bool,
+    steady: bool,
     low_run: u8,
     ramp: u8,
     recent_idle: u8,
 }
 impl Pattern {
+    pub const PAIRED_MAX: u32 = 2150;
+    pub fn blocked(&self, paired: bool) -> bool {
+        // Only a previously approved physical header with a separately
+        // checked pump and a full window below the pump band qualifies.
+        self.fast
+            || if paired && self.speeds[READS - 1] != 0 {
+                !self.pair_window()
+            } else {
+                self.steady
+            }
+    }
+    pub fn pair_window(&self) -> bool {
+        self.speeds
+            .iter()
+            .all(|&n| (300..=Self::PAIRED_MAX).contains(&u32::from(n)))
+    }
+    pub fn settled(&self) -> bool {
+        !self.fast && usize::from(self.low_run) >= READS
+    }
     pub fn observe(&mut self, rpm: u32) -> bool {
-        if self.suspect {
+        if self.fast {
             return true;
         }
         if rpm >= FAST_TACH {
-            self.suspect = true;
+            self.fast = true;
         } else if rpm < 150 {
-            *self = Self::default();
+            *self = Self {
+                steady: self.steady,
+                ..Self::default()
+            };
         } else {
             // A radiator can settle at high speed after a clear ramp. Only
             // discount that plateau after sustained low idle AND intermediate
@@ -48,10 +71,14 @@ impl Pattern {
                 // A sustained high baseline, or a mid-speed plateau with
                 // <= 4% spread. Fast or fixed-speed fans can also match.
                 let ramped = self.recent_idle > 0 && self.ramp >= 3 && lo >= 1600;
-                self.suspect = !ramped && (lo >= 1700 || lo >= 1200 && (hi - lo) * 25 <= hi);
+                if self.settled() {
+                    self.steady = false;
+                } else if !ramped && (lo >= 1700 || lo >= 1200 && (hi - lo) * 25 <= hi) {
+                    self.steady = true;
+                }
             }
         }
-        self.suspect
+        self.blocked(false)
     }
 }
 
@@ -68,6 +95,33 @@ mod tests {
             assert!(p.observe(*run.last().unwrap()));
             assert!(p.observe(0));
             assert!(p.observe(700));
+        }
+    }
+    #[test]
+    fn speed_alone_requires_a_full_cooldown_or_an_independently_checked_pair() {
+        for speed in [1250, 1709, 1714, 2090] {
+            let mut p = Pattern::default();
+            for rpm in [speed; READS] {
+                p.observe(rpm);
+            }
+            assert!(p.blocked(false));
+            assert!(!p.blocked(true));
+            for rpm in [700; READS - 1]
+                .into_iter()
+                .chain([0])
+                .chain([700; READS - 1])
+            {
+                assert!(p.observe(rpm));
+            }
+            assert!(!p.observe(700));
+        }
+        let mut p = Pattern::default();
+        for r in [2200; READS] {
+            p.observe(r);
+        }
+        assert!(p.blocked(true));
+        for n in [2400, 0].into_iter().chain([700; 2 * READS]) {
+            assert!(p.observe(n) && p.blocked(true));
         }
     }
     #[test]

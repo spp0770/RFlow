@@ -177,6 +177,33 @@ mod tests {
             key: None,
         }
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn setup_checks_fast_cpu_fan_without_ever_selecting_cpu_opt() {
+        for saved in [false, true] {
+            let mut review = Review::Scanning(Scan::fixture("--saved-plateau"));
+            let mut risks = crate::identify::Risks::default();
+            risks.saved.selected[0] = saved;
+            let start = std::time::Instant::now();
+            loop {
+                review.poll(Control::Cpu, Answer::Yes, &mut risks).unwrap();
+                if let Review::Preview(l) = &review
+                    && l.reads >= 12
+                {
+                    assert_eq!(l.targets.len(), 1);
+                    assert_eq!(l.targets[0].fan.name, "IT8696E / CPU_FAN");
+                    assert_eq!(l.targets[0].sample.applied, 0);
+                    assert_eq!(l.speed_hold(), !saved);
+                    assert_eq!(review.ready(), saved);
+                    assert!(risks.contains("CPU_OPT"));
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
     #[test]
     fn exact_fan_roles_and_separate_temperature_groups() {
         let fans = [

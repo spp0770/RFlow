@@ -61,15 +61,60 @@ fn same(a: &str, b: &str) -> bool {
             .map(|c| c.to_ascii_uppercase()))
 }
 
+// The only supported saved pairing uses the primary IT8696E controller.
+// No editable profile or curve slot contributes to this evidence.
+#[derive(Default, Clone, Copy)]
+pub struct SavedHeaders {
+    #[cfg(windows)]
+    pub(crate) selected: [bool; 4],
+}
+impl SavedHeaders {
+    pub fn matches(self, name: &str) -> bool {
+        #[cfg(windows)]
+        {
+            let name = name.strip_prefix("IT8696E / ").unwrap_or(name);
+            ["CPU_FAN", "SYS_FAN1", "SYS_FAN2", "SYS_FAN3"]
+                .iter()
+                .zip(self.selected)
+                .any(|(&label, enabled)| enabled && name == label)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = name;
+            false
+        }
+    }
+}
 #[derive(Default)]
 pub struct Risks {
     // Lives for the entire app session, including rescans and reconnects.
     names: Vec<String>,
+    // A speed plateau prevents takeover but is not a pump identification.
+    // Keep it across rescans until we see a complete, healthy idle window.
+    waiting: Vec<String>,
+    pub saved: SavedHeaders,
     pub usb: Option<String>,
 }
 impl Risks {
     pub fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|n| same(n, name))
+    }
+    pub fn waiting(&self, name: &str) -> bool {
+        self.waiting.iter().any(|n| same(n, name))
+    }
+    fn speed(&mut self, name: &str, pattern: &Pattern, separate: bool) -> bool {
+        let paired = separate && self.saved.matches(name);
+        if pattern.blocked(paired) {
+            if !self.waiting(name) {
+                self.waiting.push(header(name).to_owned());
+            }
+            true
+        } else if pattern.settled() || paired && pattern.pair_window() {
+            self.waiting.retain(|n| !same(n, name));
+            false
+        } else {
+            self.waiting(name)
+        }
     }
     fn remember(&mut self, name: &str) {
         if !self.contains(name) {
@@ -104,8 +149,15 @@ impl Risks {
         }
     }
     pub fn check(&mut self, link: &mut Link) -> Result<(), String> {
+        #[cfg(windows)]
+        let separate = link.protected_pump;
+        #[cfg(not(windows))]
+        let separate = false;
         for target in &mut link.targets {
             self.protect(&mut target.fan);
+            if target.sample.applied == 0 && !target.fan.gpu && target.fan.writable() {
+                target.speed_hold = self.speed(&target.fan.name, &target.pattern, separate);
+            }
         }
         if (link.armed || link.automatic || link.guided)
             && let Some(reason) = link.reason()
@@ -179,6 +231,7 @@ struct Header {
     index: usize,
     name: String,
     cpu: bool,
+    fan: bool,
     pump: bool,
     rpm: Range,
     pattern: Pattern,
@@ -213,6 +266,7 @@ impl Detector {
                 cpu: key.ends_with("CPU_FAN")
                     || key.ends_with("CPU_FAN1")
                     || key.ends_with("CPU_OPT"),
+                fan: named_fan(header(name)),
                 pump: key.contains("PUMP") || key.contains("AIO"),
                 rpm: Range::default(),
                 pattern: Pattern::default(),
@@ -242,6 +296,12 @@ impl Detector {
             let one = pumps.next()?;
             pumps.next().is_none().then_some(one)
         });
+        let mut opt = self.channels.iter().filter(|ch| ch.name == "CPU_OPT");
+        let separate = opt
+            .next()
+            .and_then(|ch| values.get(ch.index).copied().flatten())
+            .is_some_and(|rpm| (2350.0..=3400.0).contains(&rpm))
+            && opt.next().is_none();
         for ch in &mut self.channels {
             let value = values.get(ch.index).copied().flatten();
             let speed = value.unwrap_or_default().round() as u32;
@@ -261,12 +321,14 @@ impl Detector {
             } else {
                 0
             };
-            if ch.pattern.observe(if driven { 0 } else { speed })
-                || ch.matched >= 6
+            ch.pattern.observe(if driven { 0 } else { speed });
+            if ch.matched >= 6
                 || speed >= crate::worker::FAST_TACH
                 || speed > 0 && (ch.pump || same(&ch.name, "CPU_OPT"))
             {
                 risks.remember(&ch.name);
+            } else if !driven && ch.fan {
+                risks.speed(&ch.name, &ch.pattern, separate);
             }
         }
     }
@@ -325,6 +387,94 @@ impl Detector {
 mod tests {
     use super::*;
     #[test]
+    fn high_plateaus_are_rechecked_without_losing_hard_evidence() {
+        let names =
+            ["CPU_FAN_RPM", "SYS_FAN2_RPM", "SYS_FAN3_RPM", "CPU_OPT_RPM"].map(String::from);
+        let mut d = Detector::new(&names);
+        let mut r = Risks::default();
+        for _ in 0..15 {
+            d.observe(
+                &[Some(2090.), Some(1709.), Some(1709.), Some(3111.)],
+                &mut r,
+                None,
+                None,
+            );
+        }
+        for f in &names[..3] {
+            assert!(r.waiting(f) && !r.contains(f));
+        }
+        assert!(r.contains("CPU_OPT"));
+        let mut d = Detector::new(&names);
+        for i in 0..10 {
+            d.observe(
+                &[Some(750.), Some(435.), Some(436.), Some(790.)],
+                &mut r,
+                None,
+                None,
+            );
+            assert_eq!(r.waiting("IT8696E / CPU_FAN"), i < 9);
+            assert!(r.contains("CPU_OPT"));
+        }
+        assert!(!r.waiting("SYS_FAN2") && !r.waiting("SYS_FAN3"));
+    }
+    #[test]
+    #[cfg(windows)]
+    fn saved_header_needs_a_separate_pump_and_never_escapes_a_stronger_veto() {
+        let names = [
+            "CPU_FAN_RPM",
+            "SYS_FAN2_RPM",
+            "SYS_FAN3_RPM",
+            "CPU_OPT_RPM",
+            "SYS_FAN1_RPM",
+        ]
+        .map(String::from);
+        let mut d = Detector::new(&names);
+        let mut r = Risks::default();
+        r.saved.selected = [true, false, true, true];
+        for _ in 0..20 {
+            d.observe(
+                &[
+                    Some(2090.),
+                    Some(1709.),
+                    Some(1709.),
+                    Some(3111.),
+                    Some(1709.),
+                ],
+                &mut r,
+                None,
+                None,
+            );
+        }
+        for f in &names[..3] {
+            assert!(!r.waiting(f) && !r.contains(f));
+        }
+        assert!(r.contains("CPU_OPT") && r.waiting("SYS_FAN1"));
+        assert!(!r.saved.matches("Nuvoton D802 / CPU_FAN"));
+        assert!(!r.saved.matches("IT8696E / CPU_OPT"));
+        d.observe(
+            &[Some(2090.), Some(1709.), Some(1709.), None, None],
+            &mut r,
+            None,
+            None,
+        );
+        assert!(r.waiting("CPU_FAN") && r.waiting("SYS_FAN2"));
+        for _ in 0..10 {
+            d.observe(
+                &[Some(2090.), Some(1709.), Some(2440.), Some(3111.), None],
+                &mut r,
+                None,
+                Some(1700),
+            );
+        }
+        assert!(r.contains("SYS_FAN2") && r.contains("SYS_FAN3"));
+        assert!(!r.waiting("CPU_FAN"));
+        for name in ["SYS_FAN2", "SYS_FAN3"] {
+            let mut fan = Fan::from_row(&["F", "0", name, "650", "-"], 0).unwrap();
+            r.protect(&mut fan);
+            assert!(!fan.writable());
+        }
+    }
+    #[test]
     fn slow_pump_matches_a_tach_only_over_repeated_samples() {
         for hid in [true, false] {
             let names = [
@@ -370,7 +520,8 @@ mod tests {
                 None,
             );
         }
-        for name in ["IT8696E / CPU_FAN", "SYS_FAN1", "CPU_OPT"] {
+        assert!(risks.waiting("SYS_FAN1") && !risks.contains("SYS_FAN1"));
+        for name in ["IT8696E / CPU_FAN", "CPU_OPT"] {
             let mut fan = Fan::from_row(&["F", "0", name, "650", "-"], 0).unwrap();
             risks.protect(&mut fan);
             assert!(!fan.writable());

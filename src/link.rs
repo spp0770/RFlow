@@ -275,6 +275,7 @@ impl Scan {
                 fan,
                 group,
                 pattern: Default::default(),
+                speed_hold: false,
                 sample: Sample::default(),
                 waiting: false,
             });
@@ -309,7 +310,8 @@ pub fn append_open(cmd: &mut String, count: usize, index: usize, group: usize, m
 
 #[derive(Clone)]
 pub struct Target {
-    pattern: crate::worker::Pattern,
+    pub(crate) pattern: crate::worker::Pattern,
+    pub(crate) speed_hold: bool,
     pub waiting: bool,
     pub fan: Fan,
     pub group: usize,
@@ -369,6 +371,9 @@ impl Link {
     pub fn writable(&self) -> bool {
         self.targets.iter().all(|t| t.fan.writable())
     }
+    pub fn speed_hold(&self) -> bool {
+        self.targets.iter().any(|t| t.speed_hold)
+    }
     pub fn reason(&self) -> Option<&str> {
         self.targets
             .iter()
@@ -401,7 +406,7 @@ impl Link {
         } else {
             crate::worker::READS
         };
-        usize::from(self.healthy) >= minimum
+        usize::from(self.healthy) >= minimum && !self.speed_hold()
     }
     pub fn can_arm(&self) -> bool {
         !self.armed
@@ -436,8 +441,11 @@ impl Link {
             if (s.applied > 0) != self.expecting_write && !(t.waiting && s.applied == 0) {
                 return Err("Unexpected control state".into());
             }
-            if s.applied == 0 && !t.fan.gpu && t.pattern.observe(s.rpm) && t.fan.writable() {
-                t.fan.reason = crate::worker::FAST_WARNING.into();
+            if s.applied == 0 && !t.fan.gpu {
+                t.speed_hold = t.pattern.observe(s.rpm);
+                if s.rpm >= crate::worker::FAST_TACH && t.fan.writable() {
+                    t.fan.reason = crate::worker::FAST_WARNING.into();
+                }
             }
             spinning &= t.waiting && s.rpm <= 10000 || (150..=10000).contains(&s.rpm);
             t.sample = s;

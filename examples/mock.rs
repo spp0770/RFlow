@@ -12,9 +12,16 @@ use worker::{Hardware, Result};
 struct Mock {
     mode: String,
     cycles: u32,
+    samples: u32,
 }
 impl Hardware for Mock {
+    fn paired_fan(&self, index: usize) -> bool {
+        self.mode == "--saved-plateau" && matches!(index, 0 | 2 | 3)
+    }
     fn describe(&self) -> String {
+        if self.mode == "--saved-plateau" {
+            return "T\tTest CPU\tGPU\nF\t0\tIT8696E / CPU_FAN\t2090\t-\nF\t1\tIT8696E / CPU_OPT\t3111\tProtected pump\nF\t2\tIT8696E / SYS_FAN2\t1709\t-\nF\t3\tIT8696E / SYS_FAN3\t1709\t-\nREADY".into();
+        }
         if self.mode.starts_with("--saved-") {
             return "T\tTest CPU\tGPU\nF\t0\tIT8696E / CPU_FAN\t900\t-\nF\t1\tIT8696E / CPU_OPT\t2850\tProtected pump\nF\t2\tIT8696E / SYS_FAN2\t850\t-\nF\t3\tIT8696E / SYS_FAN3\t780\t-\nREADY".into();
         }
@@ -27,6 +34,17 @@ impl Hardware for Mock {
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+        if self.mode == "--saved-plateau" {
+            if index == 0 {
+                self.samples += 1;
+            }
+            let cpu = if self.samples <= 16 || self.cycles > 0 {
+                2090
+            } else {
+                1255
+            };
+            return Ok((72000, [cpu, 3111, 1709, 1714][index]));
+        }
         if self.mode.starts_with("--saved-") {
             if self.cycles >= 2 && index == 0 {
                 match self.mode.as_str() {
@@ -95,6 +113,7 @@ fn main() {
         Ok(Mock {
             mode: std::env::args().nth(1).unwrap_or_default(),
             cycles: 0,
+            samples: 0,
         }),
         false,
     );

@@ -74,6 +74,7 @@ struct Inventory {
     aux: Option<Lpc>,
     x870: bool,
     startup_pair: bool,
+    saved: crate::identify::SavedHeaders,
     trip: u8,
     gaming_gpu: u32,
     fans: Vec<Fan>,
@@ -190,6 +191,7 @@ impl Inventory {
             aux,
             x870,
             startup_pair: false,
+            saved: Default::default(),
             trip,
             gaming_gpu: 0,
             fans,
@@ -226,7 +228,34 @@ impl Inventory {
         gpus
     }
 }
+impl Inventory {
+    fn check_saved(&mut self, saved: crate::identify::SavedHeaders) {
+        if self.x870
+            && self
+                .io
+                .as_ref()
+                .is_some_and(|io| io.chip == lpc::Chip::Ite(0x8696) && io.slot == 0)
+            && self.fans.iter().any(|f| {
+                f.name == crate::startup::FAN
+                    && f.control.is_ok()
+                    && (450..=2300).contains(&f.initial)
+            })
+            && self.fans.iter().any(|f| {
+                f.name == "IT8696E / CPU_OPT"
+                    && f.control.is_err()
+                    && (2350..=3400).contains(&f.initial)
+            })
+        {
+            self.saved = saved;
+        }
+    }
+}
+
 impl Hardware for Inventory {
+    fn paired_fan(&self, index: usize) -> bool {
+        let f = &self.fans[index];
+        f.control.is_ok() && matches!(f.source, Source::Board(_)) && self.saved.matches(&f.name)
+    }
     fn cpu_trip(&self) -> u8 {
         self.trip
     }
@@ -303,24 +332,12 @@ impl Hardware for Inventory {
                 .as_ref()
                 .ok_or("Controller lost")?
                 .transaction(|io| {
-                    if self.startup_pair && channel.index != 0 {
-                        let opt = Channel {
-                            chip: io.chip,
-                            index: 4,
-                        };
-                        if io.chip != lpc::Chip::Ite(0x8696)
-                            || io.slot != 0
-                            || !(2200..=3450).contains(&opt.rpm(io)?)
-                        {
-                            return Err("Protected CPU_OPT signal changed.".into());
-                        }
-                    }
-                    if io.cpu_only || self.startup_pair && channel.index == 0 {
-                        let manual = self.fans[index]
-                            .control
-                            .as_ref()
-                            .is_ok_and(|out| out.touched());
-                        checked_pair(io, *channel, manual)
+                    let manual = self.fans[index]
+                        .control
+                        .as_ref()
+                        .is_ok_and(|out| out.touched());
+                    if io.cpu_only || self.startup_pair || self.paired_fan(index) {
+                        checked_board_rpm(io, *channel, manual)
                     } else {
                         channel.rpm(io)
                     }
@@ -345,6 +362,7 @@ impl Hardware for Inventory {
         Ok((temp, rpm))
     }
     fn apply(&mut self, index: usize, duty: u32) -> Result<()> {
+        let paired = self.paired_fan(index);
         let fan = &mut self.fans[index];
         let output = fan.control.as_mut().map_err(|e| e.clone())?;
         let Source::Board(channel) = fan.source else {
@@ -354,13 +372,17 @@ impl Hardware for Inventory {
             .as_ref()
             .ok_or("Controller lost")?
             .transaction(|io| {
-                if io.cpu_only || self.startup_pair && channel.index == 0 {
-                    checked_pair(io, channel, output.touched())?;
-                    if duty < 42 {
-                        return Err("Below startup duty floor".into());
-                    }
+                if (io.cpu_only || self.startup_pair && channel.index == 0) && duty < 42 {
+                    return Err("Below startup duty floor".into());
                 }
-                let current = channel.rpm(io)?;
+                let current = if io.cpu_only || self.startup_pair || paired {
+                    checked_board_rpm(io, channel, output.touched())?
+                } else {
+                    channel.rpm(io)?
+                };
+                if paired && !output.touched() && current > worker::Pattern::PAIRED_MAX {
+                    return Err(worker::FAST_WARNING.into());
+                }
                 if current >= worker::FAST_TACH {
                     return Err(worker::FAST_WARNING.into());
                 }
@@ -389,7 +411,14 @@ impl Hardware for Inventory {
     }
 }
 pub fn run(list: bool) -> Result<()> {
-    worker::run(Ok(inventory(!list)), list)
+    let mut hw = inventory(!list);
+    if hw.base.x870
+        && !list
+        && let Ok(saved) = crate::startup::saved_headers()
+    {
+        hw.base.check_saved(saved);
+    }
+    worker::run(Ok(hw), list)
 }
 pub fn run_startup() -> Result<()> {
     worker::run(
@@ -397,6 +426,7 @@ pub fn run_startup() -> Result<()> {
             let plan = crate::startup::for_worker()?;
             let mut hw = inventory(true);
             hw.base.startup_pair = plan.paired_board();
+            hw.base.check_saved(plan.saved_headers());
             for fan in &mut hw.extra {
                 fan.allow_idle();
             }
@@ -445,6 +475,22 @@ fn valid_pair(fan: u32, opt: u32, manual: bool) -> bool {
     } else {
         (450..=2300).contains(&fan) && (2350..=3400).contains(&opt)
     }
+}
+// Re-read the reserved tachometer in the same locked transaction as
+// the selected fan. Do this before every write, including the first one.
+fn checked_board_rpm(io: &Lpc, ch: Channel, manual: bool) -> Result<u32> {
+    if ch.index == 0 {
+        return checked_pair(io, ch, manual);
+    }
+    let opt = Channel {
+        chip: io.chip,
+        index: 4,
+    };
+    let band = if manual { 2200..=3450 } else { 2350..=3400 };
+    if io.chip != lpc::Chip::Ite(0x8696) || io.slot != 0 || !band.contains(&opt.rpm(io)?) {
+        return Err("Protected CPU_OPT signal changed.".into());
+    }
+    ch.rpm(io)
 }
 fn checked_pair(io: &Lpc, ch: Channel, manual: bool) -> Result<u32> {
     if ch.index != 0 || ch.chip != lpc::Chip::Ite(0x8696) || io.chip != ch.chip || io.slot != 0 {

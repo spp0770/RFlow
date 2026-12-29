@@ -514,7 +514,11 @@ impl View<'_> {
                 } else {
                     c.text(
                         [174., b[1], 671., 55.],
-                        "Checking fan speeds for signs of a pump…",
+                        if link.speed_hold() {
+                            "Speeds are high and steady. Let the PC idle while RFlow checks again."
+                        } else {
+                            "Checking fan speeds for signs of a pump…"
+                        },
                         15.,
                         DIM,
                         true,

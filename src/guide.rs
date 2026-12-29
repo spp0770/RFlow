@@ -231,6 +231,9 @@ impl Guide {
             self.verified = false;
             self.review = Review::Unavailable(e);
         }
+        if !self.review.ready() {
+            self.verified = false;
+        }
     }
     pub fn handle(&mut self, cmd: Command) -> Option<Tab> {
         match cmd {

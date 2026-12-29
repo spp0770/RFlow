@@ -163,10 +163,15 @@ impl View<'_> {
                                 .or_else(|| name.strip_suffix(" RPM"))
                                 == Some(p)
                         }));
-                if pump {
+                let checking = fans && !stale && l.risks.waiting(&l.names[i]);
+                if pump || checking {
                     c.text(
                         [x + 218., y, 108., 36.],
-                        "Possible pump",
+                        if pump {
+                            "Possible pump"
+                        } else {
+                            "Checking RPM"
+                        },
                         13.,
                         GOLD,
                         true,
@@ -174,7 +179,7 @@ impl View<'_> {
                     );
                 }
                 c.text(
-                    [x + 55., y, if pump { 160. } else { 270. }, 36.],
+                    [x + 55., y, if pump || checking { 160. } else { 270. }, 36.],
                     &h.sensors.labels[i],
                     15.,
                     FG,

@@ -241,6 +241,23 @@ impl Selection {
                 .iter()
                 .any(|name| self.board.eq_ignore_ascii_case(name))
     }
+    pub(crate) fn saved_headers(&self) -> crate::identify::SavedHeaders {
+        let mut saved = crate::identify::SavedHeaders::default();
+        if self.paired_cpu().is_some() {
+            for (i, name) in [
+                FAN,
+                "IT8696E / SYS_FAN1",
+                "IT8696E / SYS_FAN2",
+                "IT8696E / SYS_FAN3",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                saved.selected[i] = self.members.iter().any(|m| m.hardware.is(name));
+            }
+        }
+        saved
+    }
     pub(super) fn paired_cpu(&self) -> Option<usize> {
         if self.paired_board() {
             self.members.iter().position(|m| m.hardware.is(FAN))
@@ -324,7 +341,21 @@ pub(crate) fn for_worker() -> Result<Selection> {
     {
         return Err(MISMATCH.into());
     }
-    let Plan::Fans(p) = Plan::read(&dir)? else {
+    checked_selection(&dir)
+}
+
+// A signed interactive copy can consult a matching protected snapshot
+// as one clue. Only for_worker can authorize automatic control.
+pub(crate) fn saved_headers() -> Result<crate::identify::SavedHeaders> {
+    let dir = root()?;
+    if !dir.join("resume.json").is_file() || !sync::verified_release() || !super::our_task(&dir)? {
+        return Err(MISMATCH.into());
+    }
+    Ok(checked_selection(&dir)?.saved_headers())
+}
+
+fn checked_selection(dir: &Path) -> Result<Selection> {
+    let Plan::Fans(p) = Plan::read(dir)? else {
         return Err(MISMATCH.into());
     };
     p.check(&crate::machine())?;

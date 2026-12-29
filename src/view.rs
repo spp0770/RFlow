@@ -382,6 +382,9 @@ impl View<'_> {
         }
         let reason = match a.fan.map(|i| &s.fans[i]) {
             Some(f) if !f.writable() => &f.reason,
+            Some(f) if a.hub.live.risks.waiting(&f.name) => {
+                "High or steady speed. Let the PC idle during preview so RFlow can check again."
+            }
             _ if count == crate::worker::MAX_FANS => {
                 "Eight fans selected. Clear a checkmark to choose a different fan."
             }
