@@ -11,6 +11,12 @@ pub fn inside([x, y, w, h]: Box2, [u, v]: Pos) -> bool {
     x <= u && u <= x + w && y <= v && v <= y + h
 }
 
+enum Face {
+    Body,
+    Bold,
+    Display,
+}
+
 pub struct Canvas(pub Context);
 impl Canvas {
     fn color(&self, n: u32) {
@@ -61,6 +67,35 @@ impl Canvas {
         self.path(points);
         let _ = self.0.stroke();
     }
+    pub fn poly(&self, points: &[Pos], color: u32) {
+        if points.len() >= 3 {
+            self.color(color);
+            self.path(points);
+            let _ = self.0.fill();
+        }
+    }
+    pub fn mesh(&self, b: Box2, color: u32) {
+        let [x, y, w, h] = b.map(f64::from);
+        if w < 2. || h < 2. {
+            return;
+        }
+        // A 2 px butt-capped dash draws each square in a single stroke.
+        let c = &self.0;
+        let _ = c.save();
+        self.color(color);
+        c.set_line_width(2.);
+        c.set_line_cap(cairo::LineCap::Butt);
+        c.set_dash(&[2., 5.], 0.);
+        let end = x + ((w - 2.) / 7.).floor() * 7. + 2.;
+        let mut row = y + 1.;
+        while row <= y + h - 1. {
+            c.move_to(x, row);
+            c.line_to(end, row);
+            row += 7.;
+        }
+        let _ = c.stroke();
+        let _ = c.restore();
+    }
     pub fn area(&self, points: &[Pos], top: f32, bottom: f32) {
         self.area_tint(points, top, bottom, 0xff97efbc);
     }
@@ -77,7 +112,14 @@ impl Canvas {
         self.path(points);
         let _ = self.0.fill();
     }
+    pub fn head(&self, b: Box2, label: &str, size: f32, color: u32, align: i32) {
+        self.label(b, label, size, color, Face::Display, align);
+    }
     pub fn text(&self, b: Box2, s: &str, size: f32, n: u32, bold: bool, align: i32) {
+        let face = if bold { Face::Bold } else { Face::Body };
+        self.label(b, s, size, n, face, align);
+    }
+    fn label(&self, b: Box2, s: &str, size: f32, n: u32, face: Face, align: i32) {
         let [x, y, w, h] = b.map(f64::from);
         if s.is_empty() || w <= 0. || h <= 0. {
             return;
@@ -87,15 +129,12 @@ impl Canvas {
         c.rectangle(x, y, w, h);
         c.clip();
         self.color(n);
-        c.select_font_face(
-            "sans-serif",
-            FontSlant::Normal,
-            if bold {
-                FontWeight::Bold
-            } else {
-                FontWeight::Normal
-            },
-        );
+        let (family, weight) = match face {
+            Face::Body => ("sans-serif", FontWeight::Normal),
+            Face::Bold => ("Arial", FontWeight::Bold),
+            Face::Display => ("DejaVu Sans", FontWeight::Bold),
+        };
+        c.select_font_face(family, FontSlant::Normal, weight);
         let mut size = f64::from(size) * 0.94;
         c.set_font_size(size);
         let width = |s: &str| c.text_extents(s).map_or(0., |e| e.x_advance());

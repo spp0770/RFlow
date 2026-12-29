@@ -12,7 +12,7 @@ pub const HEIGHT: f32 = 754.;
 // Dashboard, live sensors and read-only previews. Once verified, the
 // controller has its own deadline and never waits on the UI.
 pub const REFRESH_MS: u32 = 1000;
-pub const PLOT: Box2 = [108., 293., 517., 250.];
+pub const PLOT: Box2 = [99., 294., 533., 249.];
 pub const SLIDER_X: f32 = 710.;
 pub const SLIDER_W: f32 = 266.;
 

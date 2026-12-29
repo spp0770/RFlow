@@ -164,18 +164,18 @@ impl State {
     #[cfg(test)]
     pub fn installed_for_test(&mut self) {
         self.update = None;
-        self.installed = Some((PathBuf::new(), [0, 11, 1]));
-        self.message = "RFlow v0.11.1 is installed.".into();
+        self.installed = Some((PathBuf::new(), [0, 11, 3]));
+        self.message = "RFlow v0.11.3 is installed.".into();
     }
 
     #[cfg(test)]
     pub fn offer_for_test(&mut self) {
         self.update = Some(Update {
-            version: [0, 11, 1],
+            version: [0, 11, 3],
             preview: true,
             source: Source::GitHub(Some([0; 32])),
         });
-        self.message = "RFlow v0.11.1 preview is available.".into();
+        self.message = "RFlow v0.11.3 preview is available.".into();
     }
 
     pub fn poll(&mut self) -> bool {

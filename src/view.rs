@@ -9,20 +9,21 @@ use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
 mod dashboard;
 mod editor;
+mod graphics;
 #[cfg(windows)]
 mod sensor_access;
 mod welcome;
 
 const BG: u32 = 0xff101119;
 const PANEL: u32 = 0xff1a1c28;
-const EDGE: u32 = 0xff282b3c;
-const LINE: u32 = 0xff303349;
-const LIT: u32 = 0xff363a51;
+const EDGE: u32 = 0xff292e40;
+const LINE: u32 = 0xff363d51;
+const LIT: u32 = 0xff414c64;
 const FG: u32 = 0xfff1f3fc;
 const DIM: u32 = 0xffb5bad1;
 const FAINT: u32 = 0xff9399b6;
 const MINT: u32 = 0xff97efbc;
-const DEEP: u32 = 0xff1d3b35;
+const DEEP: u32 = 0xff1b3d39;
 const BLUE: u32 = 0xffaba8ff;
 const GOLD: u32 = 0xffffbe80;
 const ALERT: u32 = 0xffff948f;
@@ -60,8 +61,9 @@ struct View<'a> {
 
 impl View<'_> {
     fn panel(&self, [x, y, w, h]: Box2) {
-        self.c.rect([x, y, w, h], 16., EDGE);
-        self.c.rect([x + 1., y + 1., w - 2., h - 2.], 15., PANEL);
+        self.c.cut([x, y, w, h], 22., LIT);
+        self.c.cut([x + 1., y + 1., w - 2., h - 2.], 21.5, PANEL);
+        self.c.rect([x, y, (w * 0.22).min(106.), 4.], 0., MINT);
     }
     fn button(&mut self, b: Box2, label: &str, act: Action, color: u32) {
         let c = self.c;
@@ -74,8 +76,24 @@ impl View<'_> {
             DEEP => (if hover { 0xff295346 } else { DEEP }, MINT),
             _ => (if hover { LIT } else { EDGE }, FG),
         };
-        c.rect(b, 9., bg);
-        c.text(b, label, 14., fg, true, CENTER);
+        c.cut(b, 9., bg);
+        if matches!(label, "‹" | "›") {
+            let s = if label == "‹" { -1. } else { 1. };
+            let [x, y, w, h] = b;
+            let (u, v) = (x + w / 2., y + h / 2.);
+            c.poly(
+                &[
+                    [u - s * 4., v - 6.],
+                    [u + s * 3., v - 6.],
+                    [u + s * 7., v],
+                    [u + s * 3., v + 6.],
+                    [u - s * 4., v + 6.],
+                ],
+                fg,
+            );
+        } else {
+            c.text(b, label, 14., fg, true, CENTER);
+        }
         if enabled {
             self.zones.push((b, act));
         }
@@ -107,81 +125,122 @@ impl View<'_> {
         );
     }
     fn choice(&mut self, b: Box2, text: &str, action: Action, on: bool) {
-        if on || action != Nothing && self.a.hover == action {
-            self.c.rect(b, 8., if on { DEEP } else { EDGE });
-        }
+        let (bg, ink) = if on {
+            (MINT, BG)
+        } else if action == Nothing {
+            (PANEL, FAINT)
+        } else if self.a.hover == action {
+            (LIT, FG)
+        } else {
+            (EDGE, FG)
+        };
+        self.c.tab(b, bg);
         self.c
-            .text(b, text, 15., if on { MINT } else { DIM }, true, CENTER);
+            .text(b, &text.to_ascii_uppercase(), 14., ink, true, CENTER);
         if action != Nothing {
             self.zones.push((b, action))
         }
     }
     fn restore_button(&mut self) {
-        self.button([588., 18., 145., 38.], "Restore & stop", Disconnect, ALERT);
+        self.button([831., 22., 177., 38.], "Restore & stop", Disconnect, ALERT);
     }
 
     fn header(&mut self) {
         let (a, c) = (self.a, self.c);
         c.clear(BG);
-        c.logo(49., 37., 19., MINT);
-        c.text([76., 15., 89., 43.], "RFlow", 25., FG, true, LEFT);
-        c.rect([0., 75., WIDTH, 1.], 0., EDGE);
-        for (tab, name, x, w) in [
-            (Tab::Curves, "Fan curve", 181., 124.),
-            (Tab::Live, "Sensors", 308., 113.),
-        ] {
-            let action = Go(Nav::Tab(tab));
-            let b = [x, 16., w, 42.];
-            let on = a.hub.tab == tab;
-            if a.hover == action {
-                c.rect(b, 10., PANEL);
-            }
-            c.text(b, name, 16., if on { FG } else { DIM }, true, CENTER);
-            if on {
-                c.rect([x + 23., 72., w - 46., 4.], 2., MINT);
-            }
-            self.zones.push((b, action));
-        }
+        c.kicker([32., 11., 230., 17.], "RFLOW", MINT);
+        c.pointer([32., 36.], 25., MINT);
+        c.head(
+            [53., 23., 307., 48.],
+            match a.hub.tab {
+                Tab::Curves => "FAN CURVE",
+                Tab::Live => "SENSORS",
+            },
+            34.,
+            FG,
+            LEFT,
+        );
         #[cfg(windows)]
-        if a.startup.retry_pending() {
+        let retry = a.startup.retry_pending();
+        #[cfg(not(windows))]
+        let retry = false;
+        let active = a.active();
+        c.flow([319., 10., if active || retry { 334. } else { 478. }, 53.]);
+        let (mode, ink) = if retry {
+            ("PAUSED", GOLD)
+        } else if active {
+            ("CONTROL ACTIVE", MINT)
+        } else if a.link.is_some() {
+            ("PREVIEW", BLUE)
+        } else {
+            ("MONITORING", DIM)
+        };
+        let x = if active || retry { 660. } else { 848. };
+        c.text([x, 15., 160., 26.], mode, 14., ink, true, RIGHT);
+        if retry {
+            self.button([831., 22., 177., 38.], "Cancel retry", Disconnect, EDGE);
+        } else {
+            if active {
+                self.restore_button();
+            }
+            let b = [x + 56., 40., 104., 25.];
             c.text(
-                [445., 18., 375., 38.],
-                "Waiting to resume saved fans…",
-                15.,
-                DIM,
+                b,
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                14.,
+                if a.hover == Updates { MINT } else { FAINT },
                 true,
                 RIGHT,
             );
-            self.button([834., 19., 174., 36.], "Cancel retry", Disconnect, EDGE);
-            return;
+            self.zones.push((b, Updates));
         }
-        if a.active() {
-            self.restore_button();
-        }
-        let version = [750., 19., 78., 36.];
-        self.c.text(
-            version,
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            14.,
-            if a.hover == Updates { MINT } else { FAINT },
-            false,
-            CENTER,
-        );
-        self.zones.push((version, Updates));
-        let (label, action, color) = if a.updates.installing() {
-            ("Updating…", Updates, DEEP)
+        c.rect([32., 73., 976., 2.], 0., DIM);
+        let (label, update, highlighted) = if a.updates.installing() {
+            ("UPDATING…", Updates, true)
         } else if a.updates.installed() {
-            ("Update installed", Updates, DEEP)
+            ("UPDATE INSTALLED", Updates, true)
         } else if a.updates.busy() {
-            ("Checking…", Updates, EDGE)
+            ("CHECKING…", Updates, false)
         } else if a.updates.failed() {
-            ("Review update", Updates, EDGE)
+            ("REVIEW UPDATE", Updates, false)
         } else if a.updates.available() {
-            ("Update available", Updates, DEEP)
+            ("UPDATE AVAILABLE", Updates, true)
         } else {
-            ("Check for updates", CheckUpdates, EDGE)
+            ("CHECK FOR UPDATES", CheckUpdates, false)
         };
-        self.button([834., 19., 174., 36.], label, action, color);
+        let setup = if a.guide_available() {
+            Guide(crate::guide::Command::Open)
+        } else {
+            Nothing
+        };
+        for (x, w, name, action) in [
+            (32., 237., "FAN CURVE", Go(Nav::Tab(Tab::Curves))),
+            (275., 218., "SENSORS", Go(Nav::Tab(Tab::Live))),
+            (499., 224., "SETUP GUIDE", setup),
+            (729., 279., label, if retry { Nothing } else { update }),
+        ] {
+            let b = [x, 82., w, 40.];
+            let on = action == Go(Nav::Tab(a.hub.tab));
+            let (fill, ink) = if on {
+                (MINT, BG)
+            } else if action == Nothing {
+                (PANEL, FAINT)
+            } else if action == a.hover {
+                (LIT, FG)
+            } else if action == Updates && highlighted {
+                (DEEP, MINT)
+            } else {
+                (EDGE, FG)
+            };
+            c.tab(b, fill);
+            c.text([x + 11., 81., w - 29., 40.], name, 18., ink, true, LEFT);
+            if on {
+                c.pointer([x + w - 26., 96.], 14., BG);
+            }
+            if action != Nothing {
+                self.zones.push((b, action));
+            }
+        }
     }
 
     fn devices(&mut self) {
@@ -192,14 +251,7 @@ impl View<'_> {
         if let Some(scan) = &a.scan
             && let Some(id) = a.groups.menu
         {
-            c.text(
-                [164., 103., 702., 42.],
-                "Choose a curve",
-                23.,
-                FG,
-                true,
-                LEFT,
-            );
+            c.head([161., 103., 702., 42.], "CHOOSE A CURVE", 24., FG, LEFT);
             c.text(
                 [164., 151., 705., 31.],
                 &scan.fans[id].name,
@@ -231,9 +283,8 @@ impl View<'_> {
                     }
                     None => "Unused".to_string(),
                 };
-                c.rect(
+                c.tab(
                     b,
-                    10.,
                     if on {
                         DEEP
                     } else if a.hover == Assign(k) {
@@ -256,7 +307,7 @@ impl View<'_> {
             self.button([163., 608., 108., 38.], "Back", Cancel, EDGE);
             return;
         }
-        c.text([164., 103., 540., 42.], "Choose fans", 23., FG, true, LEFT);
+        c.head([161., 103., 540., 42.], "CHOOSE FANS", 24., FG, LEFT);
         self.button([163., 608., 108., 38.], "Cancel", Cancel, EDGE);
         let Some(s) = a.scan.as_ref().filter(|s| s.ready) else {
             c.text(
@@ -322,7 +373,8 @@ impl View<'_> {
             } else {
                 EDGE
             };
-            c.rect(b, 8., bg);
+            c.cut([163., y, 562., 44.], 10., bg);
+            c.tab([731., y, 146., 44.], if on { DEEP } else { bg });
             let col = if on {
                 MINT
             } else if f.writable() {
@@ -330,11 +382,11 @@ impl View<'_> {
             } else {
                 FAINT
             };
-            c.rect([178., y + 13., 18., 18.], 5., col);
+            c.rect([178., y + 13., 18., 18.], 0., col);
             if on {
                 c.line(&[[182., y + 22.], [185., y + 25.], [192., y + 18.]], 2., BG)
             } else {
-                c.rect([179.5, y + 14.5, 15., 15.], 3.5, bg)
+                c.rect([179.5, y + 14.5, 15., 15.], 0., bg)
             }
             c.text(
                 [211., y, 397., 44.],
@@ -362,10 +414,10 @@ impl View<'_> {
                 && f.writable()
             {
                 self.button(
-                    [740., y + 5., 128., 34.],
+                    [731., y, 146., 44.],
                     &format!("Curve {}   ›", slot + 1),
                     GroupMenu(j),
-                    EDGE,
+                    MINT,
                 );
             } else {
                 let (label, col) = if !f.writable() {
@@ -454,12 +506,11 @@ impl View<'_> {
         let b = [149., 56. + shift, 742., 642. - 2. * shift];
         self.panel(b);
         self.zones.push((b, Nothing));
-        c.text(
-            [179., 77. + shift, 660., 41.],
-            "Enable fan control?",
+        c.head(
+            [176., 77. + shift, 660., 41.],
+            "ENABLE FAN CONTROL?",
             24.,
             FG,
-            true,
             LEFT,
         );
         c.text(
@@ -527,15 +578,8 @@ impl View<'_> {
         let panel = [196., 237., 648., 270.];
         self.panel(panel);
         self.zones.push((panel, Nothing));
-        c.logo(246., 284., 18., MINT);
-        c.text(
-            [278., 262., 280., 43.],
-            "RFlow updates",
-            23.,
-            FG,
-            true,
-            LEFT,
-        );
+        c.rotor([246., 284.], 19., MINT);
+        c.head([274., 262., 320., 43.], "RFLOW UPDATES", 23., FG, LEFT);
         c.text(
             [610., 262., 202., 43.],
             concat!("Running v", env!("CARGO_PKG_VERSION")),
@@ -686,15 +730,30 @@ impl View<'_> {
         let (a, c) = (self.a, self.c);
         self.zones.push(([0., 0., WIDTH, HEIGHT], Cancel));
         if a.modal == Modal::Headers {
-            self.panel([206., 145., 176., 176.]);
-            self.zones.push(([206., 145., 176., 176.], Nothing));
+            self.panel([32., 184., 201., 178.]);
+            self.zones.push(([32., 184., 201., 178.], Nothing));
             for (i, name) in CHANNELS.iter().enumerate() {
-                let b = [213., 152. + 41. * i as f32, 162., 39.];
+                let b = [39., 191. + 41. * i as f32, 187., 39.];
                 let on = a.profiles.selected == i;
-                if on || a.hover == Channel(i) {
-                    c.rect(b, 6., if on { DEEP } else { LIT });
-                }
-                c.text(b, name, 14., if on { MINT } else { FG }, true, CENTER);
+                c.cut(
+                    b,
+                    8.,
+                    if on {
+                        MINT
+                    } else if a.hover == Channel(i) {
+                        LIT
+                    } else {
+                        EDGE
+                    },
+                );
+                c.text(
+                    b,
+                    &name.to_ascii_uppercase(),
+                    14.,
+                    if on { BG } else { FG },
+                    true,
+                    CENTER,
+                );
                 self.zones.push((b, Channel(i)));
             }
             return;
@@ -719,7 +778,13 @@ impl View<'_> {
             Modal::Arm => "Enable fan control?",
             _ => "RFlow needs your attention",
         };
-        c.text([244., 183., 540., 42.], title, 24., FG, true, LEFT);
+        c.head(
+            [241., 183., 557., 42.],
+            &title.to_ascii_uppercase(),
+            23.,
+            FG,
+            LEFT,
+        );
         let row = |i: f32, label: &str, value: &str, col| {
             let y = 257. + i * 37.;
             c.text([244., y, 167., 31.], label, 14., FAINT, false, LEFT);

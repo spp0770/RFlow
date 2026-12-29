@@ -22,14 +22,16 @@ impl View<'_> {
         self.guide_intro(
             if origin == Origin::Guide && a.guide.first_run() {
                 "Welcome to RFlow"
-            } else {
+            } else if origin == Origin::Guide {
                 "Sensor access"
+            } else {
+                "Check your hardware"
             },
             "PawnIO is an optional driver for supported sensors and motherboard fans.",
         );
 
         // Keep the current state separate from actions and permission prompts.
-        self.panel([152., 224., 736., 108.]);
+        c.kicker([32., 198., 590., 19.], "SYSTEM STATUS", DIM);
         let version = match m.probe {
             Probe::Missing => "Not detected".into(),
             _ if m.driver == "Detected" || m.driver.is_empty() => "Detected".into(),
@@ -54,20 +56,42 @@ impl View<'_> {
             )
         };
         for (i, (label, value, ok)) in [
-            ("PawnIO", version.as_str(), m.probe != Probe::Missing),
-            ("Windows", permission, !needs_admin),
-            ("Readings", reading.as_str(), !limited && live.ready()),
+            ("PAWNIO", version.as_str(), m.probe != Probe::Missing),
+            ("WINDOWS", permission, !needs_admin),
+            ("READINGS", reading.as_str(), !limited && live.ready()),
         ]
         .into_iter()
         .enumerate()
         {
-            let x = 174. + i as f32 * 244.;
-            if i > 0 {
-                c.rect([x - 21., 247., 1., 62.], 0., LINE);
-            }
-            c.text([x, 242., 208., 30.], label, 15., DIM, false, LEFT);
-            c.dot([x + 8., 292.], 4., if ok { MINT } else { GOLD });
-            c.text([x + 19., 274., 190., 34.], value, 17., FG, true, LEFT);
+            let y = 224. + i as f32 * 46.;
+            let color = if ok { MINT } else { GOLD };
+            c.cut([32., y, 222., 38.], 10., EDGE);
+            c.tab([262., y, 360., 38.], PANEL);
+            c.head([48., y, 190., 38.], label, 16., FG, LEFT);
+            c.rect([281., y + 15., 8., 8.], 0., color);
+            c.text([299., y, 308., 38.], value, 16., color, true, LEFT);
+        }
+        self.diagram("FAN SPEED  /  TEMPERATURE");
+        // A fan and a thermometer represent the two types of readings.
+        // No driver calls or sensor samples are needed to draw the symbol.
+        c.cut([684., 277., 188., 188.], 24., DIM);
+        c.cut([690., 283., 176., 176.], 21., EDGE);
+        for p in [[702., 295.], [702., 447.], [854., 447.]] {
+            c.dot(p, 5., DIM);
+        }
+        c.dot([778., 371.], 83., MINT);
+        c.rotor([778., 371.], 76., MINT);
+        for (r, color) in [(23., FG), (17., BG)] {
+            c.dot([930., 298.], r, color);
+            c.rect([930. - r, 298., 2. * r, 128.], 0., color);
+            c.dot([930., 431.], r + 12., color);
+        }
+        c.rect([923., 345., 14., 86.], 0., GOLD);
+        c.dot([930., 345.], 7., GOLD);
+        c.dot([930., 431.], 19., GOLD);
+        for i in 0..7 {
+            let w = if i % 2 == 0 { 20. } else { 11. };
+            c.rect([963., 297. + i as f32 * 15., w, 4.], 0., FG);
         }
 
         let (title, first, second) = if s.restart {
@@ -119,21 +143,21 @@ impl View<'_> {
                 "RFlow only controls a fan after you connect it and confirm.",
             )
         };
-        c.text([150., 363., 740., 40.], title, 23., FG, true, LEFT);
-        c.text([151., 418., 738., 28.], first, 17., DIM, false, LEFT);
-        c.text([151., 447., 738., 28.], second, 17., DIM, false, LEFT);
+        c.head([30., 371., 597., 40.], &title.to_uppercase(), 20., FG, LEFT);
+        c.text([32., 417., 604., 28.], first, 16., DIM, false, LEFT);
+        c.text([32., 446., 604., 28.], second, 16., DIM, false, LEFT);
 
         let cancelable = s.cancelable();
         if cancelable {
             self.button(
-                [152., 510., 260., 46.],
+                [32., 501., 272., 46.],
                 "Cancel download",
                 Access(Request::Cancel),
                 EDGE,
             );
         } else if let Some(cmd) = request {
             self.button(
-                [152., 510., 260., 46.],
+                [32., 501., 272., 46.],
                 if installing {
                     "Install PawnIO"
                 } else {
@@ -144,12 +168,12 @@ impl View<'_> {
             );
         }
         let x = if request.is_some() || cancelable {
-            426.
+            316.
         } else {
-            152.
+            32.
         };
         self.button(
-            [x, 510., 180., 46.],
+            [x, 501., 272., 46.],
             "Check again",
             if busy {
                 Nothing
@@ -175,7 +199,7 @@ impl View<'_> {
             ("", DIM)
         };
         if !message.is_empty() {
-            c.text([150., 572., 740., 45.], message, 15., color, true, LEFT);
+            c.text([32., 566., 976., 45.], message, 15., color, true, LEFT);
         }
         let hint = if busy {
             "Please wait for setup to finish."
@@ -184,7 +208,7 @@ impl View<'_> {
         } else {
             "Press Enter to continue."
         };
-        c.text([150., 671., 480., 46.], hint, 14., DIM, false, LEFT);
+        c.text([32., 671., 630., 46.], hint, 14., DIM, false, LEFT);
         let dest = match origin {
             Origin::Guide if limited => "Continue with limited access",
             Origin::Guide => "Continue",
@@ -192,7 +216,7 @@ impl View<'_> {
             Origin::Live => "Open Sensors",
         };
         self.button(
-            [634., 671., 254., 46.],
+            [699., 671., 309., 46.],
             dest,
             if busy { Nothing } else { Guide(Command::Next) },
             if request.is_some() { EDGE } else { MINT },

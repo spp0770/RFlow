@@ -1,4 +1,4 @@
-//! First run and optional sensor setup share the same single-column canvas.
+//! Setup uses the same step rail and bottom controls on both platforms.
 use super::*;
 use crate::guide::{Answer, Command, Control, FINAL_STEP, Review};
 use crate::units::Unit;
@@ -26,27 +26,60 @@ impl View<'_> {
         };
         let total = FINAL_STEP + 1 + usize::from(has_setup);
         c.clear(BG);
-        c.logo(49., 44., 18., MINT);
-        c.text([75., 22., 106., 44.], "RFlow", 25., FG, true, LEFT);
+        c.kicker([32., 11., 230., 17.], "RFLOW", MINT);
+        c.pointer([32., 36.], 25., MINT);
+        c.head(
+            [53., 23., 361., 48.],
+            if shortcut {
+                "SENSOR ACCESS"
+            } else {
+                "SETUP GUIDE"
+            },
+            34.,
+            FG,
+            LEFT,
+        );
+        c.flow(if shortcut {
+            [430., 10., 423., 53.]
+        } else {
+            [346., 10., 381., 53.]
+        });
         if !shortcut {
             c.text(
-                [366., 14., 308., 29.],
-                &format!("Setup   ·   {} of {total}", step + 1),
+                [740., 24., 116., 38.],
+                &format!("STEP {} / {total}", step + 1),
                 14.,
                 DIM,
                 true,
-                CENTER,
+                RIGHT,
             );
-            let stride = 300. / total as f32;
-            for i in 0..total {
-                let x = 373. + i as f32 * stride;
-                c.rect(
-                    [x, 51., stride - 6., 5.],
-                    2.5,
-                    if i <= step { MINT } else { LIT },
+            let labels = ["ACCESS", "COOLING", "FANS", "PRESET", "REVIEW"];
+            let stride = 982. / total as f32;
+            for (i, label) in labels[labels.len() - total..].iter().enumerate() {
+                let x = 32. + i as f32 * stride;
+                let (bg, ink) = if i == step {
+                    (MINT, BG)
+                } else if i < step {
+                    (DEEP, MINT)
+                } else {
+                    (EDGE, DIM)
+                };
+                c.tab([x, 82., stride - 6., 40.], bg);
+                c.text(
+                    [x + 11., 81., stride - 35., 40.],
+                    label,
+                    18.,
+                    ink,
+                    true,
+                    LEFT,
                 );
+                if i == step {
+                    c.pointer([x + stride - 32., 96.], 14., BG);
+                }
             }
         }
+        c.rect([32., 73., 976., 2.], 0., DIM);
+        c.rect([32., 650., 976., 2.], 0., DIM);
         self.button(
             [880., 25., 128., 38.],
             if shortcut {
@@ -134,7 +167,7 @@ impl View<'_> {
             _ => self.review_fans(),
         }
         if step > 0 {
-            self.button([152., 671., 112., 46.], "Back", Guide(Command::Back), EDGE);
+            self.button([32., 671., 136., 46.], "Back", Guide(Command::Back), EDGE);
         }
         let hint = match g.step {
             1 => "Choose with 1–4 or ↑ ↓, then press Enter.",
@@ -142,7 +175,14 @@ impl View<'_> {
             FINAL_STEP => "You can return to setup from Sensors.",
             _ => "Choose with 1–3 or ↑ ↓, then press Enter.",
         };
-        c.text([268., 671., 400., 46.], hint, 14., DIM, false, CENTER);
+        c.text(
+            [if step > 0 { 192. } else { 32. }, 671., 500., 46.],
+            hint,
+            14.,
+            DIM,
+            false,
+            LEFT,
+        );
         let (label, action) = match g.step {
             FINAL_STEP if g.can_advance() => ("Finish without control", Guide(Command::Next)),
             FINAL_STEP => (
@@ -163,138 +203,231 @@ impl View<'_> {
                 },
             ),
         };
-        self.button([684., 671., 204., 46.], label, action, MINT);
+        self.button([746., 671., 262., 46.], label, action, MINT);
     }
 
     pub(super) fn guide_intro(&self, title: &str, subtitle: &str) {
         self.c
-            .text([148., 108., 744., 54.], title, 32., FG, true, LEFT);
+            .head([29., 131., 980., 40.], &title.to_uppercase(), 27., FG, LEFT);
         self.c
-            .text([150., 164., 740., 32.], subtitle, 17., DIM, false, LEFT);
+            .text([32., 169., 976., 25.], subtitle, 17., DIM, false, LEFT);
     }
 
     fn choices(&mut self, items: &[(&str, &str)]) {
         let c = self.c;
+        let g = &self.a.guide;
+        let selected = g.selection();
+        let stride = 300. / items.len() as f32;
+        c.kicker(
+            [32., 198., 570., 19.],
+            ["COOLING TYPE", "FAN CONTROL", "SPEED PRESET"][g.step],
+            DIM,
+        );
         for (i, (title, caption)) in items.iter().enumerate() {
-            let short = items.len() == 4;
-            let h = if short { 74. } else { 88. };
-            let y = if short {
-                209. + 84. * i as f32
-            } else {
-                228. + 102. * i as f32
-            };
-            let rect = [152., y, 736., h];
+            let h = stride - 7.;
+            let y = 224. + stride * i as f32;
             let act = Guide(Command::Pick(i));
-            let on = self.a.guide.selection() == Some(i);
+            let on = selected == Some(i);
             let hover = self.a.hover == act;
-            let bg = if on {
-                DEEP
+            let (bg, ink, faint) = if on {
+                (MINT, BG, BG)
             } else if hover {
-                EDGE
+                (LIT, MINT, FG)
             } else {
-                PANEL
+                (EDGE, FG, DIM)
             };
-            let border = if on {
-                MINT
-            } else if hover {
-                FAINT
-            } else {
-                LINE
-            };
-            c.rect(rect, 14., border);
-            c.rect([153., y + 1., 734., h - 2.], 13., bg);
             let cy = y + h / 2.;
-            let x = if self.a.guide.step == 0 {
-                if i < 2 {
-                    self.cooler_icon(cy, i == 0);
+            let key = [32., y, 53., h];
+            c.cut(
+                key,
+                9.,
+                if on {
+                    FG
+                } else if hover {
+                    MINT
                 } else {
-                    c.text([194., cy - 25., 48., 48.], "?", 28., BLUE, true, CENTER);
-                }
-                284.
-            } else if self.a.guide.step == 2 {
-                let color = [MINT, BLUE, GOLD][i];
-                let points = Curve::preset(i).points.map(|[temp, duty]| {
-                    [
-                        176. + (temp as f32 - 30.) * 1.35,
-                        cy + 18. - (duty - 40) as f32 * 0.6,
-                    ]
-                });
-                c.line(&points, 2.4, color);
-                for point in points {
-                    c.dot(point, 3., color);
-                }
-                if i == 1 {
-                    c.rect([384., cy - 29., 133., 25.], 7., MINT);
-                    c.text(
-                        [384., cy - 29., 133., 25.],
-                        "Recommended",
-                        13.,
-                        BG,
-                        true,
-                        CENTER,
-                    );
-                }
-                284.
-            } else {
-                177.
-            };
-            c.text(
-                [x, cy - 32., 816. - x, 31.],
-                title,
+                    LINE
+                },
+            );
+            c.head(
+                key,
+                ["1", "2", "3", "4"][i],
+                22.,
+                if on || hover { BG } else { DIM },
+                CENTER,
+            );
+            c.tab([91., y, 531., h], bg);
+            c.head(
+                [107., cy - 28., 370., 32.],
+                &title.to_uppercase(),
                 18.,
-                if on { MINT } else { FG },
-                true,
+                ink,
                 LEFT,
             );
-            c.text(
-                [x, cy, 816. - x, 27.],
-                caption,
-                15.,
-                if on { FG } else { DIM },
-                false,
-                LEFT,
-            );
-            c.dot([848., cy], 11., if on { MINT } else { FAINT });
-            if on {
-                c.line(&[[843., cy], [847., cy + 4.], [854., cy - 4.]], 2., BG);
-            } else {
-                c.dot([848., cy], 9.5, bg);
+            c.text([108., cy + 2., 486., 25.], caption, 15., faint, false, LEFT);
+            if g.step == 2 && i == 1 {
+                c.kicker(
+                    [246., cy - 21., 200., 20.],
+                    "RECOMMENDED",
+                    if on { BG } else { MINT },
+                );
             }
-            self.zones.push((rect, act));
+            if on {
+                c.line(&[[582., cy], [588., cy + 6.], [601., cy - 8.]], 3.5, BG);
+            }
+            self.zones.push(([32., y, 590., h], act));
+        }
+
+        // Hovering previews a diagram without changing the saved answer.
+        let preview = match self.a.hover {
+            Guide(Command::Pick(i)) if i < items.len() => Some(i),
+            _ => selected,
+        };
+        match g.step {
+            0 => self.cooler_diagram(preview == Some(1)),
+            1 => self.hardware_diagram(preview),
+            _ => self.preset_diagram(preview.unwrap_or(g.preset)),
         }
     }
 
-    // Tubes and a radiator, or a stack of fins. No external icon assets.
-    fn cooler_icon(&self, y: f32, liquid: bool) {
+    pub(super) fn diagram(&self, label: &str) {
         let c = self.c;
-        if liquid {
-            for offset in [0., 7.] {
+        c.kicker([652., 198., 356., 19.], label, DIM);
+        let b = [652., 224., 356., 293.];
+        c.mesh(b, LINE);
+        c.frame(b, FAINT);
+    }
+
+    // Built from native primitives. The pump and its two hoses distinguish the
+    // water cooler from the air cooler's fin stack without needing a photo.
+    fn cooler_diagram(&self, air: bool) {
+        let c = self.c;
+        if air {
+            self.diagram("AIR COOLER  /  EXAMPLE");
+            for i in 0..21 {
+                c.rect([710., 271. + i as f32 * 8., 240., 5.], 0., DIM);
+            }
+            for x in [744., 762., 898., 916.] {
+                let dx = if x < 830. { 25. } else { -25. };
                 c.line(
-                    &[
-                        [187. + offset, y + 4.],
-                        [187. + offset, y - 10. + offset],
-                        [195. + offset, y - 18. + offset],
-                        [226., y - 18. + offset],
-                    ],
-                    2.5,
-                    BLUE,
+                    &[[x, 259.], [x, 445.], [x + dx, 470.], [830., 470.]],
+                    7.,
+                    GOLD,
                 );
             }
-            c.rect([176., y + 1., 29., 23.], 5., FAINT);
-            c.dot([190.5, y + 12.5], 8., BG);
-            c.dot([190.5, y + 12.5], 4., BLUE);
-            c.rect([220., y - 25., 36., 50.], 5., FAINT);
-            for cy in [y - 11., y + 11.] {
-                c.dot([238., cy], 10.5, BG);
-                c.logo(238., cy, 9., BLUE);
-            }
+            c.cut([733., 255., 194., 194.], 20., EDGE);
+            self.rotor(830., 352., 91., MINT);
+            c.tab([775., 461., 110., 20.], FG);
         } else {
-            for row in 0..9 {
-                c.rect([185., y - 21. + row as f32 * 5., 66., 3.], 1., DIM);
+            self.diagram("WATER COOLER  /  EXAMPLE");
+            c.tab([687., 247., 273., 123.], DIM);
+            for i in 0..31 {
+                c.rect([700. + i as f32 * 8., 254., 4., 109.], 0., EDGE);
             }
-            c.rect([194., y - 24., 48., 48.], 5., FAINT);
-            c.dot([218., y], 22., BG);
-            c.logo(218., y, 19., MINT);
+            for x in [765., 882.] {
+                self.rotor(x, 309., 56., MINT);
+            }
+            for offset in [0., 22.] {
+                let path = [
+                    [936. + offset, 368. - offset],
+                    [936. + offset, 419. + offset],
+                    [914., 441. + offset],
+                    [839., 441. + offset],
+                ];
+                c.line(&path, 16., BG);
+                c.line(&path, 9., BLUE);
+            }
+            c.cut([747., 401., 96., 88.], 16., DIM);
+            c.dot([795., 445.], 37., BG);
+            c.dot([795., 445.], 28., BLUE);
+            c.dot([795., 445.], 20., BG);
+        }
+    }
+
+    fn rotor(&self, x: f32, y: f32, r: f32, ink: u32) {
+        let c = self.c;
+        c.dot([x, y], r, ink);
+        c.dot([x, y], r - 3., BG);
+        c.rotor([x, y], r * 0.88, ink);
+    }
+
+    fn hardware_diagram(&self, focus: Option<usize>) {
+        self.diagram("PROCESSOR  /  GRAPHICS CARD");
+        let c = self.c;
+        let cpu = if matches!(focus, Some(1 | 3)) {
+            FAINT
+        } else {
+            MINT
+        };
+        let gpu = if matches!(focus, Some(0 | 3)) {
+            FAINT
+        } else {
+            MINT
+        };
+        for i in 0..10 {
+            let t = i as f32 * 10.;
+            c.rect([776., 248. + t, 108., 4.], 0., cpu);
+            c.rect([783. + t, 241., 4., 108.], 0., cpu);
+        }
+        c.cut([781., 246., 98., 98.], 11., cpu);
+        c.cut([788., 253., 84., 84.], 8., BG);
+        c.head([788., 253., 84., 84.], "CPU", 24., cpu, CENTER);
+        c.rect([699., 365., 6., 122.], 0., gpu);
+        c.rect([685., 365., 20., 6.], 0., gpu);
+        c.rect([735., 469., 103., 11.], 0., GOLD);
+        c.cut([708., 370., 255., 99.], 20., gpu);
+        c.cut([713., 375., 245., 89.], 17., BG);
+        c.head([719., 388., 64., 62.], "GPU", 18., gpu, CENTER);
+        for x in [821., 910.] {
+            self.rotor(x, 419., 40., gpu);
+        }
+    }
+
+    fn preset_diagram(&self, preset: usize) {
+        self.diagram(
+            [
+                "QUIET  /  FAN SPEED",
+                "BALANCED  /  FAN SPEED",
+                "COOL  /  FAN SPEED",
+            ][preset],
+        );
+        let c = self.c;
+        let curve = Curve::preset(preset);
+        let mut points = [[0.; 2]; 8];
+        points[..6].copy_from_slice(&curve.points.map(|[temp, duty]| {
+            [
+                716. + (temp as f32 - 30.) * 4.5,
+                457. - (duty - 40) as f32 * 3.25,
+            ]
+        }));
+        for i in 0..=3 {
+            let y = 457. - i as f32 * 65.;
+            c.text(
+                [655., y - 14., 52., 28.],
+                &format!("{}%", 40 + i * 20),
+                13.,
+                DIM,
+                true,
+                RIGHT,
+            );
+            c.line(&[[716., y], [973., y]], 1., LIT);
+        }
+        for ([x, _], [t, _]) in points.iter().zip(curve.points) {
+            c.text(
+                [x - 24., 466., 48., 25.],
+                &format!("{t}°"),
+                13.,
+                DIM,
+                true,
+                CENTER,
+            );
+        }
+        points[6..].copy_from_slice(&[[973., 457.], [716., 457.]]);
+        c.area(&points, 262., 457.);
+        c.line(&points[..6], 3.5, MINT);
+        for &p in &points[..6] {
+            c.dot(p, 6., MINT);
+            c.dot(p, 3., BG);
         }
     }
 
@@ -325,9 +458,16 @@ impl View<'_> {
 
     fn guide_note(&self, heading: &str, body: &str, color: u32) {
         let c = self.c;
-        c.rect([152., 554., 4., 52.], 2., color);
-        c.text([174., 549., 714., 30.], heading, 16., FG, true, LEFT);
-        c.text([174., 580., 714., 29.], body, 15., DIM, false, LEFT);
+        c.tab([32., 553., 46., 55.], color);
+        c.head(
+            [32., 553., 46., 55.],
+            if color == GOLD { "!" } else { "i" },
+            26.,
+            BG,
+            CENTER,
+        );
+        c.text([94., 549., 914., 30.], heading, 16., FG, true, LEFT);
+        c.text([94., 580., 914., 29.], body, 15., DIM, false, LEFT);
     }
 
     fn review_fans(&mut self) {
@@ -345,23 +485,29 @@ impl View<'_> {
                     },
                     "RFlow will leave all fan speeds unchanged.",
                 );
-                self.panel([152., 227., 736., 234.]);
-                c.logo(207., 283., 25., if blocked { GOLD } else { MINT });
-                c.text(
-                    [254., 258., 600., 50.],
-                    &format!("{preset} preset"),
+                c.kicker([32., 198., 570., 19.], "YOUR PRESET", DIM);
+                c.tab([32., 224., 590., 67.], EDGE);
+                c.rotor([66., 257.], 21., if blocked { GOLD } else { MINT });
+                c.head(
+                    [100., 224., 470., 67.],
+                    &preset.to_ascii_uppercase(),
                     22.,
                     FG,
-                    true,
                     LEFT,
                 );
                 match &g.review {
                     Review::Unavailable(e) => {
+                        c.kicker([652., 198., 356., 19.], "CONTROL ON HOLD", GOLD);
+                        let frame = [652., 224., 356., 231.];
+                        c.mesh(frame, LINE);
+                        c.frame(frame, FAINT);
+                        c.poly(&[[830., 255.], [915., 396.], [745., 396.]], GOLD);
+                        c.head([772., 292., 116., 103.], "!", 73., BG, CENTER);
                         let mut words = e.split_whitespace().peekable();
-                        for i in 0..3 {
+                        for i in 0..5 {
                             let mut line = String::new();
                             while let Some(word) = words.peek() {
-                                if !line.is_empty() && line.len() + word.len() > 76 {
+                                if !line.is_empty() && line.len() + word.len() > 62 {
                                     break;
                                 }
                                 if !line.is_empty() {
@@ -369,25 +515,29 @@ impl View<'_> {
                                 }
                                 line.push_str(words.next().unwrap());
                             }
+                            if line.is_empty() {
+                                break;
+                            }
                             c.text(
-                                [184., 318. + i as f32 * 32., 674., 31.],
+                                [32., 312. + i as f32 * 32., 590., 31.],
                                 &line,
                                 16.,
-                                DIM,
+                                FG,
                                 false,
                                 LEFT,
                             );
                         }
                         self.button(
-                            [707., 474., 181., 43.],
+                            [652., 474., 356., 43.],
                             "Check again",
                             Guide(Command::Rescan),
                             EDGE,
                         );
                     }
                     _ => {
+                        self.preset_diagram(g.preset);
                         c.text(
-                            [184., 324., 672., 34.],
+                            [32., 320., 590., 34.],
                             "Your preset will be here when you return to setup.",
                             17.,
                             DIM,
@@ -395,7 +545,7 @@ impl View<'_> {
                             LEFT,
                         );
                         c.text(
-                            [184., 367., 672., 34.],
+                            [32., 362., 590., 34.],
                             "Open Sensors to see what’s running on your PC.",
                             17.,
                             DIM,
@@ -415,10 +565,12 @@ impl View<'_> {
                     "Checking your fans",
                     "Reading temperatures and speeds. Nothing has changed yet.",
                 );
-                self.panel([152., 230., 736., 155.]);
-                c.logo(209., 307., 24., MINT);
+                self.hardware_diagram(None);
+                c.kicker([32., 198., 590., 19.], "FAN DETECTION", DIM);
+                c.tab([32., 224., 590., 67.], EDGE);
+                c.rotor([66., 257.], 21., MINT);
                 c.text(
-                    [260., 279., 585., 54.],
+                    [100., 224., 470., 67.],
                     "Looking for supported fans…",
                     19.,
                     FG,
@@ -430,24 +582,23 @@ impl View<'_> {
                 self.guide_intro("Check your fans", &format!("{preset} will run for this session. Your saved curves and startup settings stay intact."));
                 let n = link.targets.len();
                 let row = if n > 5 { 34. } else { 48. };
-                let h = 54. + row * n as f32;
-                self.panel([152., 215., 736., h]);
-                for (b, label, align) in [
-                    ([174., 220., 399., 36.], "Fan", LEFT),
-                    ([592., 220., 133., 36.], "Temperature", RIGHT),
-                    ([735., 220., 130., 36.], "Speed", RIGHT),
+                for (b, label) in [
+                    ([32., 199., 526., 36.], "FAN"),
+                    ([566., 199., 216., 36.], "TEMPERATURE"),
+                    ([790., 199., 218., 36.], "SPEED"),
                 ] {
-                    c.text(b, label, 14., DIM, true, align);
+                    c.tab(b, LINE);
+                    c.head([b[0] + 14., b[1], b[2] - 28., b[3]], label, 14., FG, LEFT);
                 }
                 for (i, t) in link.targets.iter().enumerate() {
-                    let y = 257. + row * i as f32;
-                    c.rect([174., y, 691., 1.], 0., LINE);
-                    c.dot(
-                        [180., y + row / 2.],
-                        4.,
-                        if t.fan.gpu { BLUE } else { MINT },
-                    );
-                    c.text([196., y, 384., row], &t.fan.name, 15., FG, true, LEFT);
+                    let y = 242. + row * i as f32;
+                    let h = row - 5.;
+                    let ink = if t.fan.gpu { BLUE } else { MINT };
+                    c.cut([32., y, 526., h], 8., PANEL);
+                    c.cut([566., y, 216., h], 8., PANEL);
+                    c.cut([790., y, 218., h], 8., PANEL);
+                    c.rotor([59., y + h / 2.], 10., ink);
+                    c.text([80., y, 454., h], &t.fan.name, 16., FG, true, LEFT);
                     let temp = if link.reads == 0 {
                         "—".into()
                     } else {
@@ -458,62 +609,59 @@ impl View<'_> {
                     } else {
                         format!("{} RPM", t.sample.rpm)
                     };
-                    c.text([592., y, 133., row], &temp, 15., GOLD, false, RIGHT);
-                    c.text([735., y, 130., row], &speed, 15., FG, true, RIGHT);
+                    c.text([580., y, 180., h], &temp, 16., GOLD, true, LEFT);
+                    c.text([804., y, 180., h], &speed, 16., ink, true, LEFT);
                 }
-                let y = 215. + h + 20.;
-                c.text([153.,y,735.,29.],"Fans start at full speed, then follow the preset. Press Esc to restore automatic cooling.",15.,DIM,false,LEFT);
-                let b = [152., y + 38., 736., 55.];
+                let y = (262. + row * n as f32).max(446.);
+                c.text([32.,y,976.,29.],"Fans start at full speed, then follow the preset. Press Esc to restore automatic cooling.",15.,DIM,false,LEFT);
+                let b = [32., y + 38., 976., 60.];
                 let ready = g.review.ready();
                 let act = Guide(Command::Verify);
-                c.rect(
+                c.tab(
                     b,
-                    10.,
                     if g.verified {
-                        DEEP
+                        MINT
                     } else if ready && self.a.hover == act {
-                        EDGE
+                        LIT
                     } else {
-                        PANEL
+                        EDGE
                     },
                 );
                 if ready {
                     c.rect(
-                        [172., b[1] + 18., 19., 19.],
-                        4.,
-                        if g.verified { MINT } else { FAINT },
+                        [52., b[1] + 20., 20., 20.],
+                        0.,
+                        if g.verified { BG } else { FAINT },
                     );
                     if g.verified {
                         c.line(
-                            &[[176., b[1] + 27.], [180., b[1] + 31.], [187., b[1] + 23.]],
+                            &[[56., b[1] + 30.], [60., b[1] + 34.], [68., b[1] + 25.]],
                             2.,
-                            BG,
+                            MINT,
                         );
                     } else {
-                        c.rect([174., b[1] + 20., 15., 15.], 3., PANEL);
+                        c.rect([54., b[1] + 22., 16., 16.], 0., EDGE);
                     }
                     self.zones.push((b, act));
-                }
-                if ready {
                     c.text(
-                        [205., b[1] + 3., 671., 25.],
+                        [88., b[1] + 4., 880., 25.],
                         "I’ve checked the fans above.",
                         15.,
-                        if g.verified { MINT } else { FG },
+                        if g.verified { BG } else { FG },
                         true,
                         LEFT,
                     );
                     c.text(
-                        [205., b[1] + 26., 671., 25.],
+                        [88., b[1] + 28., 880., 25.],
                         "They can run at 40%. None is a pump or controlled by another app.",
                         14.,
-                        DIM,
+                        if g.verified { BG } else { DIM },
                         false,
                         LEFT,
                     );
                 } else {
                     c.text(
-                        [174., b[1], 671., 55.],
+                        [52., b[1], 916., 60.],
                         if link.speed_hold() {
                             "Speeds are high and steady. Let the PC idle while RFlow checks again."
                         } else {

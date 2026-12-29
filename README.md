@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.2. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -70,13 +70,13 @@ Open **RFlow.exe** on Windows or **./rflow** on Linux. On Windows, setup starts 
 
 If you choose **I’m not sure** for fan control, you can finish without changing fan speeds. Setup requires a clearly identified CPU_FAN. For water or unknown cooling, it also checks for a separate, fast, read-only pump signal. A speed pattern cannot prove wiring. Setup lists supported spinning graphics fans only. When a requested fan type is unavailable, choose **Check again**, go back, or finish without control.
 
-Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow to go back. On the final review, **Space** toggles the safety check and **Enter** enables control only after that check. **Skip guide** exits without enabling control. To revisit setup, stop or disconnect the current selection and choose **Sensors → Setup guide**.
+Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow to go back. On the final review, **Space** toggles the safety check and **Enter** enables control only after that check. **Skip guide** exits without enabling control. To revisit setup, stop or disconnect the current selection and choose **Setup guide** in the top menu.
 
 The first normal launch of a major or minor release opens setup, even if an older release saved answers. Cooling answers are stored in `guide.json`. The `guide-seen-<major>.<minor>.json` file beside `profiles.json` remembers the fan selection and preset for that release line. Reopening setup always requires a fresh review to enable control. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
 
 ## Fan curve
 
-**Fan curve** opens by default. You can edit and save a profile before connecting a fan.
+**Fan curve** opens by default. You can edit and save a profile before connecting a fan. The top menu highlights the current screen in mint. The status at the upper right shows whether RFlow is monitoring, previewing a curve or controlling fans.
 
 1. Choose one of four profiles and start with **Quiet**, **Balanced** or **Cool**. Drag a green point up for more speed or down for less. Use **Tab** and the arrow keys to fine-tune.
 2. Use **Smoothing** to keep a brief temperature spike from causing a sudden burst of fan noise. Adjust how quickly the fan speeds up and how long it waits before slowing down.
@@ -201,7 +201,7 @@ On Windows, board and graphics discovery can still work when CPU temperature is 
 
 On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, watchdog and hardware worker are Rust. The default build uses the installed drivers directly. It needs no .NET runtime, PowerShell setup, extra monitoring application or background RFlow service. Recent releases carry RFlow’s own update signature. They have no Windows Authenticode certificate, so Windows may show an unknown publisher.
 
-1. Extract the ZIP into a trusted folder and open RFlow. **Sensor access** checks the [PawnIO driver](https://pawnio.eu/), the current app permissions and whether RFlow can open the device. You can continue with limited readings. If you finished the guide in an earlier build, use **Sensors → Sensor access** when readings are limited, or reopen **Sensors → Setup guide**.
+1. Extract the ZIP into a trusted folder and open RFlow. **Sensor access** checks the [PawnIO driver](https://pawnio.eu/), the current app permissions and whether RFlow can open the device. You can continue with limited readings. If you finished the guide in an earlier build, use **Sensors → Sensor access** when readings are limited, or reopen **Setup guide** in the top menu.
 2. If prompted, save or revert unsaved curve edits first. Choose **Reopen as administrator** and review the Windows prompt for your copy of RFlow. Approving reopens the entire app with administrator rights for this session and scans again. Canceling leaves the original window open. Using credentials for a different Windows account opens that account’s settings. There is no automatic permission prompt at normal launch.
 3. If PawnIO is missing, choose **Install PawnIO** to install the signed driver for all users on this computer. Other applications can also use this driver. RFlow downloads the [official 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) over HTTPS, verifies its size, pinned SHA-256 and Windows signature, then runs the [standard install command](https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/namazso/PawnIO/2.2.0/namazso.PawnIO.installer.yaml) without a second wizard. You can cancel the download before installation starts. RFlow does not install the unrestricted edition, replace an existing driver or restart Windows.
 4. RFlow rescans after setup. If a restart is requested, restart Windows when convenient. Use **Check again** after a manual install or repair. A working driver does not guarantee every sensor is exposed. Windows setup is separate from Linux hardware discovery and the optional sign-in task.

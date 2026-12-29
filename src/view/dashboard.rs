@@ -10,21 +10,20 @@ impl View<'_> {
         let (a, c) = (self.a, self.c);
         let h = &a.hub;
         let l = &h.live;
-        let counts = h.sensors.groups.each_ref().map(Vec::len);
-        let total = counts.iter().sum::<usize>();
+        let stale = l.stale();
         let access = l.gpu_only && !crate::link::legacy();
-        let width = if access { 561. } else { 722. };
+        let width = if access { 690. } else { 860. };
         let title = if a.machine.cpu.is_empty() {
             "This computer"
         } else {
             a.machine.cpu.as_str()
         };
-        c.text([32., 89., width, 34.], title, 20., FG, true, LEFT);
+        c.head([30., 132., width, 28.], title, 18., FG, LEFT);
         let info = if access {
             "Limited readings. Allow sensor access to check for more."
         } else if l.gpu_only {
             "Limited readings. Open the native app for sensor access."
-        } else if l.stale() {
+        } else if stale {
             "Waiting for new readings. Try rescanning."
         } else if !l.status.is_empty() {
             &l.status
@@ -34,17 +33,17 @@ impl View<'_> {
             &a.machine.board
         };
         c.text(
-            [32., 121., width, 24.],
+            [30., 159., width, 24.],
             info,
             14.,
-            if l.gpu_only || l.stale() { GOLD } else { DIM },
+            if l.gpu_only || stale { GOLD } else { DIM },
             false,
             LEFT,
         );
         #[cfg(windows)]
         if access {
             self.button(
-                [605., 99., 152., 37.],
+                [741., 139., 152., 37.],
                 "Sensor access",
                 if a.guide_available() {
                     Access(crate::access::Request::Show)
@@ -55,17 +54,7 @@ impl View<'_> {
             );
         }
         self.button(
-            [769., 99., 125., 37.],
-            "Setup guide",
-            if a.guide_available() {
-                Guide(crate::guide::Command::Open)
-            } else {
-                Nothing
-            },
-            EDGE,
-        );
-        self.button(
-            [905., 99., 103., 37.],
+            [905., 139., 103., 37.],
             "Rescan",
             if !a.guide_available() {
                 Nothing
@@ -74,21 +63,22 @@ impl View<'_> {
             },
             EDGE,
         );
-        if total == 0 {
-            self.panel([32., 165., 976., 510.]);
-            c.dot([520., 315.], 65., DEEP);
-            c.logo(520., 315., 43., MINT);
+        if h.sensors.groups.iter().all(Vec::is_empty) {
             let loading = !l.status.is_empty() && l.error.is_empty();
-            c.text(
-                [65., 403., 910., 45.],
+            let ink = if loading { MINT } else { FAINT };
+            let target = [357., 278., 326., 175.];
+            c.mesh(target, LINE);
+            c.frame(target, DIM);
+            c.logo(520., 365., 59., ink);
+            c.head(
+                [65., 477., 910., 42.],
                 if loading {
-                    "Looking for sensors…"
+                    "LOOKING FOR SENSORS…"
                 } else {
-                    "No readings available yet"
+                    "NO READINGS AVAILABLE YET"
                 },
-                26.,
+                24.,
                 FG,
-                true,
                 CENTER,
             );
             let hint = if access {
@@ -98,37 +88,39 @@ impl View<'_> {
             } else {
                 "Check your sensor drivers and permissions, then choose Rescan."
             };
-            c.text([60., 453., 920., 34.], hint, 16., DIM, false, CENTER);
+            c.text([60., 519., 920., 32.], hint, 16., DIM, false, CENTER);
             self.notice();
             return;
         }
 
-        let stale = l.stale();
         for (k, (unit, title)) in GROUPS.into_iter().enumerate() {
             let fans = unit == Unit::Rpm;
-            let x = 32. + 496. * k as f32;
+            let x = 32. + 500. * k as f32;
             let col = if fans { MINT } else { GOLD };
-            self.panel([x, 165., 480., 513.]);
-            c.text([x + 24., 178., 254., 39.], title, 19., FG, true, LEFT);
+            let tint = if fans { DEEP } else { 0x20ffbe80 };
             let channels = &h.sensors.groups[k];
+            let mut heading = format!("{title}  /  {:02}", channels.len());
+            heading.make_ascii_uppercase();
+            c.kicker([x, 196., 325., 32.], &heading, col);
             let pages = channels.len().div_ceil(LIVE_ROWS);
             let page = h.pages[k].min(pages.saturating_sub(1));
             self.pager(
-                x + 324.,
-                182.,
+                x + 340.,
+                196.,
                 page,
                 pages,
                 Nav::LivePage(k, page.saturating_sub(1)),
                 Nav::LivePage(k, page + 1),
             );
-            c.rect([x + 22., 228., 436., 1.], 0., LINE);
+            c.rect([x, 233., 476., 1.], 0., LIT);
             if channels.is_empty() {
                 let text = if fans {
                     "No fan speeds available"
                 } else {
                     "No temperatures available"
                 };
-                c.text([x + 12., 407., 456., 42.], text, 16., DIM, false, CENTER);
+                c.frame([x, 243., 476., 414.], LINE);
+                c.text([x, 428., 476., 44.], text, 16., DIM, false, CENTER);
             }
             for (j, &i) in channels
                 .iter()
@@ -136,7 +128,7 @@ impl View<'_> {
                 .take(LIVE_ROWS)
                 .enumerate()
             {
-                let y = 235. + j as f32 * 43.;
+                let y = 243. + j as f32 * 42.;
                 let value = l
                     .values
                     .get(i)
@@ -144,15 +136,15 @@ impl View<'_> {
                     .flatten()
                     .filter(|_| !stale)
                     .map_or(f32::NAN, |n| n as f32);
-                let ink = if !value.is_finite() || (fans && value == 0.) {
-                    FAINT
-                } else {
-                    col
-                };
+                let idle = !value.is_finite() || (fans && value == 0.);
+                let ink = if idle { FAINT } else { col };
+                c.cut([x, y, 336., 36.], 9., if idle { PANEL } else { EDGE });
+                c.tab([x + 342., y, 134., 36.], if idle { PANEL } else { tint });
                 if fans {
-                    c.logo(x + 33., y + 18., 9., ink);
+                    c.logo(x + 20., y + 18., 8., ink);
                 } else {
-                    c.dot([x + 33., y + 18.], 4., ink);
+                    c.rect([x + 18., y + 10., 4., 12.], 2., ink);
+                    c.dot([x + 20., y + 22.], 4., ink);
                 }
                 let pump = fans
                     && !stale
@@ -166,7 +158,7 @@ impl View<'_> {
                 let checking = fans && !stale && l.risks.waiting(&l.names[i]);
                 if pump || checking {
                     c.text(
-                        [x + 218., y, 108., 36.],
+                        [x + 209., y, 114., 36.],
                         if pump {
                             "Possible pump"
                         } else {
@@ -179,19 +171,18 @@ impl View<'_> {
                     );
                 }
                 c.text(
-                    [x + 55., y, if pump || checking { 160. } else { 270. }, 36.],
+                    [x + 36., y, if pump || checking { 171. } else { 286. }, 36.],
                     &h.sensors.labels[i],
                     15.,
-                    FG,
-                    false,
+                    if idle { DIM } else { FG },
+                    true,
                     LEFT,
                 );
-                c.text(
-                    [x + 330., y, 126., 36.],
+                c.head(
+                    [x + 345., y, 119., 36.],
                     &unit.format(value),
                     16.,
                     ink,
-                    true,
                     RIGHT,
                 );
             }
@@ -220,7 +211,9 @@ impl View<'_> {
                 FAINT,
             )
         };
+        self.c.rect([32., 683., 976., 2.], 0., DIM);
+        self.c.rect([32., 708., 8., 8.], 0., col);
         self.c
-            .text([32., 694., 976., 36.], note, 14., col, false, LEFT);
+            .text([48., 694., 960., 36.], note, 14., col, false, LEFT);
     }
 }

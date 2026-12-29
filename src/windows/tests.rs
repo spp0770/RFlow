@@ -117,8 +117,13 @@ fn fan_editor_and_sensor_navigation() {
             return;
         }
         render(&mut a, "home");
-        assert_eq!(a.hit([360., 36.]), Action::Go(Nav::Tab(Tab::Live)));
-        a.action(a.hit([360., 36.]));
+        assert_eq!(
+            a.hit([630., 102.]),
+            Action::Guide(crate::guide::Command::Open)
+        );
+        assert_eq!(a.hit([272., 102.]), Action::Nothing);
+        assert_eq!(a.hit([360., 102.]), Action::Go(Nav::Tab(Tab::Live)));
+        a.action(a.hit([360., 102.]));
         render(&mut a, "live");
         a.hub.live.risks.usb = Some(
             "NZXT Kraken X53–X73 on USB · Pump 2800 RPM · Motherboard fans are read-only.".into(),
@@ -127,9 +132,9 @@ fn fan_editor_and_sensor_navigation() {
         a.hub.live.risks.usb = None;
         let original = a.profiles;
         // The version label opens the panel without contacting GitHub.
-        assert_eq!(a.hit([913., 36.]), Action::CheckUpdates);
-        assert_eq!(a.hit([788., 36.]), Action::Updates);
-        a.action(a.hit([788., 36.]));
+        assert_eq!(a.hit([913., 102.]), Action::CheckUpdates);
+        assert_eq!(a.hit([963., 52.]), Action::Updates);
+        a.action(a.hit([963., 52.]));
         assert!(a.modal == Modal::Updates && !a.updates.busy());
         render(&mut a, "updates");
         assert_eq!(a.hit([697., 450.]), Action::CheckUpdates);
@@ -174,12 +179,12 @@ fn fan_editor_and_sensor_navigation() {
         assert!(a.modal == Modal::None && !a.updates.busy());
         assert!(!a.updates.reopening);
         render(&mut a, "update-later");
-        assert_eq!(a.hit([913., 36.]), Action::Updates);
+        assert_eq!(a.hit([913., 102.]), Action::Updates);
         a.machine.admin = admin;
         a.updates = Default::default();
         assert_eq!(a.profiles, original);
         render(&mut a, "live");
-        let open = a.hit([830., 119.]);
+        let open = a.hit([630., 102.]);
         assert_eq!(open, Action::Guide(crate::guide::Command::Open));
         a.action(open);
         use crate::access::{Origin, Probe, Request};
@@ -262,8 +267,8 @@ fn fan_editor_and_sensor_navigation() {
         a.action(Action::Go(Nav::Tab(Tab::Live)));
         a.hub.live.gpu_only = true;
         render(&mut a, "limited");
-        assert_eq!(a.hit([673., 120.]), Action::Access(Request::Show));
-        a.action(a.hit([673., 120.]));
+        assert_eq!(a.hit([817., 157.]), Action::Access(Request::Show));
+        a.action(a.hit([817., 157.]));
         assert_eq!(a.access.page, Some(Origin::Live));
         render(&mut a, "access-live");
         a.action(a.hit([788., 694.]));
@@ -272,25 +277,25 @@ fn fan_editor_and_sensor_navigation() {
         render(&mut a, "live");
         assert_eq!(a.hit([140., 413.]), Action::Nothing);
         assert!(!a.turn_page(false));
-        assert_eq!(a.hit([972., 195.]), Action::Go(Nav::LivePage(1, 1)));
+        assert_eq!(a.hit([991., 212.]), Action::Go(Nav::LivePage(1, 1)));
         assert!(a.turn_page(true));
         render(&mut a, "temperatures-page2");
         assert_eq!(a.hub.pages, [0, 1]);
         assert!(a.turn_page(false));
         render(&mut a, "live");
         assert_eq!(a.hub.pages, [0, 0]);
-        let act = a.hit([240., 36.]);
+        let act = a.hit([170., 102.]);
         assert_eq!(act, Action::Go(Nav::Tab(Tab::Curves)));
         a.action(act);
         render(&mut a, "curves");
         assert!(!a.turn_page(true));
-        assert_eq!(a.hit([900., 121.]), Action::Connect);
+        assert_eq!(a.hit([900., 158.]), Action::Connect);
         assert_eq!(a.hit([80., 709.]), Action::Startup);
         assert!(a.latest.is_none());
         assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
-        assert_eq!(a.hit([724., 293.]), Action::Preset(0));
-        assert_eq!(a.hit([724., 384.]), Action::Preset(1));
-        assert_eq!(a.hit([724., 470.]), Action::Preset(2));
+        assert_eq!(a.hit([724., 442.]), Action::Preset(0));
+        assert_eq!(a.hit([724., 514.]), Action::Preset(1));
+        assert_eq!(a.hit([724., 586.]), Action::Preset(2));
         assert!(
             !a.zones
                 .iter()
@@ -319,10 +324,10 @@ fn fan_editor_and_sensor_navigation() {
         render(&mut a, "point");
         a.selected = Action::Nothing;
         render(&mut a, "presets");
-        assert_eq!(a.hit([284., 120.]), Action::Pick);
+        assert_eq!(a.hit([136., 158.]), Action::Pick);
         a.action(Action::Pick);
         render(&mut a, "profiles");
-        assert_eq!(a.hit([248., 168.]), Action::Channel(0));
+        assert_eq!(a.hit([133., 204.]), Action::Channel(0));
         a.action(Action::Cancel);
         a.modal = Modal::Devices;
         render(&mut a, "scanning");
@@ -426,6 +431,9 @@ fn fan_editor_and_sensor_navigation() {
             }
             a.action(Action::Focus(2));
             render(&mut a, "group-editor");
+            assert_eq!(a.hit([638., 160.]), Action::Focus(3));
+            assert_eq!(a.hit([857., 401.]), Action::Focus(0));
+            assert_eq!(a.hit([630., 102.]), Action::Nothing);
             assert_eq!(a.rpm, 2850);
             a.action(Action::Confirm);
             assert!(a.modal == Modal::Arm);
@@ -444,6 +452,8 @@ fn fan_editor_and_sensor_navigation() {
                 a.tick()
             }
             render(&mut a, "group-startup");
+            assert_eq!(a.hit([912., 40.]), Action::Disconnect);
+            assert_eq!(a.hit([763., 52.]), Action::Updates);
             assert!(a.can_edit());
             a.action(Action::Smoothing(true));
             a.action(Action::Slider(1));
@@ -455,6 +465,8 @@ fn fan_editor_and_sensor_navigation() {
             a.action(Action::Updates);
             a.updates.offer_for_test();
             render(&mut a, "update-manual");
+            assert_eq!(a.hit([912., 40.]), Action::Disconnect);
+            assert_eq!(a.hit([360., 102.]), Action::Cancel);
             assert_eq!(a.hit([720., 450.]), Action::InstallUpdate);
             a.action(a.hit([273., 450.]));
             assert!(a.active() && !a.updates.installing());

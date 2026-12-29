@@ -27,11 +27,18 @@ fn points_ptr(points: &[Pos]) -> *const PointF {
     points.as_ptr().cast()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Body,
+    Bold,
+    Display,
+}
+
 pub struct Canvas {
     g: *mut GpGraphics,
     format: *mut GpStringFormat,
-    families: [*mut GpFontFamily; 2],
-    fonts: RefCell<Vec<(f32, bool, *mut GpFont)>>,
+    families: [*mut GpFontFamily; 3],
+    fonts: RefCell<Vec<(f32, Face, *mut GpFont)>>,
     utf16: RefCell<Vec<u16>>,
     brush: *mut GpSolidFill,
     pen: *mut GpPen,
@@ -47,7 +54,7 @@ impl Canvas {
             let mut c = Canvas {
                 g: null_mut(),
                 format: null_mut(),
-                families: [null_mut(); 2],
+                families: [null_mut(); 3],
                 fonts: RefCell::new(Vec::with_capacity(16)),
                 utf16: RefCell::new(Vec::with_capacity(128)),
                 brush: null_mut(),
@@ -61,8 +68,13 @@ impl Canvas {
             GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut c.format);
             GdipSetStringFormatLineAlign(c.format, CENTER);
             GdipSetStringFormatTrimming(c.format, StringTrimmingEllipsisCharacter);
-            GdipCreateFontFamilyFromName(w!("Segoe UI"), null_mut(), &mut c.families[0]);
-            GdipCreateFontFamilyFromName(w!("Segoe UI Semibold"), null_mut(), &mut c.families[1]);
+            for (family, name) in
+                c.families
+                    .iter_mut()
+                    .zip([w!("Segoe UI"), w!("Arial"), w!("Arial Black")])
+            {
+                GdipCreateFontFamilyFromName(name, null_mut(), family);
+            }
             GdipCreateSolidFill(0, &mut c.brush);
             GdipCreatePen1(0, 1., UnitPixel, &mut c.pen);
             GdipSetPenLineJoin(c.pen, LineJoinRound);
@@ -75,7 +87,9 @@ impl Canvas {
                 GdipDeleteFont(font);
             }
             for f in c.families {
-                GdipDeleteFontFamily(f);
+                if !f.is_null() {
+                    GdipDeleteFontFamily(f);
+                }
             }
             GdipDeleteStringFormat(c.format);
             GdipDeleteGraphics(c.g);
@@ -142,6 +156,51 @@ impl Canvas {
             GdipDrawLines(self.g, self.pen, points_ptr(points), points.len() as i32);
         }
     }
+    pub fn poly(&self, points: &[Pos], color: u32) {
+        if points.len() >= 3 {
+            unsafe {
+                GdipFillPolygon2(
+                    self.g,
+                    self.fill(color),
+                    points_ptr(points),
+                    points.len() as i32,
+                );
+            }
+        }
+    }
+    pub fn mesh(&self, [x, y, w, h]: Box2, color: u32) {
+        if w < 2. || h < 2. {
+            return;
+        }
+        let cols = ((w - 2.) / 7.) as usize + 1;
+        let rows = ((h - 2.) / 7.) as usize + 1;
+        // Keep the scratch space bounded even for a full-window field.
+        let brush = self.fill(color);
+        let mut batch = [RectF::default(); 128];
+        let mut count = 0;
+        for row in 0..rows {
+            for col in 0..cols {
+                batch[count] = RectF {
+                    X: x + 7. * col as f32,
+                    Y: y + 7. * row as f32,
+                    Width: 2.,
+                    Height: 2.,
+                };
+                count += 1;
+                if count == batch.len() {
+                    unsafe {
+                        GdipFillRectangles(self.g, brush, batch.as_ptr(), count as i32);
+                    }
+                    count = 0;
+                }
+            }
+        }
+        if count > 0 {
+            unsafe {
+                GdipFillRectangles(self.g, brush, batch.as_ptr(), count as i32);
+            }
+        }
+    }
     pub fn area(&self, points: &[Pos], top: f32, bottom: f32) {
         self.area_tint(points, top, bottom, 0xff97efbc);
     }
@@ -164,41 +223,50 @@ impl Canvas {
             GdipDeleteBrush(b.cast());
         }
     }
-    fn font(&self, size: f32, bold: bool) -> *mut GpFont {
-        let mut fonts = self.fonts.borrow_mut();
+    fn font(&self, size: f32, face: Face) -> *mut GpFont {
+        let fonts = self.fonts.borrow();
         for &(s, weight, font) in fonts.iter() {
-            if s == size && weight == bold {
+            if s == size && weight == face {
                 return font;
             }
         }
+        drop(fonts);
         let mut font = null_mut();
-        unsafe {
-            GdipCreateFont(
-                self.families[bold as usize],
-                size,
-                FontStyleRegular,
-                UnitPixel,
-                &mut font,
-            );
+        let family = self.families[face as usize];
+        if !family.is_null() {
+            // Arial Black has a separate regular face.
+            let style = if face == Face::Bold {
+                FontStyleBold
+            } else {
+                FontStyleRegular
+            };
+            unsafe {
+                GdipCreateFont(family, size, style, UnitPixel, &mut font);
+            }
         }
         if !font.is_null() {
-            fonts.push((size, bold, font));
+            self.fonts.borrow_mut().push((size, face, font));
+        } else {
+            return match face {
+                Face::Display => self.font(size, Face::Bold),
+                Face::Bold => self.font(size, Face::Body),
+                Face::Body => null_mut(),
+            };
         }
         font
     }
-    pub fn text(
-        &self,
-        [x, y, w, h]: Box2,
-        text: &str,
-        size: f32,
-        color: u32,
-        bold: bool,
-        align: i32,
-    ) {
+    pub fn head(&self, b: Box2, label: &str, size: f32, color: u32, align: i32) {
+        self.label(b, label, size, color, Face::Display, align);
+    }
+    pub fn text(&self, b: Box2, text: &str, size: f32, color: u32, bold: bool, align: i32) {
+        let face = if bold { Face::Bold } else { Face::Body };
+        self.label(b, text, size, color, face, align);
+    }
+    fn label(&self, [x, y, w, h]: Box2, text: &str, size: f32, color: u32, face: Face, align: i32) {
         if text.is_empty() || w <= 0. || h <= 0. {
             return;
         }
-        let f = self.font(size, bold);
+        let f = self.font(size, face);
         if f.is_null() {
             return;
         }

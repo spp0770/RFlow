@@ -172,7 +172,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
                     redraw = true;
                     continue;
                 }
-                if app.hit([900., 121.]) != Action::Connect {
+                if app.hit([900., 158.]) != Action::Connect {
                     return Err("Missing connection button".into());
                 }
                 // Exercise the picker without launching a hardware adapter.
