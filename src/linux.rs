@@ -96,7 +96,8 @@ pub fn run(smoke: bool) -> Result<(), String> {
         app.initialize(true);
     }
     let mut events = sdl.event_pump()?;
-    let mut deadline = Instant::now() + Duration::from_millis(500);
+    let refresh = Duration::from_millis(crate::app::REFRESH_MS.into());
+    let mut deadline = Instant::now() + refresh;
     let mut hidden = false;
     let mut redraw = true;
     let pos = |x: i32, y: i32| [x as f32 / scale, y as f32 / scale];
@@ -258,7 +259,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
             if hidden && app.modal == Modal::Error {
                 window.restore();
             }
-            deadline = Instant::now() + Duration::from_millis(500);
+            deadline = Instant::now() + refresh;
         }
     }
     app.stop();

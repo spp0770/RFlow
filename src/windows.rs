@@ -97,7 +97,9 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         ..Default::default()
     };
     let tip = APP.with_borrow(|a| {
-        if a.active() && a.applied == 0 {
+        if a.startup.retry_pending() {
+            "RFlow   Waiting to check saved fans…".into()
+        } else if a.active() && a.applied == 0 {
             format!("RFlow   {}   Starting control…", a.header())
         } else if a.active() {
             format!(
@@ -131,7 +133,7 @@ fn show(hwnd: HWND) {
     unsafe {
         ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
-        SetTimer(hwnd, 1, 500, None);
+        SetTimer(hwnd, 1, REFRESH_MS, None);
         InvalidateRect(hwnd, null(), 0);
     }
 }
@@ -185,7 +187,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     (&dark as *const i32).cast(),
                     4,
                 );
-                SetTimer(hwnd, 1, 500, None);
+                SetTimer(hwnd, 1, REFRESH_MS, None);
             }
             WM_ERASEBKGND => return 1,
             WM_PRINTCLIENT => paint(hwnd, wp as HDC),
@@ -208,6 +210,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let (error, idle, repaint) = APP.with_borrow_mut(|a| {
                     let repaint = if !hidden
                         || a.link.is_some()
+                        || a.startup.retry_pending()
                         || a.updates.installing()
                         || a.startup.job.is_some()
                         || a.access.busy()
@@ -219,6 +222,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     (
                         a.modal == Modal::Error,
                         a.link.is_none()
+                            && !a.startup.retry_pending()
                             && a.startup.job.is_none()
                             && !a.updates.installing()
                             && !a.access.busy(),
@@ -355,6 +359,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     });
                     if APP.with_borrow(|a| {
                         a.link.is_none()
+                            && !a.startup.retry_pending()
                             && a.startup.job.is_none()
                             && !a.updates.installing()
                             && !a.access.busy()
@@ -395,8 +400,20 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 _ => {}
             },
             WM_POWERBROADCAST if wp as u32 == PBT_APMSUSPEND => {
-                APP.with_borrow_mut(|a| a.updates.cancel_restart());
-                stop(hwnd, false);
+                let failed = APP.with_borrow_mut(|a| {
+                    a.updates.cancel_restart();
+                    crate::startup::suspend(a);
+                    a.modal == Modal::Error
+                });
+                if failed {
+                    show(hwnd);
+                }
+                return 1;
+            }
+            WM_POWERBROADCAST if wp as u32 == PBT_APMRESUMEAUTOMATIC => {
+                APP.with_borrow_mut(crate::startup::wake);
+                SetTimer(hwnd, 1, REFRESH_MS, None);
+                InvalidateRect(hwnd, null(), 0);
                 return 1;
             }
             WM_QUERYENDSESSION => {

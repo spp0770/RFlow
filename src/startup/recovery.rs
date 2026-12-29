@@ -1,0 +1,402 @@
+//! A retry belongs to one previously verified Windows session. Nothing in
+//! this state is persisted or sufficient to grant access to an output.
+use super::{App, Plan, Result, approved_plan, approved_scan, link, open_checked, verify_saved};
+use crate::{app::Modal, pawn, worker};
+use std::time::{Duration, Instant};
+
+const DELAYS: [u64; 3] = [10, 30, 90];
+const STABLE: Duration = Duration::from_secs(600);
+const WAITING: &str = "Your PC is handling cooling. RFlow will check your fans again shortly.";
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Sleeping,
+    Waiting {
+        due: Instant,
+        fault: bool,
+    },
+    Checking(link::Scan),
+}
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    phase: Phase,
+    attempts: usize,
+    verified_since: Option<Instant>,
+}
+
+impl Recovery {
+    pub(super) fn pending(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
+
+    fn schedule(&mut self, now: Instant) -> bool {
+        if self
+            .verified_since
+            .take()
+            .is_some_and(|t| now.duration_since(t) >= STABLE)
+        {
+            self.attempts = 0;
+        }
+        let Some(delay) = DELAYS.get(self.attempts) else {
+            return false;
+        };
+        self.phase = Phase::Waiting {
+            due: now + Duration::from_secs(*delay),
+            fault: true,
+        };
+        true
+    }
+}
+
+pub fn can_recover(a: &App) -> bool {
+    a.startup.protected_copy
+        && a.resumable()
+        && a.startup
+            .guard
+            .as_ref()
+            .is_some_and(|g| g.verified() && a.startup.approved.as_ref() == Some(&g.binding))
+        && a.startup.job.is_none()
+        && !a.dirty()
+        && !a.access.busy()
+        && !a.updates.installing()
+        && !a.updates.installed()
+        && !a.updates.restarting()
+}
+
+// Exact protocol errors only, before UI text is added. Never retry
+// unknown errors, bad readings, lost ownership, pump vetoes or stalls.
+fn temporary(reason: &str) -> bool {
+    matches!(
+        reason,
+        worker::HEARTBEAT | worker::STALE_BATCH | pawn::BUS_BUSY | link::SAMPLE_TIMEOUT
+    )
+}
+
+fn queue(a: &mut App) -> bool {
+    if !a.startup.recovery.schedule(Instant::now()) {
+        return false;
+    }
+    a.modal = Modal::None;
+    a.message = WAITING.into();
+    a.zones.clear();
+    true
+}
+
+pub fn retry(a: &mut App, reason: &str) -> bool {
+    temporary(reason) && queue(a)
+}
+
+pub fn suspend(a: &mut App) {
+    if a.startup.retry_pending() {
+        // Drop a pending read-only scan. It cannot be reused after sleep.
+        a.startup.recovery.phase = Phase::Sleeping;
+        return;
+    }
+    let resume = can_recover(a);
+    let mut recovery = std::mem::take(&mut a.startup.recovery);
+    a.stop();
+    if resume && a.modal != Modal::Error {
+        recovery.phase = Phase::Sleeping;
+        a.startup.recovery = recovery;
+        a.message = WAITING.into();
+        a.zones.clear();
+    }
+}
+
+pub fn wake(a: &mut App) {
+    if matches!(a.startup.recovery.phase, Phase::Sleeping) {
+        // A normal sleep/wake is not a failed reconnection.
+        a.startup.recovery.phase = Phase::Waiting {
+            due: Instant::now() + Duration::from_secs(10),
+            fault: false,
+        };
+        a.startup.recovery.verified_since = None;
+    }
+}
+
+pub(super) fn poll(a: &mut App) {
+    let r = &mut a.startup.recovery;
+    match r.phase {
+        Phase::Idle => {
+            if r.attempts > 0
+                && r.verified_since.is_none()
+                && a.startup.guard.as_ref().is_some_and(|g| g.verified())
+            {
+                r.verified_since = Some(Instant::now());
+            }
+            return;
+        }
+        Phase::Sleeping => return,
+        Phase::Waiting { due, .. } if Instant::now() < due => return,
+        _ => {}
+    }
+    // Take the pending state out before calling the same idle-dashboard
+    // checks as Resume saved fans. Scanning is cancellable between ticks.
+    let phase = std::mem::take(&mut r.phase);
+    if let Err(e) = advance(
+        a,
+        phase,
+        |a| {
+            let dir = verify_saved(a)?;
+            let binding = approved_plan(a, &dir)?;
+            Ok((dir, binding))
+        },
+        approved_scan,
+    ) {
+        failed(a, e);
+    }
+}
+
+fn advance(
+    a: &mut App,
+    phase: Phase,
+    verify: impl Fn(&App) -> Result<(std::path::PathBuf, Plan)>,
+    scan: impl FnOnce(&Plan) -> Result<link::Scan>,
+) -> Result<()> {
+    let mut scan = match phase {
+        Phase::Waiting { fault, .. } => {
+            a.startup.recovery.attempts += usize::from(fault);
+            let (_, plan) = verify(a)?;
+            a.message = "Checking your saved fans before resuming…".into();
+            scan(&plan)?
+        }
+        Phase::Checking(scan) => scan,
+        _ => return Ok(()),
+    };
+    scan.poll()?;
+    if !scan.ready {
+        a.startup.recovery.phase = Phase::Checking(scan);
+        return Ok(());
+    }
+    let (dir, binding) = verify(a)?;
+    open_checked(a, dir, binding, scan, true)
+}
+
+fn failed(a: &mut App, reason: String) {
+    if !retry(a, &reason) {
+        a.startup.cancel_retry();
+        let text = format!("Could not resume saved fans. {reason}");
+        a.last_fault = Some(text.clone());
+        a.error(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::Action,
+        startup::{FAN, Mode},
+    };
+    use std::{fs, path::Path, thread};
+
+    #[test]
+    fn only_known_communication_interruptions_can_retry() {
+        for reason in [
+            worker::HEARTBEAT,
+            worker::STALE_BATCH,
+            pawn::BUS_BUSY,
+            link::SAMPLE_TIMEOUT,
+        ] {
+            assert!(temporary(reason));
+        }
+        for reason in [
+            worker::FAST_WARNING,
+            crate::usb::UNKNOWN,
+            crate::usb::AMBIGUOUS,
+            "Protected CPU_OPT signal changed.",
+            "Invalid temperature or RPM",
+            "Fan stalled",
+            "Restore unverified. Controller heartbeat expired",
+            "Unknown error",
+            "",
+        ] {
+            assert!(!temporary(reason));
+        }
+    }
+
+    #[test]
+    fn repeated_interruptions_back_off_and_stop_until_stable() {
+        let mut r = Recovery::default();
+        let now = Instant::now();
+        for delay in DELAYS {
+            assert!(r.schedule(now));
+            assert!(
+                matches!(r.phase, Phase::Waiting { due, fault: true } if due == now + Duration::from_secs(delay))
+            );
+            r.phase = Phase::Idle;
+            r.attempts += 1;
+            r.verified_since = Some(now);
+        }
+        assert!(!r.schedule(now + Duration::from_secs(599)));
+        assert!(!r.pending());
+        r.verified_since = Some(now);
+        assert!(r.schedule(now + STABLE));
+        assert_eq!(r.attempts, 0);
+    }
+
+    #[test]
+    fn cancel_prevents_rescan_and_wake_does_not_create_permission() {
+        let mut a = App::new();
+        wake(&mut a);
+        assert!(!a.startup.retry_pending());
+        assert!(queue(&mut a));
+        assert!(!a.guide_available() && a.update_blocker().is_some());
+        a.action(Action::Startup);
+        a.action(Action::ResumeSaved);
+        assert!(a.link.is_none() && a.startup.job.is_none());
+        a.action(Action::Disconnect);
+        wake(&mut a);
+        assert!(!a.startup.retry_pending());
+        assert!(a.guide_available());
+    }
+
+    fn plan(a: &mut App, dir: &Path) -> Plan {
+        a.machine.admin = true;
+        a.machine.probe = crate::access::Probe::Ready;
+        a.machine.installed = true;
+        a.machine.driver = "fixture".into();
+        a.machine.board = "X870 AORUS ELITE WIFI7 ICE".into();
+        a.machine.cpu = "7800X3D".into();
+        a.startup.mode = Mode::Cpu;
+        a.startup.protected_copy = true;
+        let mut curve = rflow::Curve::preset(0);
+        curve.points[0][1] = 42;
+        curve.points[1][1] = curve.points[1][1].max(42);
+        let members: Vec<_> = [FAN, "IT8696E / SYS_FAN2", "IT8696E / SYS_FAN3"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                serde_json::json!({
+                    "hardware":{"Header":name}, "group":if i==0 {0} else {2}, "curve":curve
+                })
+            })
+            .collect();
+        let binding: Plan = serde_json::from_value(serde_json::json!({
+            "board":a.machine.board, "cpu":a.machine.cpu, "gaming":false, "members":members
+        }))
+        .unwrap();
+        binding.check(a).unwrap();
+        fs::write(
+            dir.join("resume.json"),
+            serde_json::to_vec(&binding).unwrap(),
+        )
+        .unwrap();
+        a.startup.approved = Some(binding.clone());
+        binding
+    }
+
+    fn until(a: &mut App, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !done(a) {
+            assert!(start.elapsed() < Duration::from_secs(6), "{}", a.message);
+            thread::sleep(Duration::from_millis(16));
+            a.tick();
+        }
+    }
+
+    fn connect(mode: &str, dir: &Path) -> App {
+        let mut a = App::new();
+        let binding = plan(&mut a, dir);
+        let mut scan = link::Scan::fixture(mode);
+        while !scan.ready {
+            scan.poll().unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        open_checked(&mut a, dir.to_owned(), binding, scan, false).unwrap();
+        until(&mut a, can_recover);
+        a
+    }
+
+    fn recheck(a: &mut App, dir: &Path) -> Result<()> {
+        for _ in 0..200 {
+            let phase = std::mem::take(&mut a.startup.recovery.phase);
+            advance(
+                a,
+                phase,
+                |a| {
+                    assert!(a.startup.can_start(a));
+                    let p = Plan::read(dir)?;
+                    assert_eq!(Some(&p), a.startup.approved.as_ref());
+                    p.check(a)?;
+                    Ok((dir.to_owned(), p))
+                },
+                |_| Ok(link::Scan::fixture("--saved-normal")),
+            )?;
+            if a.link.is_some() {
+                assert!(!a.active());
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no response from mock");
+    }
+
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn timeout_and_sleep_restore_and_recheck_only_the_approved_group() {
+        let dir = std::env::temp_dir().join(format!("rflow-recovery-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = connect("--saved-timeout", &dir);
+        until(&mut a, |a| a.link.is_none());
+        assert!(
+            a.startup.retry_pending() && a.modal == Modal::None,
+            "{}",
+            a.message
+        );
+        assert!(a.last_fault.as_ref().unwrap().contains(worker::HEARTBEAT));
+        poll(&mut a);
+        assert!(matches!(a.startup.recovery.phase, Phase::Waiting { .. }));
+        recheck(&mut a, &dir).unwrap();
+        until(&mut a, |a| a.link.as_ref().unwrap().reads >= 12);
+        assert!(!a.active());
+        let guard = a.startup.guard.as_mut().unwrap();
+        let link = a.link.as_mut().unwrap();
+        link.targets[1].sample.raw = 85.;
+        assert!(!guard.ready_to_take_over(link));
+        link.targets[1].sample.raw = 50.;
+        for _ in 1..worker::READS {
+            assert!(!guard.ready_to_take_over(link));
+        }
+        assert!(guard.ready_to_take_over(link));
+        until(&mut a, can_recover);
+        assert!(a.last_fault.is_none());
+        let l = a.link.as_ref().unwrap();
+        assert!(
+            l.protected_pump
+                && l.targets.len() == 3
+                && l.targets.iter().all(|t| t.fan.name != crate::startup::OPT)
+        );
+        assert_eq!(l.targets[1].group, l.targets[2].group);
+        suspend(&mut a);
+        assert!(a.link.is_none() && matches!(a.startup.recovery.phase, Phase::Sleeping));
+        poll(&mut a);
+        assert!(matches!(a.startup.recovery.phase, Phase::Sleeping));
+        wake(&mut a);
+        recheck(&mut a, &dir).unwrap();
+        until(&mut a, can_recover);
+        a.stop();
+        wake(&mut a);
+        assert!(!a.startup.retry_pending() && a.link.is_none());
+        for mode in ["--saved-pump", "--saved-stall", "--saved-unrestored"] {
+            let mut a = connect(mode, &dir);
+            until(&mut a, |a| a.link.is_none());
+            assert!(
+                !a.startup.retry_pending() && a.modal == Modal::Error,
+                "{mode}"
+            );
+        }
+        let mut a = connect("--saved-normal", &dir);
+        suspend(&mut a);
+        wake(&mut a);
+        recheck(&mut a, &dir).unwrap();
+        fs::remove_file(dir.join("resume.json")).unwrap();
+        until(&mut a, |a| a.link.is_none());
+        assert!(!a.startup.retry_pending() && a.message.contains("changed during recovery"));
+        fs::remove_file(dir.join("session.txt")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}

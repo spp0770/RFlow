@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const SAMPLE_TIMEOUT: &str = "Hardware sample timed out";
+
 pub fn legacy() -> bool {
     cfg!(windows) && std::env::args_os().nth(1).is_some_and(|s| s == "--legacy")
 }
@@ -382,7 +384,7 @@ impl Link {
         let received = self.direct()?.receive().map_err(|e| {
             if let Some(reason) = e.strip_prefix("RESTORED ") {
                 self.restored = true;
-                format!("{reason} Original fan setting restored.")
+                reason.to_owned()
             } else {
                 e
             }
@@ -390,7 +392,7 @@ impl Link {
         // Prefer the worker's actual failure and restore acknowledgement
         // over a generic UI timeout, but never accept stale sample data.
         if self.sent.elapsed().as_secs_f32() > 2. {
-            return Err("Hardware sample timed out".into());
+            return Err(SAMPLE_TIMEOUT.into());
         }
         let Some(line) = received else {
             return Ok(None);
@@ -447,7 +449,11 @@ impl Link {
         self.sent = Instant::now();
         Ok(())
     }
-    pub fn stop(mut self) -> Result<(), String> {
+    #[cfg(all(test, windows))]
+    pub fn stop(self) -> Result<(), String> {
+        self.close(&mut None)
+    }
+    pub fn close(mut self, fault: &mut Option<String>) -> Result<(), String> {
         if self.restored {
             return Ok(());
         }
@@ -465,7 +471,13 @@ impl Link {
             .output
             .recv_timeout(end.saturating_duration_since(Instant::now()))
         {
-            if line == "DONE" || line.starts_with("ERROR RESTORED ") {
+            if line == "DONE" {
+                return Ok(());
+            }
+            // STOP may race an outstanding SET. A late stall or pump veto
+            // must never be hidden by a local timeout or a suspend request.
+            if let Some(reason) = line.strip_prefix("ERROR RESTORED ") {
+                *fault = Some(reason.to_owned());
                 return Ok(());
             }
             if let Some(error) = line.strip_prefix("ERROR ") {
@@ -506,7 +518,8 @@ mod tests {
         assert_eq!(wait(&mut link).unwrap().applied, 100);
         link.direct().unwrap().send("READ").unwrap();
         let err = wait(&mut link).unwrap_err();
-        assert!(err.contains("Original fan setting restored."));
+        assert_eq!(err, "Invalid control request");
+        assert!(link.restored);
         assert!(link.stop().is_ok());
     }
     #[test]

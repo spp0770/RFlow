@@ -16,7 +16,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-const INTERVAL: Duration = Duration::from_millis(500);
+const INTERVAL: Duration = Duration::from_millis(crate::app::REFRESH_MS as u64);
 
 struct Frame {
     sampled: Instant,
@@ -209,6 +209,7 @@ impl Live {
                 .unwrap_or_else(|| "Sensor worker stopped".into());
             *self = Self {
                 error,
+                risks: std::mem::take(&mut self.risks),
                 gpu_only: self.gpu_only,
                 ..Self::default()
             };

@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.10.2. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.10.3. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -144,9 +144,15 @@ Tasks created before 0.8.1 lack this helper. To migrate one manually, disable th
 
 ## If control stops
 
-Once the first settings and any Windows startup checks are verified, a dedicated Rust thread runs the active curves every half second. It keeps reading temperatures and requesting fan speeds while the dashboard is busy or minimized. The hardware worker still checks fresh readings, pump protection, emergency cooling and the connection on every request.
+Once the first settings and any Windows startup checks are verified, a dedicated Rust thread runs the active curves every 750 ms. The dashboard and the full sensor list refresh once a second. It keeps reading temperatures and requesting fan speeds while the dashboard is busy or minimized. The hardware worker still checks fresh readings, pump protection, emergency cooling and the connection on every request.
 
 A stalled fan, unreliable readings, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
+
+**Automatic recovery on Windows** works for saved curves that the protected sign-in copy was already running and had verified. After sleep or a temporary timing or hardware bus interruption, RFlow waits for confirmation that the original fan settings were restored. It then waits ten seconds after wake or interruption and scans the saved hardware again, even in the tray. Choose **Cancel retry** or press **Esc** to keep control off.
+
+Before resuming, RFlow repeats its startup checks and waits for ten consecutive readings below 75°C across the selected temperature sources with healthy fan speeds. Approved idle GPU fans can still wait for the graphics driver. The X870 CPU_FAN check takes at least 32 readings, so allow about 45 seconds in total on those boards. The initial full-speed response check still applies. Repeated communication interruptions back off to 30 and 90 seconds, then require manual review until a new session. Ten minutes of verified operation resets the retry limit.
+
+A deliberate stop, an unconfirmed restore, a stalled fan, a pump warning, changed hardware or settings, and failed safety checks keep control off. A manual or monitor-only session cannot restart itself. The retry exists only while RFlow is open. Linux sessions have no Windows sign-in selection and remain manual.
 
 When **Windows startup** shows saved fans but control is off, the elevated startup copy offers **Resume saved fans**. Check the last error first. The button rechecks the approved hardware, curves, pump signals and current fan speeds before applying anything. It cannot bypass safety checks. A failed check leaves the fans under their existing control.
 
@@ -156,7 +162,7 @@ When **Windows startup** shows saved fans but control is off, the elevated start
 
 - **USB cooling.** RFlow checks connected devices using Windows Configuration Manager or Linux sysfs. It recognizes [specific model IDs](src/usb.rs) from NZXT Kraken, Corsair Hydro and Elite RGB families and the Aqua Computer D5 NEXT. Windows can read unsolicited pump speed reports on supported Kraken X models. Linux uses pump readings already exposed by hwmon. No extra service, USB driver installation, HID commands or external tool is required for identification. To see the recognized devices, run `.\RFlow.exe --coolers | Out-Host` in PowerShell or `./rflow --coolers` on Linux.
 - **Uncertain wiring.** USB cannot establish which motherboard output drives the pump. A recognized USB cooler or an unsuccessful USB inventory keeps **all motherboard outputs** read-only. Independent graphics fans can still be selected separately. RFlow also excludes graphics outputs identified as potential liquid cooling. It rechecks USB before takeover and about every ten seconds during control. A new veto stops the entire affected session and requests restoration of every output it touched.
-- **Speed checks.** Before control, the worker observes ten consecutive healthy readings on motherboard fans, normally about five seconds. It blocks speeds of 2,400 RPM or more, sustained speeds from 1,700 RPM and steady speeds from 1,200 RPM with at most 4% variation. A gradual climb from low idle can distinguish a temporary high plateau from a high baseline. The 2,400 RPM limit always applies. RFlow excludes its own speed changes from the passive pattern check. See the [rolling window](src/pattern.rs).
+- **Speed checks.** Before control, the worker observes ten consecutive healthy readings on motherboard fans, normally about ten seconds. It blocks speeds of 2,400 RPM or more, sustained speeds from 1,700 RPM and steady speeds from 1,200 RPM with at most 4% variation. A gradual climb from low idle can distinguish a temporary high plateau from a high baseline. The 2,400 RPM limit always applies. RFlow excludes its own speed changes from the passive pattern check. See the [rolling window](src/pattern.rs).
 - **Additional clues.** Sensors can flag a slower header tracking a separate pump reading within 5% for six samples. It can also identify a likely pair of radiator fans and a faster pump over a longer observation. See the [matching rules](src/identify.rs). Suspicions stay in effect through rescans for the current app session. A new session checks again.
 
 **RPM cannot prove wiring.** A splitter can hide a pump, a fast fan can resemble one and a slow or unsupported pump can go undetected. A PWM-only cooler can appear without a USB device. Leave unfamiliar connections under firmware control. Turn off automatic control before changing cooling hardware.
@@ -227,7 +233,7 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 
 ## Quiet profile
 
-Every 500 ms the controller takes the median of three temperature readings and applies a seven-second exponential filter. It interpolates six curve points and limits changes to five percentage points per second going up and two going down. After an increase, it waits eight seconds before slowing down. A one-point deadband reduces small downward corrections.
+Every 750 ms the active controller takes the median of three temperature readings and applies a seven-second exponential filter. It interpolates six curve points and limits changes to five percentage points per second going up and two going down. After an increase, it waits eight seconds before slowing down. A one-point deadband reduces small downward corrections.
 
 Raw heat overrides acoustic settings. RFlow uses the same fixed thresholds across hardware. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Native Windows does the same for an Intel thermal target below 89°C. Other thresholds may be unavailable.
 
@@ -252,7 +258,7 @@ cargo run --release --example bench
 
 On Windows, `./Build.ps1` checks the pinned modules, runs all tests including a Rust pipe fixture, and produces the portable ZIP. On Linux, `bash package-linux.sh` packages the release executable and licenses using Python 3. The benchmark excludes rendering and device I/O. Tests use temporary hwmon fixtures and a simulated fan. They cannot validate physical wiring or restoration.
 
-Both platforms share the controller, UI state and protocol in Rust. A background thread supplies the latest sensor readings every half second. All selected fans share one dedicated watchdog process. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. RFlow has no embedded browser or remote telemetry.
+Both platforms share the controller, UI state and protocol in Rust. A background thread supplies the sensor overview once a second. It sleeps while the window is minimized. All selected fans share one dedicated watchdog process. The Windows UI uses Win32/GDI+ and the Linux UI uses SDL2/Cairo. RFlow has no embedded browser or remote telemetry.
 
 ## License
 

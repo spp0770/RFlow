@@ -9,6 +9,9 @@ use std::time::Instant;
 
 pub const WIDTH: f32 = 1040.;
 pub const HEIGHT: f32 = 754.;
+// Dashboard, live sensors and read-only previews. Once verified, the
+// controller has its own deadline and never waits on the UI.
+pub const REFRESH_MS: u32 = 1000;
 pub const PLOT: Box2 = [108., 293., 517., 250.];
 pub const SLIDER_X: f32 = 710.;
 pub const SLIDER_W: f32 = 266.;
@@ -190,7 +193,11 @@ impl App {
     }
     pub fn guide_available(&self) -> bool {
         #[cfg(windows)]
-        if self.startup.job.is_some() || self.startup.guard.is_some() || self.access.busy() {
+        if self.startup.job.is_some()
+            || self.startup.guard.is_some()
+            || self.startup.retry_pending()
+            || self.access.busy()
+        {
             return false;
         }
         self.modal == Modal::None
@@ -217,7 +224,7 @@ impl App {
             if self.startup.job.is_some() {
                 return Some("Wait for Windows startup settings to finish saving.");
             }
-            if self.startup.guard.is_some() && !self.active() {
+            if self.startup.retry_pending() || self.startup.guard.is_some() && !self.active() {
                 return Some("Wait for the startup fan checks to finish.");
             }
             if self.access.busy() || self.access.page.is_some() || self.access.reopened {
@@ -384,7 +391,10 @@ impl App {
         let controlling = self.active();
         let modal = self.modal;
         #[cfg(windows)]
-        let updating = updating || self.access.busy() || self.startup.job.is_some();
+        let updating = updating
+            || self.access.busy()
+            || self.startup.job.is_some()
+            || self.startup.retry_pending();
         self.tick();
         let update_finished = self.updates.poll();
         if self.updates.take_restart() {
@@ -475,7 +485,7 @@ impl App {
             return Ok(());
         }
         let dt = if link.reads == 1 {
-            0.5
+            REFRESH_MS as f32 / 1000.
         } else {
             self.last.elapsed().as_secs_f32()
         };
@@ -514,12 +524,23 @@ impl App {
         Ok(())
     }
     pub fn stop(&mut self) {
+        #[cfg(windows)]
+        {
+            if self.startup.retry_pending() {
+                self.message = "Automatic retry canceled. Fans stay on automatic.".into();
+                self.zones.clear();
+            }
+            self.startup.cancel_retry();
+        }
         self.finish(None)
     }
     fn finish(&mut self, mut fault: Option<String>) {
         if self.scan.take().is_some() {
             self.modal = Modal::None;
         }
+        #[cfg(windows)]
+        let eligible =
+            fault.is_some() && self.control.is_some() && crate::startup::can_recover(self);
         let Some(link) = self.link.take() else { return };
         self.modal = Modal::None;
         self.message.clear();
@@ -538,10 +559,14 @@ impl App {
         }
         let result = if let Some(session) = self.control.take() {
             let (reason, restored) = session.finish();
-            fault = reason.or(fault);
+            // A concurrent UI-side veto (for example a suspected pump)
+            // always wins over a retriable worker error.
+            if fault.as_deref().is_none_or(|e| e == crate::control::FAILED) {
+                fault = reason.or(fault);
+            }
             restored
         } else {
-            link.stop()
+            link.close(&mut fault)
         };
         self.groups.reset();
         #[cfg(windows)]
@@ -556,13 +581,20 @@ impl App {
             let reason = fault.as_deref().unwrap_or("Fan control stopped.");
             let text = match &result {
                 Err(e) => format!("{reason} {e}"),
-                Ok(()) if was_active && !reason.contains("setting restored") => {
+                Ok(()) if was_active => {
                     format!("{reason} Original fan settings restored.")
                 }
                 Ok(()) => reason.to_owned(),
             };
             let _ = profile::record_fault(&text, &summary);
             self.last_fault = Some(format!("Last stop · {text}"));
+            #[cfg(windows)]
+            {
+                if eligible && result.is_ok() && crate::startup::retry(self, reason) {
+                    return;
+                }
+                self.startup.cancel_retry();
+            }
             self.error(text);
         } else if was_active && count > 1 {
             self.message = format!("Original settings restored for {count} fans.");
@@ -579,6 +611,14 @@ impl App {
         self.hover = Nothing;
         if self.updates.restarting() && act != Disconnect {
             return;
+        }
+        #[cfg(windows)]
+        if self.startup.retry_pending() {
+            match act {
+                Cancel | Disconnect => return self.stop(),
+                Go(crate::hub::Nav::Tab(_) | crate::hub::Nav::LivePage(_, _)) => {}
+                _ => return,
+            }
         }
         // Closing the update panel must never cancel a startup check, clear
         // hardware status or dismiss another dialog that replaced it.
@@ -917,7 +957,7 @@ impl App {
     }
     pub fn drag_to(&mut self, [x, y]: Pos) {
         #[cfg(windows)]
-        if self.startup.guard.is_some() {
+        if self.startup.guard.is_some() || self.startup.retry_pending() {
             return;
         }
         if self.active() || !self.editing() {
@@ -943,7 +983,7 @@ impl App {
     }
     pub fn adjust(&mut self, dx: i8, dy: i8) {
         #[cfg(windows)]
-        if self.startup.guard.is_some() {
+        if self.startup.guard.is_some() || self.startup.retry_pending() {
             return;
         }
         if self.active() || !self.editing() {
@@ -1256,7 +1296,7 @@ mod continuity_tests {
         let before = a.link.as_ref().unwrap().reads;
         // Longer than the independent watchdog. No application ticks or
         // redraws. The simulated CPU heats up partway through this pause.
-        thread::sleep(Duration::from_millis(3400));
+        thread::sleep(Duration::from_millis(3800));
         a.tick();
         assert!(a.active(), "{}", a.message);
         let l = a.link.as_ref().unwrap();
@@ -1272,7 +1312,7 @@ mod continuity_tests {
     #[ignore = "Uses a separate Rust hardware fixture"]
     fn stalled_fan_stops_while_window_is_busy_and_keeps_reason() {
         let mut a = engage("--fake-stall", false);
-        thread::sleep(Duration::from_millis(3100));
+        thread::sleep(Duration::from_millis(3800));
         assert!(a.control.as_ref().unwrap().ended());
         a.tick();
         assert!(!a.active() && a.modal == Modal::Error);

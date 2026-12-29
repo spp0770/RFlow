@@ -2,6 +2,7 @@
 mod cpu;
 mod driver;
 pub(crate) use driver::Driver;
+pub const BUS_BUSY: &str = "Hardware bus busy. Close other hardware tools.";
 mod fan;
 mod gpu;
 mod lpc;

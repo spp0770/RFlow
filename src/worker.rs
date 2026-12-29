@@ -8,6 +8,8 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_millis(2200);
+pub const HEARTBEAT: &str = "Controller heartbeat expired";
+pub const STALE_BATCH: &str = "Stale control batch";
 // Elapsed monotonic time is authoritative. Wall time also detects suspend
 // on systems where the monotonic clock pauses. A small backward time
 // correction is not a missed heartbeat.
@@ -172,7 +174,7 @@ pub trait Hardware {
                     break;
                 }
                 if expired(last.elapsed(), wall, TIMEOUT) {
-                    return Err("Controller heartbeat expired".into());
+                    return Err(HEARTBEAT.into());
                 }
                 last = Instant::now();
                 wall = SystemTime::now();
@@ -287,7 +289,7 @@ pub trait Hardware {
                         }
                         c.duty = demand[c.group];
                         if expired(last.elapsed(), wall, Duration::from_secs(1)) {
-                            return Err("Stale control batch".into());
+                            return Err(STALE_BATCH.into());
                         }
                         active = true;
                         // A failed driver call may still change the mode.
@@ -350,7 +352,7 @@ pub fn run(mut inventory: Result<impl Hardware>, list: bool) -> Result<()> {
         let receive = |limit| match rx.recv_timeout(limit) {
             Ok(cmd) => Ok(Some(cmd)),
             Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
-            Err(_) => Err("Controller heartbeat expired".to_string()),
+            Err(_) => Err(HEARTBEAT.into()),
         };
         let Some(open) = receive(Duration::from_secs(120))? else {
             return Ok(());

@@ -1,6 +1,8 @@
 //! Windows logon is opt-in. The elevated task runs a protected copy, never
 //! an executable or a script in Downloads, AppData or another writable path.
 mod desktop;
+mod recovery;
+pub use recovery::{can_recover, retry, suspend, wake};
 mod relaunch;
 mod replace;
 mod selection;
@@ -388,6 +390,7 @@ pub struct State {
     protected_copy: bool,
     approved: Option<Plan>,
     pending: Option<Plan>,
+    recovery: recovery::Recovery,
     pub job: Option<std::thread::JoinHandle<Result<Mode>>>,
 }
 pub struct Guard {
@@ -398,6 +401,8 @@ pub struct Guard {
     armed: Option<Instant>,
     response: bool,
     settled: bool,
+    // Only automatic recovery needs an additional cool, stable interval.
+    recovery_reads: Option<u8>,
 }
 fn report(dir: &Path, text: &str) {
     let _ = atomic_file(
@@ -407,6 +412,26 @@ fn report(dir: &Path, text: &str) {
     );
 }
 impl Guard {
+    fn ready_to_take_over(&mut self, link: &link::Link) -> bool {
+        let Some(count) = &mut self.recovery_reads else {
+            return true;
+        };
+        let normal = link.targets.iter().all(|t| {
+            t.sample.raw < 75.
+                && ((150..=10000).contains(&t.sample.rpm)
+                    || t.fan.gpu && t.waiting && t.sample.rpm == 0)
+        });
+        *count = if normal { count.saturating_add(1) } else { 0 };
+        usize::from(*count) >= crate::worker::READS
+    }
+
+    fn recheck_binding(&self) -> Result<()> {
+        if self.recovery_reads.is_some() && Plan::read(&self.dir).as_ref() != Ok(&self.binding) {
+            return Err("Saved fans changed during recovery. Control stays off.".into());
+        }
+        Ok(())
+    }
+
     // A configured task alone does not mean this window owns the fans.
     // Only the verified sign-in controller may request a guarded restart.
     pub fn can_resume(&self, a: &App) -> bool {
@@ -497,7 +522,8 @@ impl Guard {
                     return Ok(());
                 }
             }
-            if link.reads >= 6 && link.can_arm() {
+            if self.ready_to_take_over(link) && link.reads >= 6 && link.can_arm() {
+                self.recheck_binding()?;
                 self.note("Fan checks passed. Verifying control.");
                 self.armed = Some(Instant::now());
                 groups.takeover();
@@ -553,7 +579,14 @@ impl Guard {
                 return Err("CPU_FAN signature changed".into());
             }
             self.low += u32::from(s.rpm < 1300);
-            if link.reads >= 32 && self.low >= 8 && s.raw < 75. && s.rpm <= 1450 && link.can_arm() {
+            if self.ready_to_take_over(link)
+                && link.reads >= 32
+                && self.low >= 8
+                && s.raw < 75.
+                && s.rpm <= 1450
+                && link.can_arm()
+            {
+                self.recheck_binding()?;
                 self.note(&format!(
                     "Matched CPU_FAN at {} RPM and protected CPU_OPT. Checking response.",
                     s.rpm
@@ -667,6 +700,10 @@ pub fn initialize(a: &mut App, resume: bool) -> Result<()> {
 // A deliberate restart from the protected dashboard gets exactly the
 // sign-in checks. Cached names, UI selections and old RPMs grant no access.
 pub fn resume_saved(a: &mut App) -> Result<()> {
+    let dir = verify_saved(a)?;
+    start_approved(a, dir)
+}
+fn verify_saved(a: &App) -> Result<PathBuf> {
     if !a.startup.can_start(a) {
         return Err("Saved fan controls are unavailable.".into());
     }
@@ -677,54 +714,76 @@ pub fn resume_saved(a: &mut App) -> Result<()> {
     {
         return Err("Startup settings changed. Reopen RFlow to check your fans.".into());
     }
-    start_approved(a, dir)
+    Ok(dir)
 }
-fn start_approved(a: &mut App, dir: PathBuf) -> Result<()> {
+fn approved_plan(a: &App, dir: &Path) -> Result<Plan> {
     if a.startup.mode != Mode::Cpu
         || !a.startup.protected_copy
         || std::env::current_exe().map_err(err)? != dir.join("RFlow.exe")
     {
         return Err("RFlow sign-in task or installation changed.".into());
     }
-    let mut start = || -> Result<()> {
-        let binding = Plan::read(&dir)?;
-        if Some(&binding) != a.startup.approved.as_ref() {
-            return Err("Saved fan selection changed.".into());
+    let binding = Plan::read(dir)?;
+    if Some(&binding) != a.startup.approved.as_ref() {
+        return Err("Saved fan selection changed.".into());
+    }
+    binding.check(a)?;
+    Ok(binding)
+}
+fn approved_scan(binding: &Plan) -> Result<link::Scan> {
+    match binding {
+        Plan::Cpu(_) => link::Scan::cpu_only(),
+        Plan::Fans(_) => link::Scan::approved(),
+    }
+}
+fn open_checked(
+    a: &mut App,
+    dir: PathBuf,
+    binding: Plan,
+    mut scan: link::Scan,
+    recovering: bool,
+) -> Result<()> {
+    for fan in &mut scan.fans {
+        a.hub.live.risks.protect(fan);
+    }
+    match &binding {
+        Plan::Cpu(_) => {
+            let i = pair(&scan.fans)?;
+            a.link = Some(scan.open(i, false)?);
         }
-        binding.check(a)?;
-        sync::refresh_helper(&dir);
-        match &binding {
-            Plan::Cpu(_) => {
-                let scan = scan()?;
-                let i = pair(&scan.fans)?;
-                a.link = Some(scan.open(i, false)?);
-            }
-            Plan::Fans(p) => {
-                let mut scan = link::Scan::approved()?;
-                while !scan.ready {
-                    scan.poll()?;
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-                p.open(a, scan)?;
-            }
-        }
-        a.startup.approved = Some(binding.clone());
-        a.restart();
-        a.startup.guard = Some(Guard {
-            dir: dir.clone(),
-            binding,
-            started: Instant::now(),
-            low: 0,
-            armed: None,
-            response: false,
-            settled: false,
-        });
+        Plan::Fans(p) => p.open(a, scan)?,
+    }
+    a.message.clear();
+    a.restart();
+    a.startup.guard = Some(Guard {
+        dir: dir.clone(),
+        binding,
+        started: Instant::now(),
+        low: 0,
+        armed: None,
+        response: false,
+        settled: false,
+        recovery_reads: recovering.then_some(0),
+    });
+    if !recovering {
         a.hub.tab = crate::hub::Tab::Curves;
-        report(
-            &dir,
-            "Checking saved fans before takeover. Pump headers stay read-only.",
-        );
-        Ok(())
+    }
+    report(
+        &dir,
+        "Checking saved fans before takeover. Pump headers stay read-only.",
+    );
+    Ok(())
+}
+fn start_approved(a: &mut App, dir: PathBuf) -> Result<()> {
+    let mut start = || -> Result<()> {
+        let binding = approved_plan(a, &dir)?;
+        sync::refresh_helper(&dir);
+        let mut scan = approved_scan(&binding)?;
+        while !scan.ready {
+            scan.poll()?;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        open_checked(a, dir.clone(), binding, scan, false)
     };
     let result = start();
     if let Err(e) = &result {
@@ -733,6 +792,12 @@ fn start_approved(a: &mut App, dir: PathBuf) -> Result<()> {
     result
 }
 impl State {
+    pub fn retry_pending(&self) -> bool {
+        self.recovery.pending()
+    }
+    pub fn cancel_retry(&mut self) {
+        self.recovery = Default::default();
+    }
     pub fn can_start(&self, a: &App) -> bool {
         self.protected_copy
             && a.machine.admin
@@ -765,7 +830,7 @@ impl State {
     }
     pub fn checkbox(&self, a: &App) -> (bool, bool, String) {
         let busy = self.job.is_some() || a.updates.installing();
-        let waiting = self.guard.is_some() && !a.active();
+        let waiting = self.retry_pending() || self.guard.is_some() && !a.active();
         let active = a.active();
         let checked = if active {
             self.same(a)
@@ -885,6 +950,7 @@ pub fn toggle(a: &mut App) -> Result<()> {
     Ok(())
 }
 pub fn poll(a: &mut App) {
+    recovery::poll(a);
     if a.startup.job.as_ref().is_some_and(|job| job.is_finished()) {
         let result = a
             .startup

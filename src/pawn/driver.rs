@@ -157,7 +157,7 @@ impl Lock {
                 }
                 result
             }
-            _ => Err("Hardware bus busy. Close other hardware tools.".into()),
+            _ => Err(super::BUS_BUSY.into()),
         }
     }
 }

@@ -142,6 +142,19 @@ impl View<'_> {
             }
             self.zones.push((b, action));
         }
+        #[cfg(windows)]
+        if a.startup.retry_pending() {
+            c.text(
+                [445., 18., 375., 38.],
+                "Waiting to resume saved fans…",
+                15.,
+                DIM,
+                true,
+                RIGHT,
+            );
+            self.button([834., 19., 174., 36.], "Cancel retry", Disconnect, EDGE);
+            return;
+        }
         if a.active() {
             self.restore_button();
         }

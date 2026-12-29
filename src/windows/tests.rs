@@ -439,6 +439,13 @@ fn fan_editor_and_sensor_navigation() {
             render(&mut a, "group-stopped");
             assert!(a.link.is_none() && a.latest.is_none());
             assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
+            assert!(crate::startup::retry(&mut a, crate::worker::HEARTBEAT));
+            render(&mut a, "retry");
+            assert_eq!(a.hit([903., 35.]), Action::Disconnect);
+            assert_eq!(a.hit([899., 119.]), Action::Nothing);
+            a.action(Action::Disconnect);
+            assert!(!a.startup.retry_pending());
+            render(&mut a, "retry-canceled");
         }
         assert_eq!(a.hit([500., 36.]), Action::Nothing);
         assert_eq!(

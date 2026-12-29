@@ -68,6 +68,7 @@ fn startup_waits_for_idle_and_checks_the_response() {
         armed: None,
         response: false,
         settled: false,
+        recovery_reads: None,
     };
     let mut ctl = rflow::Controller::default();
     for n in 1..=34 {

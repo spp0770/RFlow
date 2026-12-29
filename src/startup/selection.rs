@@ -502,6 +502,7 @@ mod tests {
             armed: None,
             response: false,
             settled: false,
+            recovery_reads: None,
         });
         assert!(!a.startup.checkbox(&a).1);
         let start = Instant::now();

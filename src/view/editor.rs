@@ -4,6 +4,29 @@ use super::*;
 impl View<'_> {
     pub(super) fn editor(&mut self) {
         let (a, c) = (self.a, self.c);
+        #[cfg(windows)]
+        if a.startup.retry_pending() {
+            self.panel([176., 267., 688., 218.]);
+            c.logo(225., 318., 18., MINT);
+            c.text(
+                [260., 296., 557., 44.],
+                "Fan control paused",
+                23.,
+                FG,
+                true,
+                LEFT,
+            );
+            c.text([210., 357., 618., 32.], &a.message, 16., FG, false, LEFT);
+            c.text(
+                [210., 402., 618., 32.],
+                "Your saved curves will resume when all checks pass.",
+                15.,
+                DIM,
+                false,
+                LEFT,
+            );
+            return;
+        }
         c.text(
             [32., 96., 171., 46.],
             if a.slot().is_some() {

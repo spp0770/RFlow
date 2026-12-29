@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PERIOD: Duration = Duration::from_millis(500);
-const FAILED: &str = "Fan control thread stopped. Check cooling.";
+const PERIOD: Duration = Duration::from_millis(750);
+pub const FAILED: &str = "Fan control thread stopped. Check cooling.";
 struct Frame {
     samples: [(Sample, bool); MAX_FANS],
     readings: [Reading; MAX_FANS],
@@ -57,8 +57,9 @@ impl Session {
                 let Ok(mut drive) = init.recv() else {
                     return (None, Err(FAILED.into()));
                 };
-                let fault = drive.run(rx, &publish).err();
-                (fault, drive.link.stop())
+                let mut fault = drive.run(rx, &publish).err();
+                let restored = drive.link.close(&mut fault);
+                (fault, restored)
             })
             .map_err(|e| e.to_string())?;
         let drive = Drive {
@@ -138,6 +139,9 @@ impl Drive {
             };
             let now = Instant::now();
             let dt = now.duration_since(self.last).as_secs_f32();
+            if dt > 2. {
+                return Err(crate::link::SAMPLE_TIMEOUT.into());
+            }
             self.last = now;
             let mut frame = Frame {
                 samples: Default::default(),

@@ -15,6 +15,9 @@ struct Mock {
 }
 impl Hardware for Mock {
     fn describe(&self) -> String {
+        if self.mode.starts_with("--saved-") {
+            return "T\tTest CPU\tGPU\nF\t0\tIT8696E / CPU_FAN\t900\t-\nF\t1\tIT8696E / CPU_OPT\t2850\tProtected pump\nF\t2\tIT8696E / SYS_FAN2\t850\t-\nF\t3\tIT8696E / SYS_FAN3\t780\t-\nREADY".into();
+        }
         "T\tTest CPU\tGPU\nF\t0\tCPU_FAN\t900\t-\nF\t1\tGPU fan\t990\tMonitoring only\nF\t2\tSYS_FAN2\t850\t-\nG\t3\tRTX 3080 / fan 1\t2850\t-\nG\t4\tRTX 3080 / fan 2\t2990\t-\nF\t5\tCPU_OPT\t2700\tProtected pump\nREADY".into()
     }
     fn select(&self, index: usize, _: bool) -> Result<()> {
@@ -24,6 +27,24 @@ impl Hardware for Mock {
         Ok(())
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+        if self.mode.starts_with("--saved-") {
+            if self.cycles >= 2 && index == 0 {
+                match self.mode.as_str() {
+                    "--saved-timeout" | "--saved-unrestored" => {
+                        return Err(worker::HEARTBEAT.into());
+                    }
+                    "--saved-stall" => return Ok((51000, 0)),
+                    "--saved-pump" => return Ok((51000, 2900)),
+                    _ => {}
+                }
+            }
+            let rpm = if index == 0 && self.cycles > 0 {
+                1800
+            } else {
+                [900, 2850, 850, 780][index]
+            };
+            return Ok((53000, rpm));
+        }
         if index == 0 && self.cycles >= 4 {
             match self.mode.as_str() {
                 "--fake-heat" => return Ok((87000, 1600)),
@@ -50,7 +71,7 @@ impl Hardware for Mock {
         }
     }
     fn graphics_fan(&self, index: usize) -> bool {
-        matches!(index, 3 | 4)
+        !self.mode.starts_with("--saved-") && matches!(index, 3 | 4)
     }
     fn apply(&mut self, index: usize, _: u32) -> Result<()> {
         if index == 0 {
@@ -62,6 +83,9 @@ impl Hardware for Mock {
         Ok(())
     }
     fn restore(&mut self, _: usize) -> Result<()> {
+        if self.mode == "--saved-unrestored" {
+            return Err("Failed to restore".into());
+        }
         Ok(())
     }
 }
