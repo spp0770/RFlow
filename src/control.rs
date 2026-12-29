@@ -9,6 +9,7 @@ use rflow::{Controller, Curve, Reading};
 use std::{
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -23,10 +24,28 @@ struct Frame {
     reads: usize,
 }
 type Latest = Arc<Mutex<Option<Frame>>>;
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+// An idle window needs just one notification, after the hardware worker
+// has finished restoring control. Mark completion before posting the event:
+// the event loop may see it before the thread's JoinHandle is signalled.
+struct Completion {
+    done: Arc<AtomicBool>,
+    wake: Option<Wake>,
+}
+impl Drop for Completion {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
 
 pub struct Session {
     cancel: Sender<()>,
     latest: Latest,
+    done: Arc<AtomicBool>,
     worker: JoinHandle<(Option<String>, Result<()>)>,
 }
 struct Drive {
@@ -35,6 +54,8 @@ struct Drive {
     ctl: Controller,
     curve: Curve,
     last: Instant,
+    #[cfg(windows)]
+    guard: Option<crate::startup::Guard>,
 }
 
 impl Session {
@@ -44,16 +65,24 @@ impl Session {
         ctl: &Controller,
         curve: Curve,
         last: Instant,
+        wake: Option<Wake>,
+        #[cfg(windows)] guard: Option<crate::startup::Guard>,
     ) -> Result<Self> {
         let (cancel, rx) = mpsc::channel();
         let latest = Latest::default();
         let publish = latest.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let completion = Completion {
+            done: done.clone(),
+            wake,
+        };
         // Allocate the thread first. If spawning fails the caller still owns
         // the connection and can explicitly request firmware restoration.
         let (start, init) = mpsc::sync_channel::<Box<Drive>>(1);
         let worker = thread::Builder::new()
             .name("RFlow control".into())
             .spawn(move || {
+                let _completion = completion;
                 let Ok(mut drive) = init.recv() else {
                     return (None, Err(FAILED.into()));
                 };
@@ -68,17 +97,20 @@ impl Session {
             ctl: ctl.clone(),
             curve,
             last,
+            #[cfg(windows)]
+            guard,
         };
         start.send(Box::new(drive)).map_err(|_| FAILED)?;
         Ok(Self {
             cancel,
             latest,
+            done,
             worker,
         })
     }
 
     pub fn ended(&self) -> bool {
-        self.worker.is_finished()
+        self.done.load(Ordering::Acquire)
     }
     pub fn poll(&self, link: &mut Link, groups: &mut Groups, ctl: &mut Controller) -> Result<bool> {
         let Some(frame) = self.latest.lock().map_err(|_| FAILED)?.take() else {
@@ -143,6 +175,17 @@ impl Drive {
                 return Err(crate::link::SAMPLE_TIMEOUT.into());
             }
             self.last = now;
+            // Only already-verified guards reach this thread. Keep checking
+            // the live outputs against the approved plan on every sample,
+            // even if the UI sleeps or is temporarily unresponsive.
+            #[cfg(windows)]
+            if let Some(guard) = &mut self.guard {
+                if self.link.automatic {
+                    guard.update_set(&mut self.link, &mut self.groups)?;
+                } else {
+                    guard.update(&mut self.link, &sample, self.curve, &mut self.ctl)?;
+                }
+            }
             let mut frame = Frame {
                 samples: Default::default(),
                 readings: Default::default(),

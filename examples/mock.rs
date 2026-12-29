@@ -34,6 +34,7 @@ impl Hardware for Mock {
                         return Err(worker::HEARTBEAT.into());
                     }
                     "--saved-stall" => return Ok((51000, 0)),
+                    "--saved-low" => return Ok((51000, 300)),
                     "--saved-pump" => return Ok((51000, 2900)),
                     _ => {}
                 }

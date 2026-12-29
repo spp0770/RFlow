@@ -29,6 +29,8 @@ struct Frame {
 struct Latest {
     names: Option<Vec<String>>,
     frame: Option<Frame>,
+    paused: bool,
+    pending: usize,
 }
 
 struct Source {
@@ -75,6 +77,9 @@ fn stream(reader: &mut impl Sensors, rx: Receiver<bool>, latest: &Mutex<Latest>)
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(pause) => {
                 paused = pause;
+                let mut slot = latest.lock().map_err(|_| "Sensor stream stopped")?;
+                slot.paused = paused;
+                slot.pending = slot.pending.saturating_sub(1);
                 due = Instant::now();
                 continue;
             }
@@ -154,9 +159,24 @@ impl Live {
     }
 
     pub fn pause(&self, paused: bool) {
-        if let Some(source) = &self.source {
+        if let Some(source) = &self.source
+            && let Ok(mut slot) = source.newest.lock()
+        {
+            // A fast restore/minimize pair can leave an earlier pause
+            // acknowledged while a resume is still queued.
+            slot.pending += 1;
             let _ = source.pause.send(paused);
         }
+    }
+
+    // Let the final in-flight overview (including any pump veto) reach
+    // Live::poll before the minimized dashboard stops waking up.
+    pub fn parked(&self) -> bool {
+        self.source.as_ref().is_none_or(|s| {
+            s.newest
+                .try_lock()
+                .is_ok_and(|latest| latest.paused && latest.pending == 0 && latest.frame.is_none())
+        })
     }
 
     pub fn shutdown(&mut self) {

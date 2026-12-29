@@ -90,6 +90,13 @@ pub fn run(smoke: bool) -> Result<(), String> {
         ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
     let pitch = surface.stride() as u32;
     let mut app = App::new();
+    struct ControlDone;
+    let subsystem = sdl.event()?;
+    subsystem.register_custom_event::<ControlDone>()?;
+    let sender = subsystem.event_sender();
+    app.wake = Some(std::sync::Arc::new(move || {
+        let _ = sender.push_custom_event(ControlDone);
+    }));
     if smoke {
         app.action(Action::Guide(crate::guide::Command::Open));
     } else {
@@ -174,11 +181,20 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 continue;
             }
         }
-        let timeout = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u32;
-        if let Some(event) = events.wait_event_timeout(timeout.max(1)) {
+        let parked = hidden && app.can_park() && !app.control_ended();
+        let event = if parked {
+            Some(events.wait_event())
+        } else {
+            let timeout = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u32;
+            events.wait_event_timeout(timeout.max(1))
+        };
+        if let Some(event) = event {
             match event {
+                Event::User { .. } => {
+                    let _ = event.as_user_event_type::<ControlDone>();
+                }
                 Event::Quit { .. }
                 | Event::Window {
                     win_event: WindowEvent::Close,
@@ -200,6 +216,7 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 } => {
                     if hidden {
                         app.hub.live.pause(false);
+                        app.sync_control();
                     }
                     hidden = false;
                     redraw = true;
@@ -252,10 +269,8 @@ pub fn run(smoke: bool) -> Result<(), String> {
                 _ => {}
             }
         }
-        if Instant::now() >= deadline {
-            if !hidden || app.link.is_some() || app.scan.is_some() || app.updates.installing() {
-                redraw |= app.refresh();
-            }
+        if app.control_ended() || ((!parked || !hidden) && Instant::now() >= deadline) {
+            redraw |= app.refresh();
             if hidden && app.modal == Modal::Error {
                 window.restore();
             }

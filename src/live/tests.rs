@@ -49,13 +49,18 @@ fn paused_worker_sleeps_and_only_publishes_the_latest_frame() {
     );
     for n in 1..=2 {
         live.pause(false);
+        assert!(!live.parked());
         assert_eq!(reads.recv_timeout(Duration::from_secs(2)), Ok(n));
         live.pause(true);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
+    assert!(
+        !live.parked(),
+        "a pending sensor frame must be checked first"
+    );
     loop {
         live.poll(None);
-        if live.values.get(1) == Some(&Some(1802.)) {
+        if live.parked() && live.values.get(1) == Some(&Some(1802.)) {
             break;
         }
         assert!(Instant::now() < deadline);

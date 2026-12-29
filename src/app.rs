@@ -120,6 +120,7 @@ pub struct App {
     pub modal: Modal,
     pub link: Option<Link>,
     control: Option<crate::control::Session>,
+    pub wake: Option<crate::control::Wake>,
     pub last_fault: Option<String>,
     pub scan: Option<link::Scan>,
     pub fan: Option<usize>,
@@ -163,6 +164,7 @@ impl App {
             modal: Modal::None,
             link: None,
             control: None,
+            wake: None,
             last_fault: None,
             scan: None,
             fan: None,
@@ -383,6 +385,40 @@ impl App {
         self.applied = 0;
         self.smoothing = false;
     }
+    // Only the established control loop is independent. Preview reads,
+    // startup, retries and asynchronous tasks still need their heartbeat.
+    pub fn can_park(&self) -> bool {
+        #[cfg(windows)]
+        if self.startup.retry_pending()
+            || self.startup.job.is_some()
+            || self.access.busy()
+            || self.access.reopened
+        {
+            return false;
+        }
+        self.modal != Modal::Error
+            && !self.updates.busy()
+            && !self.updates.reopening
+            && self.scan.is_none()
+            && !matches!(self.guide.review, Review::Scanning(_) | Review::Preview(_))
+            && (self.link.is_none() || self.wake.is_some() && self.control.is_some())
+            && self.hub.live.parked()
+    }
+
+    pub fn control_ended(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(crate::control::Session::ended)
+    }
+
+    // Read the latest published frame for hover or restore. Never send
+    // an extra READ/SET or advance a preview on a mouse event.
+    pub fn sync_control(&mut self) {
+        if self.control.is_some() {
+            self.update_curve();
+        }
+    }
+
     // Poll workers on every heartbeat, but skip painting an idle editor.
     pub fn refresh(&mut self) -> bool {
         use crate::hub::Tab;
@@ -467,7 +503,9 @@ impl App {
         self.hub.live.risks.check(link)?;
         let Some(s) = next else { return Ok(()) };
         #[cfg(windows)]
-        if let Some(guard) = &mut self.startup.guard {
+        if self.control.is_none()
+            && let Some(guard) = &mut self.startup.guard
+        {
             if link.automatic {
                 guard.update_set(link, &mut self.groups)?;
             } else {
@@ -515,7 +553,12 @@ impl App {
                 &self.ctl,
                 curve,
                 self.last,
+                self.wake.clone(),
+                #[cfg(windows)]
+                self.startup.guard.clone(),
             )?);
+            #[cfg(windows)]
+            self.startup.control_verified();
             self.last_fault = None;
         }
         if grouped {
@@ -1258,9 +1301,13 @@ mod tests {
 #[cfg(test)]
 mod continuity_tests {
     use super::*;
-    use std::{thread, time::Duration};
-    fn engage(mode: &str, group: bool) -> App {
+    use std::{sync::mpsc, thread, time::Duration};
+    fn engage(mode: &str, group: bool) -> (App, mpsc::Receiver<()>) {
         let mut a = App::new();
+        let (wake, events) = mpsc::channel();
+        a.wake = Some(std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
         let mut scan = link::Scan::fixture(mode);
         let start = Instant::now();
         while !scan.ready {
@@ -1275,6 +1322,7 @@ mod continuity_tests {
         };
         a.link = Some(scan.open_many(&picks, false).unwrap());
         while a.control.is_none() {
+            assert!(!a.can_park(), "preview and takeover still need servicing");
             thread::sleep(Duration::from_millis(20));
             a.tick();
             assert!(
@@ -1287,17 +1335,21 @@ mod continuity_tests {
                 a.action(Action::Arm);
             }
         }
-        a
+        assert!(a.can_park());
+        (a, events)
     }
     #[test]
     #[ignore = "Uses a separate Rust hardware fixture"]
     fn unresponsive_dashboard_does_not_interrupt_group_or_heat_response() {
-        let mut a = engage("--fake-heat", true);
+        let (mut a, events) = engage("--fake-heat", true);
         let before = a.link.as_ref().unwrap().reads;
         // Longer than the independent watchdog. No application ticks or
         // redraws. The simulated CPU heats up partway through this pause.
-        thread::sleep(Duration::from_millis(3800));
-        a.tick();
+        assert_eq!(
+            events.recv_timeout(Duration::from_millis(3800)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        a.sync_control();
         assert!(a.active(), "{}", a.message);
         let l = a.link.as_ref().unwrap();
         assert!(l.reads >= before + 4);
@@ -1311,11 +1363,14 @@ mod continuity_tests {
     #[test]
     #[ignore = "Uses a separate Rust hardware fixture"]
     fn stalled_fan_stops_while_window_is_busy_and_keeps_reason() {
-        let mut a = engage("--fake-stall", false);
-        thread::sleep(Duration::from_millis(3800));
-        assert!(a.control.as_ref().unwrap().ended());
+        let (mut a, events) = engage("--fake-stall", false);
+        events
+            .recv_timeout(Duration::from_secs(6))
+            .expect("a fault must wake a parked dashboard");
+        assert!(a.control_ended());
         a.tick();
         assert!(!a.active() && a.modal == Modal::Error);
+        assert!(!a.can_park());
         assert!(
             a.message.contains("stalled") && a.message.contains("restored"),
             "{}",

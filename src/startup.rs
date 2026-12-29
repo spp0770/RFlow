@@ -393,6 +393,7 @@ pub struct State {
     recovery: recovery::Recovery,
     pub job: Option<std::thread::JoinHandle<Result<Mode>>>,
 }
+#[derive(Clone)]
 pub struct Guard {
     dir: PathBuf,
     binding: Plan,
@@ -792,6 +793,9 @@ fn start_approved(a: &mut App, dir: PathBuf) -> Result<()> {
     result
 }
 impl State {
+    pub fn control_verified(&mut self) {
+        self.recovery.verified();
+    }
     pub fn retry_pending(&self) -> bool {
         self.recovery.pending()
     }

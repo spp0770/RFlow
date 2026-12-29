@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::size_of,
     ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -21,10 +22,12 @@ thread_local! {
     static APP:RefCell<App>=RefCell::new(App::new());
     static SCALE:Cell<f32>=const {Cell::new(1.)};
     static TASKBAR:Cell<u32>=const {Cell::new(0)};
+    static LAST_HOVER:Cell<Option<Instant>>=const {Cell::new(None)};
 }
 
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const TRAY: u32 = WM_APP + 10;
+const CONTROL_DONE: u32 = WM_APP + 11;
 
 fn value(path: *const u16, key: *const u16) -> String {
     let mut buf = [0u16; 256];
@@ -91,11 +94,18 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
-        uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
-        uCallbackMessage: TRAY,
-        hIcon: icon(),
         ..Default::default()
     };
+    if action == NIM_DELETE {
+        return unsafe { Shell_NotifyIconW(action, &data) != 0 };
+    }
+    data.uFlags = NIF_TIP;
+    if action == NIM_ADD {
+        LAST_HOVER.set(None);
+        data.uFlags |= NIF_ICON | NIF_MESSAGE;
+        data.uCallbackMessage = TRAY;
+        data.hIcon = icon();
+    }
     let tip = APP.with_borrow(|a| {
         if a.startup.retry_pending() {
             "RFlow   Waiting to check saved fans…".into()
@@ -123,6 +133,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
 
 fn show(hwnd: HWND) {
     APP.with_borrow_mut(|a| {
+        a.sync_control();
         a.updates.hidden = false;
         a.hub.live.pause(false);
         // A monitor-only tray launch still owes the user their walkthrough.
@@ -136,6 +147,28 @@ fn show(hwnd: HWND) {
         SetTimer(hwnd, 1, REFRESH_MS, None);
         InvalidateRect(hwnd, null(), 0);
     }
+}
+
+fn hover_tray(hwnd: HWND) {
+    let now = Instant::now();
+    if LAST_HOVER
+        .get()
+        .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+    {
+        return;
+    }
+    LAST_HOVER.set(Some(now));
+    // Let CONTROL_DONE handle a fault even if it races a hover.
+    let changed = APP.with_borrow_mut(|a| {
+        a.sync_control();
+        a.modal == Modal::Error || a.startup.retry_pending()
+    });
+    if changed {
+        unsafe {
+            SetTimer(hwnd, 1, REFRESH_MS, None);
+        }
+    }
+    tray(hwnd, NIM_MODIFY);
 }
 
 fn pos(l: LPARAM) -> Pos {
@@ -205,29 +238,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             }
-            WM_TIMER => {
+            CONTROL_DONE if !APP.with_borrow(App::control_ended) => return 0,
+            WM_TIMER | CONTROL_DONE => {
                 let hidden = IsWindowVisible(hwnd) == 0;
                 let (error, idle, repaint) = APP.with_borrow_mut(|a| {
-                    let repaint = if !hidden
-                        || a.link.is_some()
-                        || a.startup.retry_pending()
-                        || a.updates.installing()
-                        || a.startup.job.is_some()
-                        || a.access.busy()
-                    {
-                        a.refresh()
-                    } else {
-                        false
-                    };
-                    (
-                        a.modal == Modal::Error,
-                        a.link.is_none()
-                            && !a.startup.retry_pending()
-                            && a.startup.job.is_none()
-                            && !a.updates.installing()
-                            && !a.access.busy(),
-                        repaint,
-                    )
+                    let repaint = a.refresh();
+                    (a.modal == Modal::Error, hidden && a.can_park(), repaint)
                 });
                 if APP.with_borrow(|a| a.access.reopened || a.updates.reopening) {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -236,7 +252,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         show(hwnd);
                     } else if idle {
                         KillTimer(hwnd, 1);
-                    } else {
+                    } else if msg == CONTROL_DONE {
+                        // A verified, temporary interruption scheduled a retry.
+                        SetTimer(hwnd, 1, REFRESH_MS, None);
                         tray(hwnd, NIM_MODIFY);
                     }
                 } else if repaint {
@@ -357,20 +375,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         a.updates.hidden = true;
                         a.hub.live.pause(true);
                     });
-                    if APP.with_borrow(|a| {
-                        a.link.is_none()
-                            && !a.startup.retry_pending()
-                            && a.startup.job.is_none()
-                            && !a.updates.installing()
-                            && !a.access.busy()
-                    }) {
-                        KillTimer(hwnd, 1);
-                    }
+                    // The next timer drains any last sensor frame and parks
+                    // only after the overview confirms it is asleep.
                 } else {
                     return DefWindowProcW(hwnd, msg, wp, lp);
                 }
             }
             TRAY => match lp as u32 {
+                WM_MOUSEMOVE => hover_tray(hwnd),
                 WM_LBUTTONUP => show(hwnd),
                 WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
@@ -511,6 +523,10 @@ pub fn run(setup: Option<crate::access::Origin>) {
             let tray_start =
                 resume && !show || std::env::args_os().nth(1).is_some_and(|s| s == "--tray");
             let minimize = APP.with_borrow_mut(|a| {
+                let window_id = hwnd as usize;
+                a.wake = Some(std::sync::Arc::new(move || {
+                    PostMessageW(window_id as HWND, CONTROL_DONE, 0, 0);
+                }));
                 a.initialize(!tray_start && !resume && setup.is_none());
                 if let Err(e) = crate::startup::initialize(a, resume) {
                     a.error(e);

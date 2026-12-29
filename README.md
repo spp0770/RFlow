@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.10.3. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.10.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -144,7 +144,9 @@ Tasks created before 0.8.1 lack this helper. To migrate one manually, disable th
 
 ## If control stops
 
-Once the first settings and any Windows startup checks are verified, a dedicated Rust thread runs the active curves every 750 ms. The dashboard and the full sensor list refresh once a second. It keeps reading temperatures and requesting fan speeds while the dashboard is busy or minimized. The hardware worker still checks fresh readings, pump protection, emergency cooling and the connection on every request.
+Once the first settings and any Windows startup checks are verified, a dedicated Rust thread runs the active curves every **750 ms**, even when minimized. The hardware worker checks fresh readings, pump protection, emergency cooling and the connection independently. The control thread checks approved Windows fan speeds and settings on every sample.
+
+The visible dashboard and the full sensor list refresh once a second. When minimized, RFlow pauses the sensor overview and stops the dashboard timer once startup, previews and other pending tasks finish. A control fault wakes the dashboard for recovery or an alert. On Windows, hover over the tray icon to see the latest reading without requesting another hardware sample.
 
 A stalled fan, unreliable readings, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
 

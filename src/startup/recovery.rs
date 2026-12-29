@@ -32,6 +32,12 @@ impl Recovery {
         !matches!(self.phase, Phase::Idle)
     }
 
+    pub(super) fn verified(&mut self) {
+        if self.attempts > 0 {
+            self.verified_since = Some(Instant::now());
+        }
+    }
+
     fn schedule(&mut self, now: Instant) -> bool {
         if self
             .verified_since
@@ -120,16 +126,7 @@ pub fn wake(a: &mut App) {
 pub(super) fn poll(a: &mut App) {
     let r = &mut a.startup.recovery;
     match r.phase {
-        Phase::Idle => {
-            if r.attempts > 0
-                && r.verified_since.is_none()
-                && a.startup.guard.as_ref().is_some_and(|g| g.verified())
-            {
-                r.verified_since = Some(Instant::now());
-            }
-            return;
-        }
-        Phase::Sleeping => return,
+        Phase::Idle | Phase::Sleeping => return,
         Phase::Waiting { due, .. } if Instant::now() < due => return,
         _ => {}
     }
@@ -244,6 +241,7 @@ mod tests {
         wake(&mut a);
         assert!(!a.startup.retry_pending());
         assert!(queue(&mut a));
+        assert!(!a.can_park());
         assert!(!a.guide_available() && a.update_blocker().is_some());
         a.action(Action::Startup);
         a.action(Action::ResumeSaved);
@@ -298,8 +296,9 @@ mod tests {
         }
     }
 
-    fn connect(mode: &str, dir: &Path) -> App {
+    fn connect_with_wake(mode: &str, dir: &Path, wake: Option<crate::control::Wake>) -> App {
         let mut a = App::new();
+        a.wake = wake;
         let binding = plan(&mut a, dir);
         let mut scan = link::Scan::fixture(mode);
         while !scan.ready {
@@ -309,6 +308,46 @@ mod tests {
         open_checked(&mut a, dir.to_owned(), binding, scan, false).unwrap();
         until(&mut a, can_recover);
         a
+    }
+
+    fn connect(mode: &str, dir: &Path) -> App {
+        connect_with_wake(mode, dir, None)
+    }
+
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn sleeping_dashboard_keeps_the_approved_speed_guard_and_wakes_for_recovery() {
+        let dir = std::env::temp_dir().join(format!("rflow-wake-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for mode in ["--saved-low", "--saved-timeout"] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut a = connect_with_wake(
+                mode,
+                &dir,
+                Some(std::sync::Arc::new(move || {
+                    let _ = tx.send(());
+                })),
+            );
+            // 300 RPM passes the generic worker threshold but fails the
+            // approved X870 CPU_FAN minimum on the first independent tick.
+            assert!(a.can_park());
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(a.control_ended());
+            a.refresh();
+            assert!(!a.active() && !a.can_park());
+            if mode == "--saved-low" {
+                assert!(a.modal == Modal::Error && a.message.contains("CPU_FAN speed"));
+                assert!(!a.startup.retry_pending());
+            } else {
+                assert!(a.modal == Modal::None && a.startup.retry_pending());
+                a.action(Action::Disconnect);
+                assert!(a.can_park());
+            }
+        }
+        for name in ["resume.json", "session.txt"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
     }
 
     fn recheck(a: &mut App, dir: &Path) -> Result<()> {
