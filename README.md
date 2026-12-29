@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.3. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 

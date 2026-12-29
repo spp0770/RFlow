@@ -428,7 +428,8 @@ impl View<'_> {
                 };
                 let fg = if on { BG } else { FG };
                 c.cut([682., y, 207., 38.], 10., bg);
-                c.tab([894., y, 114., 38.], bg);
+                let speed = [894., y, 114., 38.];
+                c.tab(speed, bg);
                 let short = t.fan.name.rsplit(" / ").next().unwrap_or(&t.fan.name);
                 let label = if t.fan.gpu {
                     format!("GPU · {short}")
@@ -449,7 +450,13 @@ impl View<'_> {
                 } else {
                     format!("{} RPM", t.sample.rpm)
                 };
-                c.text([894., y, 104., 38.], &rpm, 14., fg, true, RIGHT);
+                // GDI+ places the visible 14px bold digits a pixel above and left of center.
+                #[cfg(windows)]
+                let speed = {
+                    let [x, y, w, h] = speed;
+                    [x + 2., y + 2., w - 2., h - 2.]
+                };
+                c.text(speed, &rpm, 14., fg, true, CENTER);
                 self.zones.push(([682., y, 326., 38.], Focus(i)));
             }
             c.text(

@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "rflow"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "cairo-rs",
  "miniz_oxide",

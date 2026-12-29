@@ -582,21 +582,24 @@ impl View<'_> {
                 self.guide_intro("Check your fans", &format!("{preset} will run for this session. Your saved curves and startup settings stay intact."));
                 let n = link.targets.len();
                 let row = if n > 5 { 34. } else { 48. };
+                let temperature = |y, h| [566., y, 216., h];
+                let speed = |y, h| [790., y, 218., h];
+                c.tab([32., 199., 526., 36.], LINE);
+                c.head([46., 199., 498., 36.], "FAN", 14., FG, LEFT);
                 for (b, label) in [
-                    ([32., 199., 526., 36.], "FAN"),
-                    ([566., 199., 216., 36.], "TEMPERATURE"),
-                    ([790., 199., 218., 36.], "SPEED"),
+                    (temperature(199., 36.), "TEMPERATURE"),
+                    (speed(199., 36.), "SPEED"),
                 ] {
                     c.tab(b, LINE);
-                    c.head([b[0] + 14., b[1], b[2] - 28., b[3]], label, 14., FG, LEFT);
+                    c.head(b, label, 14., FG, CENTER);
                 }
                 for (i, t) in link.targets.iter().enumerate() {
                     let y = 242. + row * i as f32;
                     let h = row - 5.;
                     let ink = if t.fan.gpu { BLUE } else { MINT };
                     c.cut([32., y, 526., h], 8., PANEL);
-                    c.cut([566., y, 216., h], 8., PANEL);
-                    c.cut([790., y, 218., h], 8., PANEL);
+                    c.cut(temperature(y, h), 8., PANEL);
+                    c.cut(speed(y, h), 8., PANEL);
                     c.rotor([59., y + h / 2.], 10., ink);
                     c.text([80., y, 454., h], &t.fan.name, 16., FG, true, LEFT);
                     let temp = if link.reads == 0 {
@@ -604,13 +607,13 @@ impl View<'_> {
                     } else {
                         format!("{:.1}°C", t.sample.raw)
                     };
-                    let speed = if link.reads == 0 {
+                    let rpm = if link.reads == 0 {
                         "—".into()
                     } else {
                         format!("{} RPM", t.sample.rpm)
                     };
-                    c.text([580., y, 180., h], &temp, 16., GOLD, true, LEFT);
-                    c.text([804., y, 180., h], &speed, 16., ink, true, LEFT);
+                    c.text(temperature(y, h), &temp, 16., GOLD, true, CENTER);
+                    c.text(speed(y, h), &rpm, 16., ink, true, CENTER);
                 }
                 let y = (262. + row * n as f32).max(446.);
                 c.text([32.,y,976.,29.],"Fans start at full speed, then follow the preset. Press Esc to restore automatic cooling.",15.,DIM,false,LEFT);

@@ -1,6 +1,6 @@
 [package]
 name = "rflow"
-version = "0.11.3"
+version = "0.11.4"
 edition = "2024"
 description = "Native Windows and Linux fan curves with spike filtering and sensor discovery"
 license = "MIT"

@@ -402,7 +402,7 @@ impl View<'_> {
                 LEFT,
             );
             c.text(
-                [432., y, 104., 44.],
+                [432., y, 113., 44.],
                 &if f.rpm > 0 {
                     format!("{} RPM", f.rpm)
                 } else {
@@ -411,7 +411,7 @@ impl View<'_> {
                 14.,
                 DIM,
                 false,
-                RIGHT,
+                CENTER,
             );
             self.zones
                 .push(([105., y, if on { 440. } else { 830. }, 44.], Fan(j)));

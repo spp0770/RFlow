@@ -139,7 +139,8 @@ impl View<'_> {
                 let idle = !value.is_finite() || (fans && value == 0.);
                 let ink = if idle { FAINT } else { col };
                 c.cut([x, y, 336., 36.], 9., if idle { PANEL } else { EDGE });
-                c.tab([x + 342., y, 134., 36.], if idle { PANEL } else { tint });
+                let reading = [x + 342., y, 134., 36.];
+                c.tab(reading, if idle { PANEL } else { tint });
                 if fans {
                     c.logo(x + 20., y + 18., 8., ink);
                 } else {
@@ -178,13 +179,7 @@ impl View<'_> {
                     true,
                     LEFT,
                 );
-                c.head(
-                    [x + 345., y, 119., 36.],
-                    &unit.format(value),
-                    16.,
-                    ink,
-                    RIGHT,
-                );
+                c.head(reading, &unit.format(value), 16., ink, CENTER);
             }
         }
         self.notice();
