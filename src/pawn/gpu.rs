@@ -1,10 +1,14 @@
 //! Read-only WDDM telemetry. Match optional driver extensions by PCI bus.
 use super::nvidia::Nvidia;
 use crate::worker::Result;
+use std::time::{Duration, Instant};
 use windows_sys::Wdk::Graphics::Direct3D::*;
+use windows_sys::Win32::Foundation::LUID;
 
 pub struct Gpu {
     handle: u32,
+    luid: LUID,
+    last_reopen: Option<Instant>,
     pub name: String,
     pub nvidia: Option<Nvidia>,
     pub bus: Option<u32>,
@@ -34,11 +38,13 @@ impl Gpu {
         for item in info.into_iter().take(list.NumAdapters as usize) {
             let mut gpu = Self {
                 handle: item.hAdapter,
+                luid: item.AdapterLuid,
+                last_reopen: None,
                 name: String::new(),
                 nvidia: None,
                 bus: None,
             };
-            if gpu.sample().is_err() {
+            if !matches!(gpu.curve_temperature(), Some(10000..=115000)) {
                 continue;
             }
             let mut reg = D3DKMT_ADAPTERREGISTRYINFO::default();
@@ -88,7 +94,44 @@ impl Gpu {
         }
     }
 
+    // A graphics driver can invalidate an open WDDM handle. Retry the
+    // same adapter only. Never enumerate a replacement or change fan IDs.
+    pub fn curve_temperature(&mut self) -> Option<u32> {
+        self.read()
+            .map(|(temp, _)| temp)
+            .or_else(|| self.retry_temperature())
+    }
+
+    fn retry_temperature(&mut self) -> Option<u32> {
+        if self
+            .last_reopen
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.last_reopen = Some(Instant::now());
+            let mut adapter = D3DKMT_OPENADAPTERFROMLUID {
+                AdapterLuid: self.luid,
+                hAdapter: 0,
+            };
+            if unsafe { D3DKMTOpenAdapterFromLuid(&mut adapter) } >= 0
+                && adapter.hAdapter != 0
+                && adapter.hAdapter != self.handle
+            {
+                let old = std::mem::replace(&mut self.handle, adapter.hAdapter);
+                unsafe {
+                    D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: old });
+                }
+            }
+        }
+        self.read().map(|(temp, _)| temp)
+    }
+
     pub fn sample(&self) -> Result<(u32, u32)> {
+        self.read()
+            .filter(|(t, _)| (10000..=115000).contains(t))
+            .ok_or_else(|| "GPU temperature unavailable. Rescan or use CPU mode.".into())
+    }
+
+    fn read(&self) -> Option<(u32, u32)> {
         let mut data = D3DKMT_ADAPTER_PERFDATA::default();
         let mut query = D3DKMT_QUERYADAPTERINFO {
             hAdapter: self.handle,
@@ -97,13 +140,11 @@ impl Gpu {
             PrivateDriverDataSize: size_of_val(&data) as u32,
         };
         // WDDM reports tenths of a degree. Missing telemetry must never read as a cool GPU.
-        if unsafe { D3DKMTQueryAdapterInfo(&mut query) } < 0
-            || !(100..=1150).contains(&data.Temperature)
-        {
-            return Err("GPU temperature unavailable. Rescan or use CPU mode.".into());
+        if unsafe { D3DKMTQueryAdapterInfo(&mut query) } < 0 || data.Temperature == 0 {
+            return None;
         }
-        Ok((
-            data.Temperature * 100,
+        Some((
+            data.Temperature.saturating_mul(100),
             if data.FanRPM <= 30000 { data.FanRPM } else { 0 },
         ))
     }

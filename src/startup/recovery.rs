@@ -252,7 +252,7 @@ mod tests {
         assert!(a.guide_available());
     }
 
-    fn plan(a: &mut App, dir: &Path) -> Plan {
+    fn plan(a: &mut App, dir: &Path, mixed: bool) -> Plan {
         a.machine.admin = true;
         a.machine.probe = crate::access::Probe::Ready;
         a.machine.installed = true;
@@ -273,8 +273,10 @@ mod tests {
                 })
             })
             .collect();
+        let mut sources = crate::groups::Sources::default();
+        sources.set(2, mixed);
         let binding: Plan = serde_json::from_value(serde_json::json!({
-            "board":a.machine.board, "cpu":a.machine.cpu, "gaming":false, "members":members
+            "board":a.machine.board, "cpu":a.machine.cpu, "sources":sources, "members":members
         }))
         .unwrap();
         binding.check(a).unwrap();
@@ -299,7 +301,7 @@ mod tests {
     fn connect_with_wake(mode: &str, dir: &Path, wake: Option<crate::control::Wake>) -> App {
         let mut a = App::new();
         a.wake = wake;
-        let binding = plan(&mut a, dir);
+        let binding = plan(&mut a, dir, mode == "--saved-gap");
         if let Plan::Fans(p) = &binding {
             a.hub.live.risks.saved = p.saved_headers();
         }
@@ -317,6 +319,49 @@ mod tests {
         connect_with_wake(mode, dir, None)
     }
 
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn gpu_outages_keep_the_approved_three_fan_session_and_automatically_recover() {
+        use worker::GpuStatus::*;
+        let dir = std::env::temp_dir().join(format!("rflow-gpu-gap-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = connect("--saved-gap", &dir);
+        let saved = Plan::read(&dir).unwrap();
+        for status in [Retrying, Ready, Full, Ready] {
+            until(&mut a, |a| {
+                a.link.as_ref().is_some_and(|l| l.gpu_status() == status)
+            });
+            assert!(can_recover(&a) && a.active() && a.modal != Modal::Error);
+            assert!(!a.startup.retry_pending() && a.last_fault.is_none());
+            let l = a.link.as_ref().unwrap();
+            assert!(saved.matches(&a));
+            assert_eq!(l.targets.len(), 3);
+            assert!(
+                l.targets
+                    .iter()
+                    .all(|t| !t.fan.name.contains("OPT") && t.sample.applied >= 40)
+            );
+            let cpu = l.targets[0].sample;
+            assert_eq!(cpu.gpu_status, Ready);
+            assert_eq!(cpu.raw, 53.);
+            for t in &l.targets[1..] {
+                assert_eq!(t.sample.gpu_status, status);
+                if status == Full {
+                    assert_eq!(t.sample.applied, 100);
+                    assert!(cpu.applied < 100);
+                }
+                if status == Ready {
+                    assert_eq!(t.sample.raw, 67.);
+                }
+            }
+        }
+        assert_eq!(saved, Plan::read(&dir).unwrap());
+        a.stop();
+        for name in ["resume.json", "session.txt"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     #[ignore = "Requires the isolated Rust mock worker"]
     fn saved_high_speed_fans_pass_preview_and_startup_with_separate_pump() {

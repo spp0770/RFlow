@@ -64,6 +64,52 @@ impl Screen {
 }
 
 pub const MAX_FANS: usize = 8;
+
+// Only the extra GPU input for a motherboard curve can enter this state.
+// A controlled graphics fan always requires its own live temperature and tach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuStatus {
+    #[default]
+    Ready,
+    Retrying,
+    Full,
+}
+
+#[derive(Default)]
+pub struct GpuTemps {
+    hottest: u32,
+    missing: bool,
+    invalid: bool,
+}
+
+impl GpuTemps {
+    pub fn record(&mut self, value: Option<u32>) {
+        match value {
+            Some(t @ 10000..=115000) => self.hottest = self.hottest.max(t),
+            None | Some(0) => self.missing = true,
+            Some(_) => self.invalid = true,
+        }
+    }
+
+    // One missed cycle may hold or increase demand, never reduce it. Consume
+    // the grace on use. A slow cycle, bad value or recent heat gets no grace.
+    fn status(&self, last_cool: &mut Option<Instant>, now: Instant) -> GpuStatus {
+        let near_limit = self.hottest >= u32::from(rflow::FALLBACK - 4) * 1000;
+        if !self.invalid && !self.missing && self.hottest > 0 {
+            *last_cool = (!near_limit).then_some(now);
+            GpuStatus::Ready
+        } else if last_cool
+            .take()
+            .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(1250))
+            && !self.invalid
+            && !near_limit
+        {
+            GpuStatus::Retrying
+        } else {
+            GpuStatus::Full
+        }
+    }
+}
 struct Channel {
     index: usize,
     group: usize,
@@ -91,8 +137,9 @@ pub trait Hardware {
     fn cpu_trip(&self) -> u8 {
         rflow::FALLBACK
     }
-    fn gaming_gpu(&self) -> u32 {
-        0
+    // Once per batch, only when at least one board group uses CPU + GPU.
+    fn gpu_temperatures(&mut self, out: &mut GpuTemps) {
+        out.record(None)
     }
     fn minimum(&self, _index: usize) -> u32 {
         40
@@ -109,8 +156,8 @@ pub trait Hardware {
     fn writable(&self, index: usize) -> Result<()>;
     fn describe(&self) -> String;
     fn select(&self, index: usize, gaming: bool) -> Result<()>;
-    // Return the hottest selected sensor in millidegrees Celsius and the selected RPM.
-    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)>;
+    // Mandatory CPU (board) or driver (graphics) temperature and the selected RPM.
+    fn sample(&mut self, index: usize) -> Result<(u32, u32)>;
     fn apply(&mut self, index: usize, duty: u32) -> Result<()>;
     fn restore(&mut self, index: usize) -> Result<()>;
 
@@ -196,6 +243,9 @@ pub trait Hardware {
             return Err("Select a fan".into());
         }
         let motherboard = channels.iter().any(|c| !self.graphics_fan(c.index));
+        let use_gpu = channels.iter().any(|c| c.gaming);
+        let mut last_cool = None;
+        let mut gpu_status = GpuStatus::Ready;
         let mut active = false;
         let mut last = Instant::now();
         let mut wall = SystemTime::now();
@@ -223,17 +273,25 @@ pub trait Hardware {
                     }
                 }
                 // Sample and validate the whole batch before the first write.
+                let mut gpu = GpuTemps::default();
+                let previous_gpu = gpu_status;
+                if use_gpu {
+                    self.gpu_temperatures(&mut gpu);
+                    gpu_status = gpu.status(&mut last_cool, Instant::now());
+                    if !active && gpu_status != GpuStatus::Ready {
+                        if setting {
+                            return Err("GPU temperature missing. Control was not started.".into());
+                        }
+                        gpu_status = GpuStatus::Retrying;
+                    }
+                }
                 for c in &mut channels {
-                    let (raw, rpm) = self.sample(c.index, c.gaming)?;
-                    if !(10000..=115000).contains(&raw) || rpm > 30000 {
+                    let (local, rpm) = self.sample(c.index)?;
+                    if !(10000..=115000).contains(&local) || rpm > 30000 {
                         return Err("Invalid temperature or RPM".into());
                     }
-                    if c.gaming && c.trip != rflow::FALLBACK {
-                        c.gpu = self.gaming_gpu();
-                        if !(10000..=raw).contains(&c.gpu) {
-                            return Err("Invalid gaming GPU temperature".into());
-                        }
-                    }
+                    c.gpu = if c.gaming { gpu.hottest } else { 0 };
+                    let raw = local.max(c.gpu);
                     c.temperature = raw;
                     c.rpm = rpm;
                     let spinning = (150..=10000).contains(&rpm);
@@ -248,12 +306,13 @@ pub trait Hardware {
                             c.pattern.blocked(self.paired_fan(c.index))
                         });
                     if !setting {
-                        if !spinning {
+                        let ready = spinning && (!c.gaming || gpu_status == GpuStatus::Ready);
+                        if !ready {
                             c.passive_since = None;
                         } else {
                             c.passive_since.get_or_insert_with(Instant::now);
                         }
-                        c.healthy = if spinning {
+                        c.healthy = if ready {
                             c.healthy.saturating_add(1)
                         } else {
                             0
@@ -276,7 +335,8 @@ pub trait Hardware {
                         .and_then(|f| f.parse::<u32>().ok())
                         .filter(|v| (40..=100).contains(v))
                         .ok_or("Invalid duty")?;
-                    c.hot = rflow::emergency(c.hot, rflow::margin(raw, c.trip, c.gpu));
+                    c.hot = c.gaming && gpu_status == GpuStatus::Full
+                        || rflow::emergency(c.hot, rflow::margin(raw, c.trip, c.gpu));
                     // Only a previously approved zero-RPM GPU can wait for
                     // firmware to spin it up. A stall after takeover is a fault.
                     if !c.started
@@ -300,10 +360,15 @@ pub trait Hardware {
                     if c.healthy < 3 {
                         return Err("Fan has too few healthy readings.".into());
                     }
+                    // SET was computed from the preceding sample. Keep the floor
+                    // through the first good reading so a gap cannot cause a dip.
+                    let hold = c.gaming
+                        && (gpu_status != GpuStatus::Ready || previous_gpu != GpuStatus::Ready);
                     c.duty = if !c.started || c.hot {
                         100
                     } else {
                         n.max(self.minimum(c.index))
+                            .max(if hold { c.duty } else { 0 })
                     };
                 }
                 if fields.next().is_some() {
@@ -347,6 +412,13 @@ pub trait Hardware {
                     );
                     if c.trip != rflow::FALLBACK {
                         let _ = write!(reply, " {} {}", c.trip, c.gpu);
+                    }
+                    if c.gaming {
+                        reply.push_str(match gpu_status {
+                            GpuStatus::Ready => "",
+                            GpuStatus::Retrying => " GPU_WAIT",
+                            GpuStatus::Full => " GPU_FULL",
+                        });
                     }
                 }
                 send(reply)?;
@@ -420,6 +492,34 @@ mod tests {
         actions: Vec<(usize, u32)>,
     }
     #[test]
+    fn only_a_single_recent_cool_gpu_gap_can_hold_speed() {
+        use GpuStatus::*;
+        let now = Instant::now();
+        let mut last = None;
+        let mut sample = |values: &[Option<u32>], elapsed| {
+            let mut g = GpuTemps::default();
+            for &t in values {
+                g.record(t);
+            }
+            g.status(&mut last, now + Duration::from_millis(elapsed))
+        };
+        let cool = [Some(63000), Some(56000)];
+        let missing = [Some(55000), None];
+        assert_eq!(sample(&missing, 0), Full);
+        assert_eq!(sample(&cool, 0), Ready);
+        assert_eq!(sample(&missing, 750), Retrying);
+        assert_eq!(sample(&missing, 1500), Full);
+        assert_eq!(sample(&cool, 2250), Ready);
+        assert_eq!(sample(&[None, Some(0)], 3750), Full);
+        assert_eq!(sample(&[Some(80000)], 4500), Ready);
+        assert_eq!(sample(&missing, 5250), Full);
+        assert_eq!(sample(&cool, 6000), Ready);
+        assert_eq!(sample(&[None, Some(83000)], 6750), Full);
+        assert_eq!(sample(&cool, 7500), Ready);
+        assert_eq!(sample(&[Some(116000)], 8250), Full);
+    }
+
+    #[test]
     fn small_clock_corrections_do_not_mask_real_heartbeat_gaps() {
         let now = SystemTime::now();
         assert!(!expired(
@@ -452,7 +552,7 @@ mod tests {
         fn describe(&self) -> String {
             "T\tProcessor\tGPU\nF\t0\tCPU_FAN\t900\t-\nG\t1\tGPU\t3050\t-\nREADY".into()
         }
-        fn sample(&mut self, i: usize, _: bool) -> Result<(u32, u32)> {
+        fn sample(&mut self, i: usize) -> Result<(u32, u32)> {
             Ok((49000, if i == 0 { self.board } else { 3050 }))
         }
         fn apply(&mut self, i: usize, v: u32) -> Result<()> {

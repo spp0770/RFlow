@@ -165,8 +165,8 @@ impl<H: Hardware> Hardware for Rack<H> {
     fn cpu_trip(&self) -> u8 {
         self.base.cpu_trip()
     }
-    fn gaming_gpu(&self) -> u32 {
-        self.base.gaming_gpu()
+    fn gpu_temperatures(&mut self, out: &mut crate::worker::GpuTemps) {
+        self.base.gpu_temperatures(out)
     }
     fn minimum(&self, index: usize) -> u32 {
         if self.paired_cpu == Some(index) {
@@ -214,9 +214,9 @@ impl<H: Hardware> Hardware for Rack<H> {
             self.extra[index - self.offset].check()
         }
     }
-    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+    fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
         if index < self.offset {
-            self.base.sample(index, gaming)
+            self.base.sample(index)
         } else {
             self.extra[index - self.offset].driver.sample()
         }
@@ -310,7 +310,7 @@ mod tests {
             fn select(&self, i: usize, _: bool) -> Result<()> {
                 self.writable(i)
             }
-            fn sample(&mut self, _: usize, _: bool) -> Result<(u32, u32)> {
+            fn sample(&mut self, _: usize) -> Result<(u32, u32)> {
                 Ok((53000, 900))
             }
             fn apply(&mut self, i: usize, n: u32) -> Result<()> {

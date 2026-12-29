@@ -597,7 +597,16 @@ impl View<'_> {
 
     fn controls(&mut self) {
         let (a, c) = (self.a, self.c);
-        let msg = if !a.message.is_empty() {
+        let gpu = a.link.as_ref().map(|l| l.gpu_status()).unwrap_or_default();
+        let msg = if gpu == crate::worker::GpuStatus::Full {
+            "GPU temperature missing. Affected fans run at full speed until readings recover."
+        } else if gpu == crate::worker::GpuStatus::Retrying {
+            if a.active() {
+                "Rechecking GPU temperature. Affected fans won’t slow down."
+            } else {
+                "Waiting for GPU temperature. Control will stay off until readings recover."
+            }
+        } else if !a.message.is_empty() {
             &a.message
         } else if a.active() && a.latest.is_some_and(|r| r.guard) {
             "Emergency cooling is active. The curve will resume when temperatures fall."
@@ -634,7 +643,11 @@ impl View<'_> {
         c.pointer(
             [32., 654.],
             14.,
-            if a.last_fault.is_some() { GOLD } else { MINT },
+            if a.last_fault.is_some() || gpu != crate::worker::GpuStatus::Ready {
+                GOLD
+            } else {
+                MINT
+            },
         );
         c.text([49., 643., 959., 36.], msg, 14., DIM, false, LEFT);
         c.rect([32., 677., 976., 2.], 0., DIM);

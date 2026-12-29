@@ -204,7 +204,6 @@ struct Fan {
 #[derive(Default)]
 struct Inventory {
     trip: Option<u8>,
-    gaming_gpu: u32,
     cpu: Vec<(String, File)>,
     gpu: Vec<(String, File)>,
     nvidia: Vec<crate::gpu_control::Fan>,
@@ -380,8 +379,13 @@ impl Hardware for Inventory {
     fn cpu_trip(&self) -> u8 {
         self.trip.unwrap_or(rflow::FALLBACK)
     }
-    fn gaming_gpu(&self) -> u32 {
-        self.gaming_gpu
+    fn gpu_temperatures(&mut self, out: &mut worker::GpuTemps) {
+        for fan in &self.nvidia {
+            out.record(fan.sample().ok().map(|(temp, _)| temp));
+        }
+        for (_, file) in &mut self.gpu {
+            out.record(value(file).ok());
+        }
     }
     fn graphics_fan(&self, index: usize) -> bool {
         index >= self.fans.len() || !self.fans[index].gpu_temp.is_empty()
@@ -445,15 +449,10 @@ impl Hardware for Inventory {
         }
         Ok(())
     }
-    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+    fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
         let mut raw = 0;
         if index >= self.fans.len() {
             return self.nvidia[index - self.fans.len()].sample();
-        }
-        if gaming {
-            for fan in &self.nvidia {
-                raw = raw.max(fan.sample()?.0);
-            }
         }
         if self.graphics_fan(index) {
             let fan = &mut self.fans[index];
@@ -466,16 +465,6 @@ impl Hardware for Inventory {
             }
             return Ok((raw, value(fan.speed.as_mut().ok_or("Missing GPU fan")?)?));
         }
-        if gaming {
-            for (_, file) in &mut self.gpu {
-                let t = value(file)?;
-                if !(10000..=115000).contains(&t) {
-                    return Err("Invalid GPU temperature".into());
-                }
-                raw = raw.max(t);
-            }
-        }
-        self.gaming_gpu = raw;
         for (_, file) in &mut self.cpu {
             let t = value(file)?;
             if !(10000..=115000).contains(&t) {

@@ -76,7 +76,6 @@ struct Inventory {
     startup_pair: bool,
     saved: crate::identify::SavedHeaders,
     trip: u8,
-    gaming_gpu: u32,
     fans: Vec<Fan>,
 }
 
@@ -193,7 +192,6 @@ impl Inventory {
             startup_pair: false,
             saved: Default::default(),
             trip,
-            gaming_gpu: 0,
             fans,
         }
     }
@@ -259,8 +257,10 @@ impl Hardware for Inventory {
     fn cpu_trip(&self) -> u8 {
         self.trip
     }
-    fn gaming_gpu(&self) -> u32 {
-        self.gaming_gpu
+    fn gpu_temperatures(&mut self, out: &mut worker::GpuTemps) {
+        for gpu in &mut self.gpus {
+            out.record(gpu.curve_temperature());
+        }
     }
     fn writable(&self, index: usize) -> Result<()> {
         self.fans[index]
@@ -308,23 +308,12 @@ impl Hardware for Inventory {
         }
         Ok(())
     }
-    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
-        let mut temp = self.cpu.as_ref().ok_or("Missing CPU sensor")?.read()?;
-        self.gaming_gpu = 0;
+    fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
+        let temp = self.cpu.as_ref().ok_or("Missing CPU sensor")?.read()?;
         let mut rpm = 0;
         let source = &self.fans[index].source;
-        for (i, gpu) in self.gpus.iter().enumerate() {
-            let selected = matches!(source, Source::Gpu(id) if *id == i);
-            if selected || gaming {
-                let (gpu_temp, gpu_rpm) = gpu.sample()?;
-                if gaming {
-                    self.gaming_gpu = self.gaming_gpu.max(gpu_temp);
-                    temp = temp.max(gpu_temp);
-                }
-                if selected {
-                    rpm = gpu_rpm;
-                }
-            }
+        if let Source::Gpu(i) = source {
+            rpm = self.gpus[*i].sample()?.1;
         }
         if let Source::Board(channel) = source {
             rpm = self

@@ -429,6 +429,124 @@ fn radiator_and_intake_take_independent_inputs_without_controlling_gpu_or_pump()
 }
 
 #[test]
+fn gpu_input_gap_holds_only_intakes_then_cools_and_resumes_without_restoring() {
+    let lab = mixed_lab();
+    for (name, value) in [
+        ("hwmon4/temp1_crit", "89000"),
+        ("hwmon8/temp1_input", "61000"),
+        ("hwmon13/fan1_label", "CPU_FAN"),
+        ("hwmon13/fan1_input", "879"),
+        ("hwmon13/pwm1", "145"),
+        ("hwmon13/pwm1_enable", "5"),
+        ("hwmon13/fan2_label", "SYS_FAN3"),
+        ("hwmon13/fan2_input", "1011"),
+        ("hwmon13/pwm2", "154"),
+        ("hwmon13/pwm2_enable", "5"),
+    ] {
+        lab.put(name, value);
+    }
+    let mut inv = lab.scan();
+    let mut lines = vec![];
+    let mut step = 0;
+    inv.serve(
+        "OPEN 0:0 0 1:2 1 2:2 1",
+        || {
+            step += 1;
+            if step <= N {
+                return Ok(Some("READ".into()));
+            }
+            let (cpu, gpu, cmd) = match step - N {
+                1 | 2 => (53, "61000", "SET 42 59 59"),
+                3 => (56, "error", "SET 44 45 45"),
+                4 => (56, "65000", "SET 45 46 46"),
+                5 => (56, "62000", "SET 43 48 48"),
+                6 => (56, "0", "SET 42 52 52"),
+                7 | 8 => (56, "error", "SET 42 44 44"),
+                9 | 10 => (56, "68000", "SET 42 60 60"),
+                11 => (87, "error", "SET 42 50 50"),
+                _ => return Ok(Some("STOP".into())),
+            };
+            lab.put("hwmon4/temp1_input", &format!("{cpu}000"));
+            lab.put("hwmon8/temp1_input", gpu);
+            Ok(Some(cmd.into()))
+        },
+        |line| {
+            lines.push(line);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let check = |i: usize, cpu, intake, suffix: &str| {
+        let fields: Vec<_> = lines[N + i - 1].split('|').collect();
+        assert_eq!(fields.len(), 3);
+        for (f, expected) in fields.iter().zip([cpu, intake, intake]) {
+            assert_eq!(
+                f.split_whitespace().nth(3).unwrap().parse::<u32>().unwrap(),
+                expected,
+                "{f}"
+            );
+        }
+        assert!(!fields[0].contains("GPU_"));
+        for f in &fields[1..] {
+            assert!(f.ends_with(suffix), "{f}");
+        }
+    };
+    check(2, 42, 59, "87 61000");
+    check(3, 44, 59, "87 0 GPU_WAIT");
+    check(4, 45, 59, "87 65000");
+    check(5, 43, 48, "87 62000");
+    check(6, 42, 52, "87 0 GPU_WAIT");
+    check(7, 42, 100, "87 0 GPU_FULL");
+    check(8, 42, 100, "87 0 GPU_FULL");
+    check(9, 42, 100, "87 68000");
+    check(10, 42, 60, "87 68000");
+    check(11, 100, 100, "87 0 GPU_WAIT");
+    assert_eq!(text(&lab.0.join("hwmon13/pwm7")), "173");
+    assert_eq!(text(&lab.0.join("hwmon8/pwm1")), "125");
+}
+
+#[test]
+fn missing_gpu_never_grants_control_or_hides_a_bad_cpu_stall_or_pump() {
+    for (path, fault, message) in [
+        ("hwmon13/fan6_input", "0", "stalled"),
+        ("hwmon13/fan6_input", "3000", worker::FAST_WARNING),
+        ("hwmon4/temp1_input", "9000", "Invalid temperature"),
+    ] {
+        let lab = Lab::new();
+        lab.put("hwmon8/temp1_input", "62000");
+        let mut inv = lab.scan();
+        lab.put("hwmon8/temp1_input", "error");
+        let e = exchange(&mut inv, "OPEN 0 1", &batch(&["SET 50"])).unwrap_err();
+        assert!(e.contains("GPU temperature missing"));
+        assert_eq!(lab.state(), ("5".into(), "160".into()));
+        lab.put("hwmon8/temp1_input", "62000");
+        let mut n = 0;
+        let err = inv
+            .serve(
+                "OPEN 0 1",
+                || {
+                    n += 1;
+                    if n == N + 3 {
+                        lab.put("hwmon8/temp1_input", "error");
+                        lab.put(path, fault);
+                    }
+                    if n > N + 3 {
+                        return Ok(None);
+                    }
+                    Ok(Some(if n <= N { "READ" } else { "SET 50" }.into()))
+                },
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(
+            err.starts_with("RESTORED ") && err.contains(message),
+            "{err}"
+        );
+        assert_eq!(lab.state().0, "5");
+    }
+}
+
+#[test]
 fn independent_then_shared_gpu_and_motherboard_restore_without_touching_pump() {
     let lab = mixed_lab();
     for (open, expected) in [

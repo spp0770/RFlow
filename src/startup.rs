@@ -418,7 +418,8 @@ impl Guard {
             return true;
         };
         let normal = link.targets.iter().all(|t| {
-            t.sample.raw < 75.
+            t.sample.gpu_status == crate::worker::GpuStatus::Ready
+                && t.sample.raw < 75.
                 && ((150..=10000).contains(&t.sample.rpm)
                     || t.fan.gpu && t.waiting && t.sample.rpm == 0)
         });

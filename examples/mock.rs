@@ -33,7 +33,18 @@ impl Hardware for Mock {
         }
         Ok(())
     }
-    fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
+    fn gpu_temperatures(&mut self, out: &mut worker::GpuTemps) {
+        if self.mode == "--saved-gap" && matches!(self.cycles, 3 | 6..=8) {
+            out.record(None);
+        } else {
+            out.record(Some(if self.mode == "--saved-gap" {
+                67000
+            } else {
+                79000
+            }));
+        }
+    }
+    fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
         if self.mode == "--saved-plateau" {
             if index == 0 {
                 self.samples += 1;
@@ -62,7 +73,7 @@ impl Hardware for Mock {
             } else {
                 [900, 2850, 850, 780][index]
             };
-            return Ok((if gaming { 79000 } else { 53000 }, rpm));
+            return Ok((53000, rpm));
         }
         if index == 0 && self.cycles >= 4 {
             match self.mode.as_str() {
@@ -72,13 +83,7 @@ impl Hardware for Mock {
             }
         }
         Ok((
-            if index >= 3 {
-                67000
-            } else if gaming {
-                79000
-            } else {
-                53000
-            },
+            if index >= 3 { 67000 } else { 53000 },
             [900, 990, 850, 2850, 2990, 2700][index],
         ))
     }

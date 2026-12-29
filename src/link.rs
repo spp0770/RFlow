@@ -1,5 +1,5 @@
 //! A scan and its session share a single child, so indexes cannot be reused after a rescan.
-use crate::groups::Sources;
+use crate::{groups::Sources, worker::GpuStatus};
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -64,9 +64,14 @@ pub struct Sample {
     pub applied: u8,
     pub trip: u8,
     pub gpu: u32,
+    pub gpu_status: GpuStatus,
 }
 impl Sample {
     pub fn margin(&self) -> i32 {
+        if self.gpu_status == GpuStatus::Full {
+            // Ramp back down through the regular controller after recovery.
+            return 0;
+        }
         rflow::margin((self.raw * 1000.).round() as u32, self.trip, self.gpu)
     }
 }
@@ -75,6 +80,13 @@ fn parse(line: &str) -> Result<Sample, String> {
     if let Some(reason) = line.strip_prefix("ERROR ") {
         return Err(reason.to_owned());
     }
+    let (line, gpu_status) = if let Some(s) = line.strip_suffix(" GPU_WAIT") {
+        (s, GpuStatus::Retrying)
+    } else if let Some(s) = line.strip_suffix(" GPU_FULL") {
+        (s, GpuStatus::Full)
+    } else {
+        (line, GpuStatus::Ready)
+    };
     let mut fields = line.split_whitespace();
     let raw = fields
         .nth(1)
@@ -104,6 +116,7 @@ fn parse(line: &str) -> Result<Sample, String> {
     if line.starts_with("S ")
         && (10.0..=115.0).contains(&raw)
         && rpm <= 30000
+        && (gpu_status != GpuStatus::Full || applied == 100)
         && (applied == 0 || ((40..=100).contains(&applied) && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
@@ -113,6 +126,7 @@ fn parse(line: &str) -> Result<Sample, String> {
             applied,
             trip,
             gpu,
+            gpu_status,
         })
     } else {
         Err("Invalid sensor response".into())
@@ -399,7 +413,20 @@ impl Link {
             .find(|t| !t.fan.writable())
             .map(|t| t.fan.reason.as_str())
     }
+    pub fn gpu_status(&self) -> GpuStatus {
+        self.targets
+            .iter()
+            .find_map(|t| (t.sample.gpu_status != GpuStatus::Ready).then_some(t.sample.gpu_status))
+            .unwrap_or_default()
+    }
     pub fn source(&self, slot: usize) -> &'static str {
+        if self
+            .targets
+            .iter()
+            .any(|t| t.group == slot && t.sample.gpu_status != GpuStatus::Ready)
+        {
+            return "Available sensors";
+        }
         let gpu = self.targets.iter().any(|t| t.group == slot && t.fan.gpu);
         let board = self.targets.iter().any(|t| t.group == slot && !t.fan.gpu);
         if board && (gpu || self.sources.hotter(slot)) {
@@ -454,6 +481,15 @@ impl Link {
         let mut spinning = true;
         for t in &mut self.targets {
             let s = parse(fields.next().ok_or("Missing fan reading")?)?;
+            if s.gpu_status != GpuStatus::Ready {
+                if t.fan.gpu || !self.sources.hotter(t.group) {
+                    return Err("Unexpected GPU sensor state".into());
+                }
+                // During preview a fresh set of healthy samples is mandatory.
+                if s.applied == 0 {
+                    spinning = false;
+                }
+            }
             if s.applied > 0 {
                 t.waiting = false
             }
@@ -614,11 +650,20 @@ mod tests {
             "S 83 970 50 87 86000",
             "S 83 970 50 87",
             "S 83 970 50 87 0 extra",
+            "S 53 790 42 GPU_FULL",
+            "S 53 790 0 GPU_FULL",
+            "S 53 790 100 GPU_FULL GPU_WAIT",
             "DONE",
             "ERROR Fault",
         ] {
             assert!(parse(line).is_err());
         }
+        let full = parse("S 53 790 100 87 0 GPU_FULL").unwrap();
+        assert_eq!(full.gpu_status, GpuStatus::Full);
+        assert_eq!(full.margin(), 0);
+        let gap = parse("S 53 790 59 GPU_WAIT").unwrap();
+        assert_eq!(gap.gpu_status, GpuStatus::Retrying);
+        assert_eq!(gap.margin(), 30000);
         assert_eq!(parse("S 83 970 50 87 0").unwrap().margin(), 4000);
         assert_eq!(parse("S 83 970 50 87 83000").unwrap().margin(), 0);
         assert_eq!(parse("S 83 970 50").unwrap().margin(), 0);

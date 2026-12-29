@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.5. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -157,7 +157,9 @@ Once the first settings and any Windows startup checks are verified, a dedicated
 
 The visible dashboard and the full sensor list refresh once a second. When minimized, RFlow pauses the sensor overview and stops the dashboard timer once startup, previews and other pending tasks finish. A control fault wakes the dashboard for recovery or an alert. On Windows, hover over the tray icon to see the latest reading without requesting another hardware sample.
 
-A stalled fan, unreliable readings, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
+**If GPU temperature drops out** during active **CPU + GPU** control, RFlow keeps the CPU and fan speed checks running. If the last complete GPU reading was recent and cool, the affected group can hold or increase its speed for one missed cycle. A second miss, an invalid value or a gap near the GPU limit sends that group to full speed. The group returns to its curve automatically once valid readings and thermal headroom return. **Fan curve** shows a status message while a reading is missing. Other groups keep following their curves.
+
+RFlow requires valid temperatures before taking control. A directly controlled graphics fan still requires its own live temperature and RPM. A stalled fan, missing required sensor, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
 
 **Automatic recovery on Windows** works for saved curves that the protected sign-in copy was already running and had verified. After sleep or a temporary timing or hardware bus interruption, RFlow waits for confirmation that the original fan settings were restored. It then waits ten seconds after wake or interruption and scans the saved hardware again, even in the tray. Choose **Cancel retry** or press **Esc** to keep control off.
 
@@ -216,7 +218,7 @@ On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, wa
 
 On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
 
-The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. **CPU + GPU** uses the hottest reading across the CPU and reporting adapters. If a selected temperature disappears, the worker ends the session and attempts to restore control.
+The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. **CPU + GPU** uses the hottest reading across the CPU and reporting adapters. Each cycle shares one set of GPU readings across all motherboard fans using **CPU + GPU**. If a Windows query fails, RFlow retries the same adapter. It can reopen that adapter by its Windows ID without changing the fan assignments. [Missing readings](#if-control-stops) trigger extra cooling for the affected groups.
 
 | Native Windows controller | Boards eligible for control | Eligible headers |
 | --- | --- | --- |
