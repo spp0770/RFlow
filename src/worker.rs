@@ -71,42 +71,56 @@ pub const MAX_FANS: usize = 8;
 pub enum GpuStatus {
     #[default]
     Ready,
-    Retrying,
-    Full,
+    CpuOnly,
+    Partial,
+    HotMissing,
 }
 
 #[derive(Default)]
 pub struct GpuTemps {
     hottest: u32,
     missing: bool,
-    invalid: bool,
+    hot_missing: bool,
+    next: usize,
+    // Both backends keep a fixed sensor list for the session and record
+    // None in the same slot on failure. Only store thermal alarm state.
+    hot: Vec<bool>,
 }
 
 impl GpuTemps {
+    fn begin(&mut self) {
+        self.hottest = 0;
+        self.missing = false;
+        self.hot_missing = false;
+        self.next = 0;
+    }
+
     pub fn record(&mut self, value: Option<u32>) {
-        match value {
-            Some(t @ 10000..=115000) => self.hottest = self.hottest.max(t),
-            None | Some(0) => self.missing = true,
-            Some(_) => self.invalid = true,
+        if self.next == self.hot.len() {
+            self.hot.push(false);
+        }
+        let hot = &mut self.hot[self.next];
+        self.next += 1;
+        if let Some(t @ 10000..=115000) = value {
+            self.hottest = self.hottest.max(t);
+            *hot = rflow::emergency(*hot, i32::from(rflow::FALLBACK) * 1000 - t as i32);
+        } else {
+            self.missing = true;
+            self.hot_missing |= *hot;
         }
     }
 
-    // One missed cycle may hold or increase demand, never reduce it. Consume
-    // the grace on use. A slow cycle, bad value or recent heat gets no grace.
-    fn status(&self, last_cool: &mut Option<Instant>, now: Instant) -> GpuStatus {
-        let near_limit = self.hottest >= u32::from(rflow::FALLBACK - 4) * 1000;
-        if !self.invalid && !self.missing && self.hottest > 0 {
-            *last_cool = (!near_limit).then_some(now);
-            GpuStatus::Ready
-        } else if last_cool
-            .take()
-            .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(1250))
-            && !self.invalid
-            && !near_limit
-        {
-            GpuStatus::Retrying
+    fn status(&self) -> GpuStatus {
+        if self.hot_missing || self.hot[self.next..].contains(&true) {
+            // Only a confirmed heat alarm on the missing sensor can
+            // keep emergency cooling active. A gap never starts one.
+            GpuStatus::HotMissing
+        } else if self.hottest == 0 {
+            GpuStatus::CpuOnly
+        } else if self.missing || self.next != self.hot.len() {
+            GpuStatus::Partial
         } else {
-            GpuStatus::Full
+            GpuStatus::Ready
         }
     }
 }
@@ -244,8 +258,7 @@ pub trait Hardware {
         }
         let motherboard = channels.iter().any(|c| !self.graphics_fan(c.index));
         let use_gpu = channels.iter().any(|c| c.gaming);
-        let mut last_cool = None;
-        let mut gpu_status = GpuStatus::Ready;
+        let mut gpu = GpuTemps::default();
         let mut active = false;
         let mut last = Instant::now();
         let mut wall = SystemTime::now();
@@ -273,16 +286,13 @@ pub trait Hardware {
                     }
                 }
                 // Sample and validate the whole batch before the first write.
-                let mut gpu = GpuTemps::default();
-                let previous_gpu = gpu_status;
+                let mut gpu_status = GpuStatus::Ready;
                 if use_gpu {
+                    gpu.begin();
                     self.gpu_temperatures(&mut gpu);
-                    gpu_status = gpu.status(&mut last_cool, Instant::now());
-                    if !active && gpu_status != GpuStatus::Ready {
-                        if setting {
-                            return Err("GPU temperature missing. Control was not started.".into());
-                        }
-                        gpu_status = GpuStatus::Retrying;
+                    gpu_status = gpu.status();
+                    if !active && gpu_status != GpuStatus::Ready && setting {
+                        return Err("GPU temperature missing. Control was not started.".into());
                     }
                 }
                 for c in &mut channels {
@@ -335,7 +345,7 @@ pub trait Hardware {
                         .and_then(|f| f.parse::<u32>().ok())
                         .filter(|v| (40..=100).contains(v))
                         .ok_or("Invalid duty")?;
-                    c.hot = c.gaming && gpu_status == GpuStatus::Full
+                    c.hot = c.gaming && gpu_status == GpuStatus::HotMissing
                         || rflow::emergency(c.hot, rflow::margin(raw, c.trip, c.gpu));
                     // Only a previously approved zero-RPM GPU can wait for
                     // firmware to spin it up. A stall after takeover is a fault.
@@ -360,15 +370,12 @@ pub trait Hardware {
                     if c.healthy < 3 {
                         return Err("Fan has too few healthy readings.".into());
                     }
-                    // SET was computed from the preceding sample. Keep the floor
-                    // through the first good reading so a gap cannot cause a dip.
-                    let hold = c.gaming
-                        && (gpu_status != GpuStatus::Ready || previous_gpu != GpuStatus::Ready);
+                    // A missing optional input only changes the temperature
+                    // fed to the curve. Preserve its smoothing and ramp limits.
                     c.duty = if !c.started || c.hot {
                         100
                     } else {
                         n.max(self.minimum(c.index))
-                            .max(if hold { c.duty } else { 0 })
                     };
                 }
                 if fields.next().is_some() {
@@ -416,8 +423,9 @@ pub trait Hardware {
                     if c.gaming {
                         reply.push_str(match gpu_status {
                             GpuStatus::Ready => "",
-                            GpuStatus::Retrying => " GPU_WAIT",
-                            GpuStatus::Full => " GPU_FULL",
+                            GpuStatus::CpuOnly => " GPU_WAIT",
+                            GpuStatus::Partial => " GPU_PARTIAL",
+                            GpuStatus::HotMissing => " GPU_HOT",
                         });
                     }
                 }
@@ -492,31 +500,31 @@ mod tests {
         actions: Vec<(usize, u32)>,
     }
     #[test]
-    fn only_a_single_recent_cool_gpu_gap_can_hold_speed() {
+    fn gaps_use_only_live_temperatures_and_preserve_per_sensor_heat_alarms() {
         use GpuStatus::*;
-        let now = Instant::now();
-        let mut last = None;
-        let mut sample = |values: &[Option<u32>], elapsed| {
-            let mut g = GpuTemps::default();
+        let mut g = GpuTemps::default();
+        let mut sample = |values: &[Option<u32>]| {
+            g.begin();
             for &t in values {
                 g.record(t);
             }
-            g.status(&mut last, now + Duration::from_millis(elapsed))
+            (g.status(), g.hottest)
         };
-        let cool = [Some(63000), Some(56000)];
-        let missing = [Some(55000), None];
-        assert_eq!(sample(&missing, 0), Full);
-        assert_eq!(sample(&cool, 0), Ready);
-        assert_eq!(sample(&missing, 750), Retrying);
-        assert_eq!(sample(&missing, 1500), Full);
-        assert_eq!(sample(&cool, 2250), Ready);
-        assert_eq!(sample(&[None, Some(0)], 3750), Full);
-        assert_eq!(sample(&[Some(80000)], 4500), Ready);
-        assert_eq!(sample(&missing, 5250), Full);
-        assert_eq!(sample(&cool, 6000), Ready);
-        assert_eq!(sample(&[None, Some(83000)], 6750), Full);
-        assert_eq!(sample(&cool, 7500), Ready);
-        assert_eq!(sample(&[Some(116000)], 8250), Full);
+        assert_eq!(sample(&[Some(82000), Some(53000)]), (Ready, 82000));
+        assert_eq!(sample(&[None, Some(54000)]), (Partial, 54000));
+        for _ in 0..500 {
+            assert_eq!(sample(&[None, Some(0)]), (CpuOnly, 0));
+        }
+        assert_eq!(sample(&[Some(u32::MAX), Some(9000)]), (CpuOnly, 0));
+        assert_eq!(sample(&[Some(83000), Some(65000)]), (Ready, 83000));
+        assert_eq!(sample(&[None, Some(62000)]), (HotMissing, 62000));
+        assert_eq!(sample(&[Some(81000), None]), (Partial, 81000));
+        assert_eq!(sample(&[None, None]), (HotMissing, 0));
+        // Recovery of the actual hot adapter clears its alarm even if a
+        // different adapter remains unavailable.
+        assert_eq!(sample(&[Some(78000), None]), (Partial, 78000));
+        assert_eq!(sample(&[None, None]), (CpuOnly, 0));
+        assert_eq!(sample(&[Some(62000), Some(67000)]), (Ready, 67000));
     }
 
     #[test]

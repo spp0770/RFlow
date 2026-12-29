@@ -15,6 +15,13 @@ struct Mock {
     samples: u32,
 }
 impl Hardware for Mock {
+    fn minimum(&self, index: usize) -> u32 {
+        if index == 0 && self.mode.starts_with("--saved-") {
+            42
+        } else {
+            40
+        }
+    }
     fn paired_fan(&self, index: usize) -> bool {
         self.mode == "--saved-plateau" && matches!(index, 0 | 2 | 3)
     }

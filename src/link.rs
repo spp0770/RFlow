@@ -68,7 +68,7 @@ pub struct Sample {
 }
 impl Sample {
     pub fn margin(&self) -> i32 {
-        if self.gpu_status == GpuStatus::Full {
+        if self.gpu_status == GpuStatus::HotMissing {
             // Ramp back down through the regular controller after recovery.
             return 0;
         }
@@ -81,9 +81,11 @@ fn parse(line: &str) -> Result<Sample, String> {
         return Err(reason.to_owned());
     }
     let (line, gpu_status) = if let Some(s) = line.strip_suffix(" GPU_WAIT") {
-        (s, GpuStatus::Retrying)
-    } else if let Some(s) = line.strip_suffix(" GPU_FULL") {
-        (s, GpuStatus::Full)
+        (s, GpuStatus::CpuOnly)
+    } else if let Some(s) = line.strip_suffix(" GPU_PARTIAL") {
+        (s, GpuStatus::Partial)
+    } else if let Some(s) = line.strip_suffix(" GPU_HOT") {
+        (s, GpuStatus::HotMissing)
     } else {
         (line, GpuStatus::Ready)
     };
@@ -116,7 +118,8 @@ fn parse(line: &str) -> Result<Sample, String> {
     if line.starts_with("S ")
         && (10.0..=115.0).contains(&raw)
         && rpm <= 30000
-        && (gpu_status != GpuStatus::Full || applied == 100)
+        && (gpu_status != GpuStatus::HotMissing || matches!(applied, 0 | 100))
+        && (gpu_status != GpuStatus::CpuOnly || gpu == 0)
         && (applied == 0 || ((40..=100).contains(&applied) && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
@@ -420,14 +423,18 @@ impl Link {
             .unwrap_or_default()
     }
     pub fn source(&self, slot: usize) -> &'static str {
-        if self
+        let gpu = self.targets.iter().any(|t| t.group == slot && t.fan.gpu);
+        if let Some(t) = self
             .targets
             .iter()
-            .any(|t| t.group == slot && t.sample.gpu_status != GpuStatus::Ready)
+            .find(|t| t.group == slot && t.sample.gpu_status != GpuStatus::Ready)
         {
-            return "Available sensors";
+            return if !gpu && t.sample.gpu_status == GpuStatus::CpuOnly {
+                "CPU temperature"
+            } else {
+                "Available sensors"
+            };
         }
-        let gpu = self.targets.iter().any(|t| t.group == slot && t.fan.gpu);
         let board = self.targets.iter().any(|t| t.group == slot && !t.fan.gpu);
         if board && (gpu || self.sources.hotter(slot)) {
             "Hotter of CPU / GPU"
@@ -640,6 +647,34 @@ mod tests {
     }
 
     #[test]
+    fn fallback_and_recovery_follow_the_same_smoothed_curve() {
+        let curve = rflow::Curve::preset(1);
+        let mut controller = rflow::Controller::default();
+        for (line, ticks, target) in [
+            ("S 71 950 57 87 71000", 30, 71.),
+            ("S 50 950 57 87 0 GPU_WAIT", 100, 50.),
+            ("S 62 950 47 87 0 GPU_WAIT", 100, 62.),
+            ("S 70 950 56 87 70000 GPU_PARTIAL", 100, 70.),
+            ("S 75 950 68 87 75000", 100, 75.),
+        ] {
+            let input = parse(line).unwrap();
+            for _ in 0..ticks {
+                let previous = controller.reading.duty;
+                let reading = controller
+                    .tick_with_margin(&curve, input.raw, 0.75, input.margin())
+                    .unwrap();
+                assert!(!reading.guard && reading.duty < 100.);
+                if previous > 0. {
+                    let delta = reading.duty - previous;
+                    assert!(delta <= f32::from(curve.response[2]) * 0.75 + 0.001);
+                    assert!(-delta <= f32::from(curve.response[3]) * 0.75 + 0.001);
+                }
+            }
+            assert!((controller.reading.duty - curve.duty_at(target)).abs() <= 1.01);
+        }
+    }
+
+    #[test]
     fn rejects_bad_telemetry() {
         for line in [
             "S NaN 750 42",
@@ -650,19 +685,22 @@ mod tests {
             "S 83 970 50 87 86000",
             "S 83 970 50 87",
             "S 83 970 50 87 0 extra",
-            "S 53 790 42 GPU_FULL",
-            "S 53 790 0 GPU_FULL",
-            "S 53 790 100 GPU_FULL GPU_WAIT",
+            "S 53 790 42 GPU_HOT",
+            "S 53 790 59 87 47000 GPU_WAIT",
+            "S 53 790 100 GPU_HOT GPU_WAIT",
             "DONE",
             "ERROR Fault",
         ] {
             assert!(parse(line).is_err());
         }
-        let full = parse("S 53 790 100 87 0 GPU_FULL").unwrap();
-        assert_eq!(full.gpu_status, GpuStatus::Full);
+        let partial = parse("S 63 790 59 87 63000 GPU_PARTIAL").unwrap();
+        assert_eq!(partial.gpu_status, GpuStatus::Partial);
+        assert_eq!(partial.margin(), 20000);
+        let full = parse("S 53 790 100 87 0 GPU_HOT").unwrap();
+        assert_eq!(full.gpu_status, GpuStatus::HotMissing);
         assert_eq!(full.margin(), 0);
         let gap = parse("S 53 790 59 GPU_WAIT").unwrap();
-        assert_eq!(gap.gpu_status, GpuStatus::Retrying);
+        assert_eq!(gap.gpu_status, GpuStatus::CpuOnly);
         assert_eq!(gap.margin(), 30000);
         assert_eq!(parse("S 83 970 50 87 0").unwrap().margin(), 4000);
         assert_eq!(parse("S 83 970 50 87 83000").unwrap().margin(), 0);

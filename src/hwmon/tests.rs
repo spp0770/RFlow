@@ -429,7 +429,7 @@ fn radiator_and_intake_take_independent_inputs_without_controlling_gpu_or_pump()
 }
 
 #[test]
-fn gpu_input_gap_holds_only_intakes_then_cools_and_resumes_without_restoring() {
+fn gpu_input_gaps_follow_cpu_without_forcing_full_speed_or_erasing_real_heat() {
     let lab = mixed_lab();
     for (name, value) in [
         ("hwmon4/temp1_crit", "89000"),
@@ -464,6 +464,13 @@ fn gpu_input_gap_holds_only_intakes_then_cools_and_resumes_without_restoring() {
                 7 | 8 => (56, "error", "SET 42 44 44"),
                 9 | 10 => (56, "68000", "SET 42 60 60"),
                 11 => (87, "error", "SET 42 50 50"),
+                12 => (56, "error", "SET 42 50 50"),
+                13 => (56, "82000", "SET 42 52 52"),
+                14 => (56, "error", "SET 42 49 49"),
+                15 => (56, "83000", "SET 42 54 54"),
+                16 | 17 => (56, "error", "SET 42 45 45"),
+                18 => (56, "80000", "SET 42 61 61"),
+                19 => (56, "78000", "SET 42 62 62"),
                 _ => return Ok(Some("STOP".into())),
             };
             lab.put("hwmon4/temp1_input", &format!("{cpu}000"));
@@ -492,15 +499,23 @@ fn gpu_input_gap_holds_only_intakes_then_cools_and_resumes_without_restoring() {
         }
     };
     check(2, 42, 59, "87 61000");
-    check(3, 44, 59, "87 0 GPU_WAIT");
-    check(4, 45, 59, "87 65000");
+    check(3, 44, 45, "87 0 GPU_WAIT");
+    check(4, 45, 46, "87 65000");
     check(5, 43, 48, "87 62000");
     check(6, 42, 52, "87 0 GPU_WAIT");
-    check(7, 42, 100, "87 0 GPU_FULL");
-    check(8, 42, 100, "87 0 GPU_FULL");
-    check(9, 42, 100, "87 68000");
+    check(7, 42, 44, "87 0 GPU_WAIT");
+    check(8, 42, 44, "87 0 GPU_WAIT");
+    check(9, 42, 60, "87 68000");
     check(10, 42, 60, "87 68000");
     check(11, 100, 100, "87 0 GPU_WAIT");
+    check(12, 42, 50, "87 0 GPU_WAIT");
+    check(13, 42, 52, "87 82000");
+    check(14, 42, 49, "87 0 GPU_WAIT");
+    check(15, 42, 100, "87 83000");
+    check(16, 42, 100, "87 0 GPU_HOT");
+    check(17, 42, 100, "87 0 GPU_HOT");
+    check(18, 42, 100, "87 80000");
+    check(19, 42, 62, "87 78000");
     assert_eq!(text(&lab.0.join("hwmon13/pwm7")), "173");
     assert_eq!(text(&lab.0.join("hwmon8/pwm1")), "125");
 }

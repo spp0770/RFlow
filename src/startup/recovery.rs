@@ -327,7 +327,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let mut a = connect("--saved-gap", &dir);
         let saved = Plan::read(&dir).unwrap();
-        for status in [Retrying, Ready, Full, Ready] {
+        for status in [CpuOnly, Ready, CpuOnly, Ready] {
             until(&mut a, |a| {
                 a.link.as_ref().is_some_and(|l| l.gpu_status() == status)
             });
@@ -346,13 +346,14 @@ mod tests {
             assert_eq!(cpu.raw, 53.);
             for t in &l.targets[1..] {
                 assert_eq!(t.sample.gpu_status, status);
-                if status == Full {
-                    assert_eq!(t.sample.applied, 100);
-                    assert!(cpu.applied < 100);
-                }
-                if status == Ready {
+                if status == CpuOnly {
+                    assert_eq!(l.source(t.group), "CPU temperature");
+                    assert_eq!(t.sample.raw, cpu.raw);
+                } else {
+                    assert_eq!(l.source(t.group), "Hotter of CPU / GPU");
                     assert_eq!(t.sample.raw, 67.);
                 }
+                assert!(!a.groups.controllers[t.group].reading.guard);
             }
         }
         assert_eq!(saved, Plan::read(&dir).unwrap());

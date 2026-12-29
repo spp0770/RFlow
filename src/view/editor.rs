@@ -598,18 +598,18 @@ impl View<'_> {
     fn controls(&mut self) {
         let (a, c) = (self.a, self.c);
         let gpu = a.link.as_ref().map(|l| l.gpu_status()).unwrap_or_default();
-        let msg = if gpu == crate::worker::GpuStatus::Full {
-            "GPU temperature missing. Affected fans run at full speed until readings recover."
-        } else if gpu == crate::worker::GpuStatus::Retrying {
-            if a.active() {
-                "Rechecking GPU temperature. Affected fans won’t slow down."
-            } else {
-                "Waiting for GPU temperature. Control will stay off until readings recover."
-            }
-        } else if !a.message.is_empty() {
-            &a.message
+        let msg = if !a.active() && gpu != crate::worker::GpuStatus::Ready {
+            "Waiting for GPU temperature. Control will stay off until readings recover."
+        } else if gpu == crate::worker::GpuStatus::HotMissing {
+            "A hot GPU stopped reporting. Emergency cooling stays on until it reports a lower temperature."
         } else if a.active() && a.latest.is_some_and(|r| r.guard) {
             "Emergency cooling is active. The curve will resume when temperatures fall."
+        } else if gpu == crate::worker::GpuStatus::CpuOnly {
+            "GPU temperature unavailable. Using CPU temperature until the GPU reports again."
+        } else if gpu == crate::worker::GpuStatus::Partial {
+            "One or more GPU readings are missing. Using the hottest available CPU or GPU reading."
+        } else if !a.message.is_empty() {
+            &a.message
         } else if a.active() && a.dirty() {
             "Changes are live. Save to keep them or choose Revert to undo all edits."
         } else if a.active() {
