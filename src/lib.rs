@@ -5,7 +5,41 @@ use serde::{Deserialize, Serialize};
 pub const CHANNELS: [&str; 4] = ["Profile 1", "Profile 2", "Profile 3", "Profile 4"];
 pub const PRESETS: [&str; 3] = ["Quiet", "Balanced", "Cool"];
 pub const MIN_DUTY: u8 = 40;
-pub const FULL: u8 = 83;
+pub const FALLBACK: u8 = 83;
+pub const MAX_TEMP: u8 = 100;
+pub const MAX_TRIP: u8 = 98;
+
+// Use only documented model IDs. A suffix (especially a mobile one) can
+// change the thermal specification. See the references in README.md.
+pub fn ryzen_max(brand: &str) -> Option<u8> {
+    let mut words = brand.split_whitespace();
+    if words.next()? != "AMD" || words.next()? != "Ryzen" {
+        return None;
+    }
+    match (words.next()?, words.next()?) {
+        ("7", "7800X3D") | ("9", "7900X3D" | "7950X3D") => Some(89),
+        ("7", "5800X3D") => Some(90),
+        ("7", "9800X3D" | "7700X") | ("9", "9950X3D" | "9900X3D" | "7950X") | ("5", "7600X") => {
+            Some(95)
+        }
+        _ => None,
+    }
+}
+
+pub fn cpu_trip(max: Option<u8>) -> u8 {
+    max.filter(|n| (89..=115).contains(n))
+        .map_or(FALLBACK, |n| (n - 2).min(MAX_TRIP))
+}
+
+// The CPU input may already include a hotter GPU. A GPU always keeps
+// its own lower ceiling, including when it is cooler than the CPU.
+pub fn margin(raw: u32, trip: u8, gpu: u32) -> i32 {
+    (i32::from(trip) * 1000 - raw as i32).min(i32::from(FALLBACK) * 1000 - gpu as i32)
+}
+
+pub fn emergency(was_hot: bool, headroom: i32) -> bool {
+    headroom <= 0 || was_hot && headroom <= 4000
+}
 pub const LIMITS: [(u8, u8); 4] = [(1, 12), (0, 20), (2, 20), (1, 10)];
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -24,7 +58,7 @@ impl Curve {
             1 => ([40, 42, 47, 57, 78, 100], [4, 5, 8, 3]),
             _ => ([45, 50, 58, 68, 87, 100], [2, 3, 14, 5]),
         };
-        let xs = [30, 50, 62, 71, 78, FULL];
+        let xs = [30, 50, 62, 71, 78, 87];
         Self {
             points: std::array::from_fn(|j| [xs[j], duties[j]]),
             response,
@@ -34,7 +68,8 @@ impl Curve {
     pub fn valid(&self) -> bool {
         self.points[0][0] == 30
             && self.points[0][1] >= MIN_DUTY
-            && self.points[5] == [FULL, 100]
+            && self.points[5][0] <= MAX_TEMP
+            && self.points[5][1] <= 100
             && self
                 .points
                 .windows(2)
@@ -47,7 +82,7 @@ impl Curve {
     }
 
     pub fn edit(&mut self, i: usize, x: u8, y: u8) {
-        if i >= 5 {
+        if i >= self.points.len() {
             return;
         }
         let lo = if i == 0 {
@@ -55,10 +90,14 @@ impl Curve {
         } else {
             self.points[i - 1][1]
         };
+        let [max_x, max_y] = self
+            .points
+            .get(i + 1)
+            .map_or([MAX_TEMP, 100], |p| [p[0] - 2, p[1]]);
         if i > 0 {
-            self.points[i][0] = x.clamp(self.points[i - 1][0] + 2, self.points[i + 1][0] - 2);
+            self.points[i][0] = x.clamp(self.points[i - 1][0] + 2, max_x);
         }
-        self.points[i][1] = y.clamp(lo, self.points[i + 1][1]);
+        self.points[i][1] = y.clamp(lo, max_y);
     }
 
     pub fn duty_at(&self, temp: f32) -> f32 {
@@ -69,7 +108,7 @@ impl Curve {
                 return y + (y2 - y) * ((temp - x) / (x2 - x)).max(0.0);
             }
         }
-        100.0
+        self.points[5][1] as f32
     }
 }
 
@@ -125,6 +164,23 @@ impl Controller {
 
     /// The caller must release the header on any error. No allocation or I/O here.
     pub fn tick(&mut self, curve: &Curve, raw: f32, dt: f32) -> Result<Reading, &'static str> {
+        self.tick_with_margin(
+            curve,
+            raw,
+            dt,
+            ((FALLBACK as f32 - raw) * 1000.).round() as i32,
+        )
+    }
+
+    /// The hottest sample sets the curve. The smallest remaining thermal
+    /// margin of any sensor in this group sets the emergency override.
+    pub fn tick_with_margin(
+        &mut self,
+        curve: &Curve,
+        raw: f32,
+        dt: f32,
+        headroom: i32,
+    ) -> Result<Reading, &'static str> {
         if !(10.0..=115.0).contains(&raw) {
             return Err("Invalid CPU temperature");
         }
@@ -146,7 +202,7 @@ impl Controller {
         self.history = Some([self.history.map_or(raw, |h| h[1]), raw]);
         let target = curve.duty_at(filtered);
         let mut duty = last.duty;
-        self.hold = (self.hold - dt).max(0.);
+        self.hold = (self.hold - dt).clamp(0., delay);
         if duty == 0. {
             duty = target;
         } else if target > duty {
@@ -156,25 +212,16 @@ impl Controller {
             duty = target.max(duty - dt * down);
         }
 
-        // Raw heat always takes precedence over all acoustic settings.
-        self.emergency = raw >= FULL as f32 || (self.emergency && raw >= 76.);
-        let floor = if self.emergency {
-            100.
-        } else if raw >= 80. {
-            90.
-        } else if raw >= 78. {
-            75.
-        } else {
-            MIN_DUTY as f32
-        };
-        let guard = floor > duty || self.emergency;
+        self.emergency = emergency(self.emergency, headroom);
+        let guard = self.emergency;
         if guard {
+            duty = 100.;
             self.hold = delay;
         }
         self.reading = Reading {
             raw,
             filtered,
-            duty: duty.max(floor).min(100.),
+            duty,
             guard,
         };
         Ok(self.reading)
@@ -196,7 +243,13 @@ mod tests {
                 assert!(c.valid());
             }
         }
-        assert_eq!(c.points[5], [83, 100]);
+        assert_eq!(c.points[5][0], MAX_TEMP);
+        let mut c = Curve::preset(0);
+        c.edit(5, 87, 85);
+        assert!(c.valid());
+        assert_eq!(c.duty_at(91.), 85.);
+        c.points[5][1] = 101;
+        assert!(!c.valid());
     }
     #[test]
     fn rejects_bad_profiles() {
@@ -232,13 +285,47 @@ mod tests {
     fn unfiltered_guard_and_latched_release() {
         let c = Curve::preset(0);
         let mut s = Controller::default();
-        for (t, d) in [(50., 40.), (78., 75.), (80., 90.), (83., 100.), (77., 100.)] {
+        for (t, d) in [(50., 40.), (78., 40.), (83., 100.), (79., 100.)] {
             assert_eq!(s.tick(&c, t, 0.5).unwrap().duty, d);
         }
         for _ in 0..15 {
             assert_eq!(s.tick(&c, 55., 0.5).unwrap().duty, 100.);
         }
         assert_eq!(s.tick(&c, 55., 0.5).unwrap().duty, 99.);
+    }
+    #[test]
+    fn model_and_spike_response() {
+        let trip = cpu_trip(ryzen_max("AMD Ryzen 7 7800X3D 8-Core Processor"));
+        assert_eq!(trip, 87);
+        assert_eq!(cpu_trip(ryzen_max("AMD Ryzen 7 7800X3DX")), 83);
+        assert_eq!(cpu_trip(ryzen_max("AMD Ryzen 7 9800X3D")), 93);
+        assert_eq!(cpu_trip(Some(100)), 98);
+        assert_eq!(cpu_trip(Some(255)), 83);
+        for steps in [14, 20] {
+            let mut s = Controller::default();
+            let mut c = Curve::preset(0);
+            c.points[5] = [83, 100]; // v0.10.4 saved Quiet
+            s.tick(&c, 55., 0.75).unwrap();
+            for _ in 0..steps {
+                let r = s
+                    .tick_with_margin(&c, 83., 0.75, margin(83000, trip, 0))
+                    .unwrap();
+                assert!(!r.guard && r.duty < 100.);
+            }
+            println!(
+                "{}s @ 83 C: {:.1}% duty",
+                steps as f32 * 0.75,
+                s.reading.duty
+            );
+            assert!(
+                s.tick_with_margin(&c, 87., 0.75, margin(87000, trip, 0))
+                    .unwrap()
+                    .guard
+            );
+            assert_eq!(s.reading.duty, 100.);
+            assert!(s.tick_with_margin(&c, 83., 0.75, 4000).unwrap().guard);
+            assert!(!s.tick_with_margin(&c, 82., 0.75, 5000).unwrap().guard);
+        }
     }
     #[test]
     fn invalid_or_stale_sample_fails_closed() {

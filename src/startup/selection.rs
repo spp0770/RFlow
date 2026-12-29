@@ -156,9 +156,21 @@ impl Selection {
             .as_ref()
             .filter(|l| l.armed && !link::legacy())
             .ok_or(NOT_READY)?;
+        // Only a previously approved GPU in this exact verified set
+        // may remain in firmware standby while its curve is edited.
+        let existing = a.saving_automatic()
+            && a.startup.guard.as_ref().is_some_and(|guard| {
+                guard.verified()
+                    && a.startup.approved.as_ref() == Some(&guard.binding)
+                    && matches!(&guard.binding, Plan::Fans(plan) if plan.matches(link))
+            });
         let mut members = vec![];
         for t in &link.targets {
-            if !(40..=100).contains(&t.sample.applied) || !(150..=10000).contains(&t.sample.rpm) {
+            let idle = existing && t.fan.gpu && t.waiting && t.sample.applied == 0;
+            if !idle
+                && (!(40..=100).contains(&t.sample.applied)
+                    || !(150..=10000).contains(&t.sample.rpm))
+            {
                 return Err(NOT_READY.into());
             }
             let hardware = Device::identify(&t.fan)?;
@@ -535,6 +547,17 @@ mod tests {
         assert_eq!(a.groups.curve(2), Curve::preset(2));
         let targets = &a.link.as_ref().unwrap().targets;
         assert_eq!(targets[1].sample.applied, targets[2].sample.applied);
+        if !paired {
+            let gpu = &mut a.link.as_mut().unwrap().targets[2];
+            gpu.waiting = true;
+            gpu.sample.applied = 0;
+            gpu.sample.rpm = 0;
+            a.action(Action::Preset(1));
+            assert!(a.saving_automatic() && a.startup.checkbox(&a).1);
+            let edited = Selection::capture(&a).unwrap();
+            assert_eq!(edited.members[0].curve, Curve::preset(1));
+            assert_eq!(edited.members[2], p.members[2]);
+        }
         a.link.as_mut().unwrap().targets[2].fan.key = None;
         assert!(!a.startup.guard.as_ref().unwrap().can_resume(&a));
         assert!(Selection::capture(&a).is_err());

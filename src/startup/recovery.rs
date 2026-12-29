@@ -316,6 +316,65 @@ mod tests {
 
     #[test]
     #[ignore = "Requires the isolated Rust mock worker"]
+    fn editing_saved_fans_keeps_the_guard_and_only_explicit_saves_change_resume() {
+        let dir = std::env::temp_dir().join(format!("rflow-edits-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = connect("--saved-normal", &dir);
+        let before = Plan::read(&dir).unwrap();
+        let cpu = a.curve();
+        a.action(Action::Focus(1));
+        a.action(Action::Preset(2));
+        let next = a.curve();
+        a.action(Action::Focus(2));
+        assert_eq!(a.curve(), next);
+        assert!(a.saving_automatic() && !can_recover(&a) && a.update_blocker().is_some());
+        assert_eq!(a.groups.curve(0), cpu);
+        assert_eq!(Plan::read(&dir).unwrap(), before);
+        a.action(Action::Revert);
+        assert!(can_recover(&a) && !a.dirty());
+        a.action(Action::Preset(2));
+        let next_plan = Plan::Fans(crate::startup::Selection::capture(&a).unwrap());
+        assert_ne!(before, next_plan);
+        // Only simulate the disk write in this isolated directory. Run the
+        // normal completion path for both failure and success.
+        a.startup.pending = Some(next_plan.clone());
+        a.startup.job = Some(thread::spawn(|| Err("disk full".into())));
+        until(&mut a, |a| a.startup.job.is_none());
+        assert!(a.saving_automatic() && !a.resumable() && a.active());
+        assert_eq!(Plan::read(&dir).unwrap(), before);
+        a.startup.pending = Some(next_plan.clone());
+        let path = dir.join("resume.json");
+        a.startup.job = Some(thread::spawn(move || {
+            fs::write(path, serde_json::to_vec(&next_plan).unwrap()).unwrap();
+            Ok(Mode::Cpu)
+        }));
+        until(&mut a, can_recover);
+        assert!(a.startup.checkbox(&a).0 && !a.dirty() && a.update_blocker().is_none());
+        assert_eq!(
+            a.startup.approved.as_ref(),
+            Some(&Plan::read(&dir).unwrap())
+        );
+        let reads = a.link.as_ref().unwrap().reads;
+        until(&mut a, |a| {
+            a.link.as_ref().is_some_and(|l| l.reads >= reads + 3)
+        });
+        let fan = &a.link.as_ref().unwrap().targets;
+        assert!(fan[1].sample.applied < fan[0].sample.applied);
+        assert_eq!(fan[1].sample.applied, fan[2].sample.applied);
+        assert_eq!(fan.len(), 3);
+        assert!(fan.iter().all(|t| !t.fan.name.contains("OPT")));
+        a.action(Action::Preset(0));
+        a.action(Action::Revert);
+        assert_eq!(a.curve(), next);
+        assert!(can_recover(&a));
+        a.stop();
+        for name in ["resume.json", "session.txt"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
     fn sleeping_dashboard_keeps_the_approved_speed_guard_and_wakes_for_recovery() {
         let dir = std::env::temp_dir().join(format!("rflow-wake-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();

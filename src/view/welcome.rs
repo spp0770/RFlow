@@ -122,7 +122,7 @@ impl View<'_> {
                     ("Cool", "Speeds up sooner for extra airflow."),
                 ]);
                 self.guide_note(
-                    "All three reach full speed at 83°C.",
+                    "All three filter brief spikes and speed up as heat builds.",
                     if g.control == Some(Control::Unsure) {
                         "You can keep this choice for later without changing any fan speeds."
                     } else {

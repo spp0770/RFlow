@@ -61,6 +61,13 @@ pub struct Sample {
     pub raw: f32,
     pub rpm: u32,
     pub applied: u8,
+    pub trip: u8,
+    pub gpu: u32,
+}
+impl Sample {
+    pub fn margin(&self) -> i32 {
+        rflow::margin((self.raw * 1000.).round() as u32, self.trip, self.gpu)
+    }
 }
 
 fn parse(line: &str) -> Result<Sample, String> {
@@ -77,13 +84,35 @@ fn parse(line: &str) -> Result<Sample, String> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(u32::MAX);
     let applied = fields.next().and_then(|v| v.parse().ok()).unwrap_or(255);
+    let (trip, gpu) = match fields.next() {
+        None => (rflow::FALLBACK, 0),
+        Some(t) => {
+            let trip = t
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (87..=rflow::MAX_TRIP).contains(n))
+                .ok_or("Invalid thermal limit")?;
+            let gpu = fields
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|&n| n == 0 || (10000..=(raw * 1000.).round() as u32).contains(&n))
+                .ok_or("Invalid GPU reading")?;
+            (trip, gpu)
+        }
+    };
     if line.starts_with("S ")
         && (10.0..=115.0).contains(&raw)
         && rpm <= 30000
         && (applied == 0 || ((40..=100).contains(&applied) && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
-        Ok(Sample { raw, rpm, applied })
+        Ok(Sample {
+            raw,
+            rpm,
+            applied,
+            trip,
+            gpu,
+        })
     } else {
         Err("Invalid sensor response".into())
     }
@@ -554,11 +583,18 @@ mod tests {
             "S 51 0 42",
             "S 55 720 30",
             "S 72 990 0 junk",
+            "S 83 970 50 99 0",
+            "S 83 970 50 87 86000",
+            "S 83 970 50 87",
+            "S 83 970 50 87 0 extra",
             "DONE",
             "ERROR Fault",
         ] {
             assert!(parse(line).is_err());
         }
+        assert_eq!(parse("S 83 970 50 87 0").unwrap().margin(), 4000);
+        assert_eq!(parse("S 83 970 50 87 83000").unwrap().margin(), 0);
+        assert_eq!(parse("S 83 970 50").unwrap().margin(), 0);
         assert_eq!(parse("S 53.5 1460 42").unwrap().applied, 42);
         assert_eq!(parse("S 53.5 1460 0").unwrap().rpm, 1460);
     }

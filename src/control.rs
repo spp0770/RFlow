@@ -23,7 +23,13 @@ struct Frame {
     readings: [Reading; MAX_FANS],
     reads: usize,
 }
-type Latest = Arc<Mutex<Option<Frame>>>;
+type Edits = [Option<Curve>; MAX_FANS];
+#[derive(Default)]
+struct Exchange {
+    frame: Option<Frame>,
+    edits: Option<Edits>,
+}
+type Latest = Arc<Mutex<Exchange>>;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 // An idle window needs just one notification, after the hardware worker
@@ -109,11 +115,27 @@ impl Session {
         })
     }
 
+    // A drag replaces one small snapshot. Only existing curve slots cross
+    // this boundary, never fan identities, group assignments or permissions.
+    pub fn edit(&self, link: &Link, groups: &Groups, curve: Curve) {
+        let mut edits = [None; MAX_FANS];
+        if link.grouped() {
+            for target in &link.targets {
+                edits[target.group] = Some(groups.curve(target.group));
+            }
+        } else {
+            edits[0] = Some(curve);
+        }
+        if let Ok(mut slot) = self.latest.lock() {
+            slot.edits = Some(edits);
+        }
+    }
+
     pub fn ended(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
     pub fn poll(&self, link: &mut Link, groups: &mut Groups, ctl: &mut Controller) -> Result<bool> {
-        let Some(frame) = self.latest.lock().map_err(|_| FAILED)?.take() else {
+        let Some(frame) = self.latest.lock().map_err(|_| FAILED)?.frame.take() else {
             return if self.ended() {
                 Err(FAILED.into())
             } else {
@@ -151,6 +173,7 @@ impl Session {
 }
 impl Drive {
     fn run(&mut self, cancel: Receiver<()>, latest: &Latest) -> Result<()> {
+        let mut live = [None; MAX_FANS];
         loop {
             let due = self.last + PERIOD;
             let sample = loop {
@@ -194,20 +217,34 @@ impl Drive {
             for (out, t) in frame.samples.iter_mut().zip(&self.link.targets) {
                 *out = (t.sample, t.waiting);
             }
+            // The guard continues checking the original authority above.
+            // Overlay transient edits only after it accepts this sample.
+            if let Ok(mut slot) = latest.try_lock()
+                && let Some(edits) = slot.edits.take()
+            {
+                live = edits;
+            }
             if self.link.grouped() {
-                self.groups.tick(&mut self.link, dt)?;
+                self.groups.tick_live(&mut self.link, dt, &live)?;
                 for (out, ctl) in frame.readings.iter_mut().zip(&self.groups.controllers) {
                     *out = ctl.reading;
                 }
             } else {
-                let reading = self.ctl.tick(&self.curve, sample.raw, dt)?;
-                self.link.request(reading.duty)?;
+                let curve = live[0].unwrap_or(self.curve);
+                let reading = self
+                    .ctl
+                    .tick_with_margin(&curve, sample.raw, dt, sample.margin())?;
+                #[cfg(windows)]
+                let minimum = if self.guard.is_some() { 42. } else { 40. };
+                #[cfg(not(windows))]
+                let minimum = 40.;
+                self.link.request(reading.duty.max(minimum))?;
                 frame.readings[0] = reading;
             }
             // Only keep the newest snapshot. A blocked window cannot fill
             // a queue or prevent the next thermal check.
             if let Ok(mut slot) = latest.try_lock() {
-                *slot = Some(frame);
+                slot.frame = Some(frame);
             }
         }
     }

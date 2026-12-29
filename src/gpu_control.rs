@@ -159,6 +159,12 @@ impl<H: Hardware> Hardware for Rack<H> {
     fn standby(&self, index: usize) -> bool {
         self.approved.is_some() && self.graphics_fan(index)
     }
+    fn cpu_trip(&self) -> u8 {
+        self.base.cpu_trip()
+    }
+    fn gaming_gpu(&self) -> u32 {
+        self.base.gaming_gpu()
+    }
     fn minimum(&self, index: usize) -> u32 {
         if self.paired_cpu == Some(index) {
             42

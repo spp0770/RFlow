@@ -5,7 +5,7 @@ use std::arch::x86_64::__cpuid;
 
 pub enum Cpu {
     Amd(Driver, Lock),
-    Intel(Driver, u32),
+    Intel(Driver, u32, u8),
 }
 
 impl Cpu {
@@ -22,11 +22,20 @@ impl Cpu {
             b"AuthenticAMD" => Ok(Self::Amd(Driver::load(Module::Amd)?, Lock::new(Bus::Pci)?)),
             b"GenuineIntel" if v.eax >= 6 && __cpuid(6).eax & (1 << 6) != 0 => {
                 let dev = Driver::load(Module::Intel)?;
-                let target = ((dev.read("ioctl_read_msr", 0x1a2)? >> 16) & 255) as u32;
+                let register = dev.read("ioctl_read_msr", 0x1a2)?;
+                let target = ((register >> 16) & 255) as u32;
                 if !(60..=115).contains(&target) {
                     return Err("Invalid Intel thermal target".into());
                 }
-                Ok(Self::Intel(dev, target))
+                // The temperature readout is relative to TjMax even if
+                // firmware configured an earlier TCC activation point.
+                // Use the widest offset mask conservatively across models.
+                let offset = ((register >> 24) & 0x7f) as u8;
+                Ok(Self::Intel(
+                    dev,
+                    target,
+                    (target as u8).saturating_sub(offset),
+                ))
             }
             _ => Err("Unsupported CPU. A Ryzen-family or Intel package sensor is required.".into()),
         }
@@ -72,12 +81,14 @@ impl Cpu {
         decode_ccd(lock.with(|| dev.read("ioctl_read_smn", reg)).ok()? as u32)
     }
     pub fn low_limit(&self) -> bool {
-        matches!(self, Self::Intel(_, temp) if *temp < 89)
+        matches!(self, Self::Intel(_, _, temp) if *temp < 89)
     }
     pub fn read(&self) -> Result<u32> {
         match self {
             Self::Amd(dev, lock) => lock.with(|| amd(dev.read("ioctl_read_smn", 0x59800)? as u32)),
-            Self::Intel(dev, target) => intel(*target, dev.read("ioctl_read_msr", 0x1b1)? as u32),
+            Self::Intel(dev, target, _) => {
+                intel(*target, dev.read("ioctl_read_msr", 0x1b1)? as u32)
+            }
         }
     }
 }

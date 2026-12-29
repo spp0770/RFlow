@@ -490,7 +490,7 @@ impl View<'_> {
         }
         for (j,line) in [
             "I verified these fans can run at 40% and no other app is controlling them.",
-            "They start at full speed. Heat protection reaches 100% at 83°C.",
+            "Fans start at full speed and return to full speed at the emergency limit.",
             "Esc restores automatic control for all selected fans. A driver crash may require a reboot.",
         ].iter().enumerate(){
             c.text([179.,483.-shift+j as f32*30.,680.,28.],line,14.,DIM,false,LEFT);
@@ -567,7 +567,7 @@ impl View<'_> {
         );
 
         let mut detail = if a.active() {
-            "Esc restores the previous fan setting."
+            "Esc closes this dialog. Your fans keep running."
         } else {
             ""
         };
@@ -588,8 +588,10 @@ impl View<'_> {
                 },
                 reason.unwrap_or(if updates.failed() {
                     "You can also quit RFlow and open it again later."
+                } else if a.active() && !a.resumable() {
+                    "Restart pauses monitoring and stops manual control. Enable it again afterward."
                 } else {
-                    "Restart RFlow to finish. Windows can stay open."
+                    "Monitoring and control pause while RFlow restarts."
                 }),
             )
         } else if updates.installing() {
@@ -610,32 +612,27 @@ impl View<'_> {
             )
         } else if updates.can_install() {
             let reason = a.update_blocker();
-            let note = if updates.failed() {
-                "Retry the download or check GitHub for a newer release."
-            } else if a.resumable() {
-                detail = "RFlow will recheck each saved fan before resuming control.";
-                "RFlow will release the fans and restart."
-            } else {
-                "RFlow will restart automatically. Your saved curves stay in place."
-            };
-            #[cfg(windows)]
             let note = if updates.startup_only() {
-                "Use this version at sign-in. Your saved fan curves stay in place."
-            } else if a.startup.mode == crate::startup::Mode::Cpu && !a.machine.admin {
-                detail = "Windows may ask for permission to update fan startup.";
-                note
+                detail = "Your current session will keep running.";
+                "Update the Windows startup copy and keep your saved curves?"
             } else {
-                note
+                detail = if a.resumable() {
+                    "RFlow will check your saved fans again before resuming control."
+                } else if a.active() {
+                    "Your PC will take over cooling. Enable Control again after the restart."
+                } else {
+                    "RFlow will restart automatically with your saved settings."
+                };
+                "Update now? Monitoring and fan control will pause while RFlow restarts."
             };
+            if reason.is_some() {
+                detail = "";
+            }
             if updates.failed() {
                 self.button([334., 437., 137., 39.], "Check again", CheckUpdates, EDGE);
             }
             (
-                if updates.failed() {
-                    "Retry update"
-                } else {
-                    "Update now"
-                },
+                "Yes, update",
                 if reason.is_none() {
                     InstallUpdate
                 } else {
@@ -666,7 +663,16 @@ impl View<'_> {
         let y = if second.is_empty() { 354. } else { 372. };
         c.text([228., y, 584., 25.], note, 14., DIM, false, LEFT);
         c.text([228., y + 24., 584., 25.], detail, 14., DIM, false, LEFT);
-        self.button([228., 437., 94., 39.], "Close", Cancel, EDGE);
+        self.button(
+            [228., 437., 94., 39.],
+            if action == InstallUpdate {
+                "No"
+            } else {
+                "Close"
+            },
+            Cancel,
+            EDGE,
+        );
         if a.can_view_release() {
             self.button([482., 437., 148., 39.], "View on GitHub", OpenRelease, EDGE);
         }
@@ -739,7 +745,7 @@ impl View<'_> {
                 );
                 line(
                     417.,
-                    "•  Full speed at 83°C suits this CPU. I can verify fan response.",
+                    "•  I’ve checked the emergency limit and can verify fan response.",
                     FG,
                 );
                 line(

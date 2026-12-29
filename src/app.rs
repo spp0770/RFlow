@@ -18,7 +18,7 @@ pub const SLIDER_W: f32 = 266.;
 
 pub fn xy(t: f32, duty: f32) -> Pos {
     let [x, y, w, h] = PLOT;
-    [x + (t - 30.) / 60. * w, y + (100. - duty) / 60. * h]
+    [x + (t - 30.) / 70. * w, y + (100. - duty) / 60. * h]
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -31,6 +31,7 @@ pub enum Action {
     OpenRelease,
     Point(usize),
     Slider(usize),
+    Info(usize),
     Smoothing(bool),
     Preset(usize),
     Pick,
@@ -212,11 +213,7 @@ impl App {
     // controller can keep running through an install, never through a relaunch.
     pub fn update_blocker(&self) -> Option<&'static str> {
         if self.dirty() {
-            return Some(if self.active() {
-                "When ready, stop control and save the profile on the Fan curve tab."
-            } else {
-                "Save or revert your changes on the Fan curve tab first."
-            });
+            return Some("Save or revert your changes on the Fan curve tab first.");
         }
         if self.scan.is_some() {
             return Some("Finish the hardware scan first.");
@@ -233,8 +230,15 @@ impl App {
                 return Some("Finish sensor setup first.");
             }
         }
-        if self.active() && !self.resumable() {
-            return Some("Choose Restore & stop before updating a manually controlled fan.");
+        if self.active() && self.control.is_none() {
+            return Some("Wait for the fan response check to finish.");
+        }
+        #[cfg(windows)]
+        if self.startup.guard.is_some()
+            && self.startup.mode == crate::startup::Mode::Cpu
+            && !self.resumable()
+        {
+            return Some("Review your Windows startup settings before updating.");
         }
         None
     }
@@ -308,6 +312,29 @@ impl App {
     }
     pub fn editing(&self) -> bool {
         self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
+    }
+    pub fn can_edit(&self) -> bool {
+        #[cfg(windows)]
+        if self.startup.job.is_some()
+            || self.startup.retry_pending()
+            || self.startup.guard.is_some() && self.control.is_none()
+        {
+            return false;
+        }
+        !self.updates.installing()
+            && (!self.active() || self.control.as_ref().is_some_and(|s| !s.ended()))
+    }
+    fn publish_curve(&self) {
+        if let (Some(control), Some(link)) = (&self.control, &self.link) {
+            control.edit(link, &self.groups, self.curve());
+        }
+    }
+    #[cfg(windows)]
+    pub fn saving_automatic(&self) -> bool {
+        self.startup.mode == crate::startup::Mode::Cpu
+            && self.startup.guard.is_some()
+            && self.link.as_ref().is_some_and(|l| l.automatic && l.armed)
+            && self.groups.dirty()
     }
     pub fn header(&self) -> &str {
         self.link
@@ -542,7 +569,7 @@ impl App {
         } else {
             self.rpm = s.rpm;
             self.applied = s.applied;
-            let r = self.ctl.tick(&curve, s.raw, dt)?;
+            let r = self.ctl.tick_with_margin(&curve, s.raw, dt, s.margin())?;
             link.request(r.duty)?;
             self.latest = Some(r);
         }
@@ -799,14 +826,23 @@ impl App {
                 self.message.clear();
                 self.restart();
             }
-            Save if !self.active() && self.slot().is_some() => {
+            #[cfg(windows)]
+            Save if self.can_edit() && self.saving_automatic() => {
+                if !self.startup.checkbox(self).0
+                    && let Err(e) = crate::startup::toggle(self)
+                {
+                    self.error(e)
+                }
+            }
+            Save if self.active() && !self.dirty() => {}
+            Save if self.can_edit() && self.slot().is_some() => {
                 if let Err(e) = self.groups.save(self.link.as_ref().unwrap()) {
                     self.error(format!("Could not save fan curves. {e}"));
                 } else {
                     self.message = "Curves and fan assignments saved.".into()
                 }
             }
-            Save if !self.active() => {
+            Save if self.can_edit() => {
                 if let Err(e) = profile::save(&self.profiles) {
                     self.error(format!("Could not save settings. {e}"))
                 } else {
@@ -814,21 +850,30 @@ impl App {
                     self.message = "Profiles saved on this PC.".into();
                 }
             }
-            Revert if !self.active() && self.slot().is_some() => self.groups.revert(),
-            Revert if !self.active() => {
+            Revert if self.can_edit() && self.slot().is_some() => {
+                self.groups.revert();
+                self.publish_curve();
+                self.message.clear();
+                self.drag = Nothing;
+                self.selected = Nothing;
+            }
+            Revert if self.can_edit() => {
                 if self.link.is_none() {
                     self.profiles = self.saved;
                 } else {
                     self.profiles.curves = self.saved.curves;
+                    self.publish_curve();
                 }
                 self.message.clear();
                 self.selected = Nothing;
+                self.drag = Nothing;
                 if self.link.is_none() {
                     self.restart();
                 }
             }
-            Preset(p) if !self.active() => {
+            Preset(p) if self.can_edit() => {
                 *self.edit_curve() = Curve::preset(p);
+                self.publish_curve();
                 self.message.clear();
                 self.selected = Nothing;
                 if self.link.is_none() {
@@ -840,7 +885,11 @@ impl App {
                 self.selected = Nothing;
                 self.drag = Nothing;
             }
-            Point(_) | Slider(_) if !self.active() => {
+            Info(i) if self.editing() && self.smoothing && i < 4 => {
+                self.selected = if self.selected == act { Nothing } else { act };
+                self.drag = Nothing;
+            }
+            Point(_) | Slider(_) if self.can_edit() => {
                 self.drag = act;
                 self.selected = act;
             }
@@ -919,7 +968,11 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
-            Confirm if self.link.as_ref().is_some_and(Link::can_arm) => self.modal = Modal::Arm,
+            Confirm
+                if !self.updates.installing() && self.link.as_ref().is_some_and(Link::can_arm) =>
+            {
+                self.modal = Modal::Arm
+            }
             Arm if self.modal == Modal::Arm && self.link.as_ref().is_some_and(Link::can_arm) => {
                 self.arm();
             }
@@ -991,7 +1044,7 @@ impl App {
     pub fn focus_next(&mut self) {
         use Action::*;
         self.selected = match self.selected {
-            Point(i) if i < 4 => Point(i + 1),
+            Point(i) if i < 5 => Point(i + 1),
             Point(_) => Slider(0),
             Slider(i) if i < 3 => Slider(i + 1),
             _ => Point(0),
@@ -999,11 +1052,7 @@ impl App {
         self.smoothing = matches!(self.selected, Slider(_));
     }
     pub fn drag_to(&mut self, [x, y]: Pos) {
-        #[cfg(windows)]
-        if self.startup.guard.is_some() || self.startup.retry_pending() {
-            return;
-        }
-        if self.active() || !self.editing() {
+        if !self.can_edit() || !self.editing() {
             return;
         }
         let drag = self.drag;
@@ -1011,7 +1060,7 @@ impl App {
         match drag {
             Action::Point(i) => {
                 let [left, top, w, h] = PLOT;
-                let t = (30. + 60. * (x - left) / w).round() as u8;
+                let t = (30. + 70. * (x - left) / w).round() as u8;
                 let d = (100. - 60. * (y - top) / h).round() as u8;
                 curve.edit(i, t, d);
             }
@@ -1023,13 +1072,10 @@ impl App {
             _ => return,
         }
         self.message.clear();
+        self.publish_curve();
     }
     pub fn adjust(&mut self, dx: i8, dy: i8) {
-        #[cfg(windows)]
-        if self.startup.guard.is_some() || self.startup.retry_pending() {
-            return;
-        }
-        if self.active() || !self.editing() {
+        if !self.can_edit() || !self.editing() {
             return;
         }
         let selected = self.selected;
@@ -1046,6 +1092,7 @@ impl App {
             _ => return,
         }
         self.message.clear();
+        self.publish_curve();
     }
 }
 
@@ -1069,7 +1116,7 @@ mod tests {
     fn keyboard_reveals_sliders_and_toggling_clears_the_drag() {
         let mut a = App::new();
         a.hub.tab = crate::hub::Tab::Curves;
-        for _ in 0..6 {
+        for _ in 0..7 {
             a.focus_next()
         }
         assert!(a.smoothing);
@@ -1287,7 +1334,13 @@ mod tests {
         assert!(a.active() && a.modal == Modal::None);
         a.action(Action::Preset(2));
         a.action(Action::Channel(2));
-        assert_eq!(a.profiles, Profiles::default());
+        assert_eq!(a.profiles.selected, 0);
+        if a.control.is_some() {
+            assert_eq!(a.curve(), Curve::preset(2));
+            a.action(Action::Revert);
+        } else {
+            assert_eq!(a.profiles, Profiles::default());
+        }
         wait(&mut a);
         wait(&mut a);
         assert_eq!(a.applied, 100);
@@ -1359,6 +1412,49 @@ mod continuity_tests {
         assert!(l.targets[2].sample.applied < 100);
         a.stop();
         assert!(a.control.is_none() && a.modal == Modal::None);
+    }
+    #[test]
+    #[ignore = "Uses a separate Rust hardware fixture"]
+    fn active_edits_coalesce_for_the_right_curve_without_rearming() {
+        for group in [false, true] {
+            let (mut a, events) = engage("--fake-normal", group);
+            let original = a.curve();
+            assert!(a.can_edit() && a.update_blocker().is_none());
+            a.action(Action::Updates);
+            a.updates.offer_for_test();
+            a.action(Action::Cancel);
+            assert!(a.active() && !a.updates.busy());
+            a.action(Action::Preset(2));
+            a.action(Action::Point(5));
+            a.drag_to(xy(90., 91.));
+            assert_eq!(a.curve().points[5], [90, 91]);
+            a.action(Action::Smoothing(true));
+            a.action(Action::Slider(3));
+            for i in 0..=500 {
+                a.drag_to([SLIDER_X + SLIDER_W * (i as f32 / 500.), 0.]);
+            }
+            assert_eq!(a.curve().response[3], 10);
+            assert!(a.update_blocker().is_some());
+            if group {
+                a.action(Action::Focus(1));
+                assert_eq!(a.curve().response[3], 10);
+            }
+            assert_eq!(
+                events.recv_timeout(Duration::from_millis(2400)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            a.sync_control();
+            let l = a.link.as_ref().unwrap();
+            assert!(a.active() && l.targets[0].sample.applied < 91);
+            if group {
+                assert_eq!(l.targets[0].sample.applied, l.targets[1].sample.applied);
+                assert!(l.targets[2].sample.applied > l.targets[0].sample.applied);
+            }
+            a.action(Action::Revert);
+            assert_eq!(a.curve(), original);
+            assert!(!a.dirty() && a.active());
+            a.stop();
+        }
     }
     #[test]
     #[ignore = "Uses a separate Rust hardware fixture"]

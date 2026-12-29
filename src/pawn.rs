@@ -74,6 +74,8 @@ struct Inventory {
     aux: Option<Lpc>,
     x870: bool,
     startup_pair: bool,
+    trip: u8,
+    gaming_gpu: u32,
     fans: Vec<Fan>,
 }
 
@@ -86,7 +88,13 @@ impl Inventory {
     // Monitoring can still use board and video sensors if the CPU is unsupported.
     fn detect(cpu: Option<Cpu>, telemetry_only: bool) -> Self {
         let vendor = Vendor::from_name(&crate::windows::board_vendor());
-        let board = crate::machine().board.to_ascii_uppercase();
+        let machine = crate::machine();
+        let board = machine.board.to_ascii_uppercase();
+        let trip = rflow::cpu_trip(match &cpu {
+            Some(Cpu::Intel(_, _, limit)) => Some(*limit),
+            Some(Cpu::Amd(..)) => rflow::ryzen_max(&machine.cpu),
+            None => None,
+        });
         let x870 = vendor == Vendor::Gigabyte
             && matches!(
                 board.as_str(),
@@ -182,6 +190,8 @@ impl Inventory {
             aux,
             x870,
             startup_pair: false,
+            trip,
+            gaming_gpu: 0,
             fans,
         }
     }
@@ -217,6 +227,12 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn cpu_trip(&self) -> u8 {
+        self.trip
+    }
+    fn gaming_gpu(&self) -> u32 {
+        self.gaming_gpu
+    }
     fn writable(&self, index: usize) -> Result<()> {
         self.fans[index]
             .control
@@ -265,6 +281,7 @@ impl Hardware for Inventory {
     }
     fn sample(&mut self, index: usize, gaming: bool) -> Result<(u32, u32)> {
         let mut temp = self.cpu.as_ref().ok_or("Missing CPU sensor")?.read()?;
+        self.gaming_gpu = 0;
         let mut rpm = 0;
         let source = &self.fans[index].source;
         for (i, gpu) in self.gpus.iter().enumerate() {
@@ -272,6 +289,7 @@ impl Hardware for Inventory {
             if selected || gaming {
                 let (gpu_temp, gpu_rpm) = gpu.sample()?;
                 if gaming {
+                    self.gaming_gpu = self.gaming_gpu.max(gpu_temp);
                     temp = temp.max(gpu_temp);
                 }
                 if selected {

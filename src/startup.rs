@@ -843,9 +843,11 @@ impl State {
         };
         let verifying = active
             && !checked
-            && a.link
-                .as_ref()
-                .is_some_and(|l| l.targets.iter().any(|t| t.sample.applied == 0));
+            && a.link.as_ref().is_some_and(|l| {
+                l.targets.iter().any(|t| {
+                    t.sample.applied == 0 && !(a.saving_automatic() && t.waiting && t.fan.gpu)
+                })
+            });
         let title = if busy {
             "Updating Windows startup…".into()
         } else if waiting || verifying {
@@ -967,6 +969,18 @@ pub fn poll(a: &mut App) {
             Ok(mode) => {
                 a.startup.mode = mode;
                 a.startup.approved = a.startup.pending.take();
+                // Only a completed protected write can change the resume
+                // baseline. The running thread retains its initial hardware
+                // authorization until the next complete handoff.
+                if let Some(plan @ Plan::Fans(_)) = &a.startup.approved
+                    && a.link.as_ref().is_some_and(|l| l.automatic)
+                    && plan.matches(a)
+                    && let Some(guard) = &mut a.startup.guard
+                    && guard.verified()
+                {
+                    guard.binding = plan.clone();
+                    a.groups.accept_edits();
+                }
                 if matches!(
                     a.modal,
                     crate::app::Modal::None | crate::app::Modal::Updates
@@ -982,6 +996,7 @@ pub fn poll(a: &mut App) {
                 }
             }
             Err(e) => {
+                a.startup.pending = None;
                 if matches!(
                     a.modal,
                     crate::app::Modal::None | crate::app::Modal::Updates

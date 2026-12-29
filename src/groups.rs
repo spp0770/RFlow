@@ -62,6 +62,7 @@ pub struct Groups {
     pub menu: Option<usize>,
     pub focus: usize,
     approved: [Option<Curve>; MAX_FANS],
+    working: [Option<Curve>; MAX_FANS],
     layout: Layout,
     saved: Layout,
     pub controllers: [Controller; MAX_FANS],
@@ -74,6 +75,7 @@ impl Groups {
             menu: None,
             focus: 0,
             approved: [None; MAX_FANS],
+            working: [None; MAX_FANS],
             saved: layout.clone(),
             layout,
             controllers: Default::default(),
@@ -89,6 +91,7 @@ impl Groups {
     pub fn reset(&mut self) {
         self.picks.clear();
         self.approved.fill(None);
+        self.working.fill(None);
         self.menu = None;
         self.focus = 0;
         self.layout = self.saved.clone();
@@ -146,44 +149,68 @@ impl Groups {
         }
     }
     pub fn save(&mut self, link: &Link) -> io::Result<()> {
-        self.layout.remember(link);
-        if !self.layout.valid() {
+        // Setup and sign-in start with a separate in-memory snapshot.
+        // Only an explicit local save imports those curves into groups.json.
+        let mut layout = self.layout.clone();
+        for t in &link.targets {
+            layout.curves[t.group] = self.curve(t.group);
+        }
+        layout.remember(link);
+        if !layout.valid() {
             return Err(io::Error::other("Invalid curve assignments"));
         }
-        profile::write_json(
-            &profile::path()?.with_file_name("groups.json"),
-            &self.layout,
-        )?;
+        profile::write_json(&profile::path()?.with_file_name("groups.json"), &layout)?;
+        self.layout = layout;
+        self.approved = self.working;
         self.saved = self.layout.clone();
         Ok(())
     }
+    #[cfg(windows)]
+    pub fn accept_edits(&mut self) {
+        self.approved = self.working;
+    }
     pub fn dirty(&self) -> bool {
-        self.layout.curves != self.saved.curves
+        self.layout.curves != self.saved.curves || self.working != self.approved
     }
     pub fn revert(&mut self) {
+        self.working = self.approved;
         self.layout = self.saved.clone();
     }
     pub fn use_approved(&mut self, slot: usize, curve: Curve) {
         self.approved[slot] = Some(curve);
+        self.working[slot] = Some(curve);
     }
     pub fn curve(&self, slot: usize) -> Curve {
-        self.approved[slot].unwrap_or(self.layout.curves[slot])
+        self.working[slot].unwrap_or(self.layout.curves[slot])
     }
     pub fn edit(&mut self, slot: usize) -> &mut Curve {
-        &mut self.layout.curves[slot]
+        self.working[slot]
+            .as_mut()
+            .unwrap_or(&mut self.layout.curves[slot])
     }
     pub fn takeover(&mut self) {
         self.controllers = std::array::from_fn(|_| Controller::takeover())
     }
     pub fn tick(&mut self, link: &mut Link, dt: f32) -> Result<(), String> {
+        self.tick_live(link, dt, &[None; MAX_FANS])
+    }
+
+    pub fn tick_live(
+        &mut self,
+        link: &mut Link,
+        dt: f32,
+        edits: &[Option<Curve>; MAX_FANS],
+    ) -> Result<(), String> {
         let mut max = [0f32; MAX_FANS];
+        let mut margin = [i32::MAX; MAX_FANS];
         for t in &link.targets {
             max[t.group] = max[t.group].max(t.sample.raw);
+            margin[t.group] = margin[t.group].min(t.sample.margin());
         }
         for (i, raw) in max.into_iter().enumerate() {
             if raw > 0. {
-                let curve = self.curve(i);
-                self.controllers[i].tick(&curve, raw, dt)?;
+                let curve = edits[i].unwrap_or_else(|| self.curve(i));
+                self.controllers[i].tick_with_margin(&curve, raw, dt, margin[i])?;
             }
         }
         let mut duties = [0.; MAX_FANS];
@@ -281,7 +308,8 @@ mod tests {
         assert_eq!(targets[1].sample.applied, targets[2].sample.applied);
         a.action(Action::Focus(2));
         a.action(Action::Preset(0));
-        assert_eq!(a.curve(), Curve::preset(2));
+        assert_eq!(a.curve(), Curve::preset(0));
+        assert_eq!(a.groups.curve(1), Curve::preset(0));
         assert_eq!(a.rpm, 2850);
         a.action(Action::Disconnect);
         assert!(a.link.is_none() && !a.active() && a.modal == Modal::None);

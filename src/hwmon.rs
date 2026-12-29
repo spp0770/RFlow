@@ -203,6 +203,8 @@ struct Fan {
 }
 #[derive(Default)]
 struct Inventory {
+    trip: Option<u8>,
+    gaming_gpu: u32,
     cpu: Vec<(String, File)>,
     gpu: Vec<(String, File)>,
     nvidia: Vec<crate::gpu_control::Fan>,
@@ -239,6 +241,11 @@ impl Inventory {
             .collect();
         chips.sort();
         let mut low_limit = false;
+        let amd = if root == Path::new("/sys/class/hwmon") {
+            rflow::ryzen_max(&crate::machine().cpu)
+        } else {
+            None
+        };
         for dir in &chips {
             let chip = text(&dir.join("name"));
             let mut cores = Vec::new();
@@ -278,12 +285,20 @@ impl Inventory {
                     }
                     _ => continue,
                 }
-                if let Ok(crit) = text(&dir.join(format!("temp{id}_crit"))).parse::<u32>()
-                    && crit > 0
-                    && crit < 89000
-                {
-                    low_limit = true;
-                }
+                let crit = text(&dir.join(format!("temp{id}_crit")))
+                    .parse::<u32>()
+                    .ok();
+                low_limit |= matches!(crit, Some(1..=88999));
+                let reported = crit
+                    .filter(|n| (89000..=115000).contains(n))
+                    .map(|n| (n / 1000) as u8);
+                let limit = match chip.as_str() {
+                    "coretemp" => reported,
+                    "k10temp" | "zenpower" => amd.into_iter().chain(reported).min(),
+                    _ => None,
+                };
+                let trip = rflow::cpu_trip(limit);
+                inv.trip = Some(inv.trip.map_or(trip, |n| n.min(trip)));
             }
             if inv.cpu.len() == before {
                 inv.cpu.extend(cores);
@@ -362,6 +377,12 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn cpu_trip(&self) -> u8 {
+        self.trip.unwrap_or(rflow::FALLBACK)
+    }
+    fn gaming_gpu(&self) -> u32 {
+        self.gaming_gpu
+    }
     fn graphics_fan(&self, index: usize) -> bool {
         index >= self.fans.len() || !self.fans[index].gpu_temp.is_empty()
     }
@@ -445,11 +466,17 @@ impl Hardware for Inventory {
             }
             return Ok((raw, value(fan.speed.as_mut().ok_or("Missing GPU fan")?)?));
         }
-        for (_, file) in self
-            .cpu
-            .iter_mut()
-            .chain(self.gpu.iter_mut().filter(|_| gaming))
-        {
+        if gaming {
+            for (_, file) in &mut self.gpu {
+                let t = value(file)?;
+                if !(10000..=115000).contains(&t) {
+                    return Err("Invalid GPU temperature".into());
+                }
+                raw = raw.max(t);
+            }
+        }
+        self.gaming_gpu = raw;
+        for (_, file) in &mut self.cpu {
             let t = value(file)?;
             if !(10000..=115000).contains(&t) {
                 return Err("Invalid temperature".into());

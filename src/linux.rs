@@ -49,7 +49,7 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
         return;
     }
     match key {
-        Keycode::Escape if a.active() => a.stop(),
+        Keycode::Escape if a.active() && a.modal != Modal::Updates => a.stop(),
         Keycode::Escape => a.action(Action::Cancel),
         Keycode::PageUp | Keycode::PageDown => {
             a.turn_page(key == Keycode::PageDown);
@@ -61,7 +61,7 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
         Keycode::S if mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && a.editing() => {
             a.action(Action::Save)
         }
-        Keycode::Tab if a.editing() && !a.active() => {
+        Keycode::Tab if a.editing() && a.can_edit() => {
             a.focus_next();
         }
         _ => {}

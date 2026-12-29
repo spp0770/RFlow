@@ -351,7 +351,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             _ => return,
                         }));
                     }
-                    VK_ESCAPE if a.active() => a.stop(),
+                    VK_ESCAPE if a.active() && a.modal != Modal::Updates => a.stop(),
                     VK_ESCAPE => a.action(Action::Cancel),
                     VK_PRIOR | VK_NEXT => {
                         a.turn_page(wp as u16 == VK_NEXT);
@@ -361,7 +361,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     VK_UP => a.adjust(0, 1),
                     VK_DOWN => a.adjust(0, -1),
                     VK_S if ctrl && a.editing() => a.action(Action::Save),
-                    VK_TAB if a.editing() && !a.active() => {
+                    VK_TAB if a.editing() && a.can_edit() => {
                         a.focus_next();
                     }
                     _ => {}

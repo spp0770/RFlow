@@ -91,6 +91,7 @@ fn startup_waits_for_idle_and_checks_the_response() {
         raw: 60.,
         rpm: 890,
         applied: 85,
+        ..Default::default()
     };
     assert!(guard.update(&mut link, &s, curve, &mut ctl).is_err());
     // A configured task and a matching fan name alone never authorize

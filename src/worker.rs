@@ -72,6 +72,8 @@ struct Channel {
     pattern: Pattern,
     passive_since: Option<Instant>,
     hot: bool,
+    trip: u8,
+    gpu: u32,
     temperature: u32,
     rpm: u32,
     duty: u32,
@@ -84,6 +86,13 @@ pub trait Hardware {
     }
     fn standby(&self, _index: usize) -> bool {
         false
+    }
+    // The hardware process owns both numbers. Neither is a UI setting.
+    fn cpu_trip(&self) -> u8 {
+        rflow::FALLBACK
+    }
+    fn gaming_gpu(&self) -> u32 {
+        0
     }
     fn minimum(&self, _index: usize) -> u32 {
         40
@@ -155,6 +164,12 @@ pub trait Hardware {
                 pattern: Pattern::default(),
                 passive_since: None,
                 hot: false,
+                trip: if self.graphics_fan(index) {
+                    rflow::FALLBACK
+                } else {
+                    self.cpu_trip()
+                },
+                gpu: 0,
                 temperature: 0,
                 rpm: 0,
                 duty: 0,
@@ -197,6 +212,12 @@ pub trait Hardware {
                     if !(10000..=115000).contains(&raw) || rpm > 30000 {
                         return Err("Invalid temperature or RPM".into());
                     }
+                    if c.gaming && c.trip != rflow::FALLBACK {
+                        c.gpu = self.gaming_gpu();
+                        if !(10000..=raw).contains(&c.gpu) {
+                            return Err("Invalid gaming GPU temperature".into());
+                        }
+                    }
                     c.temperature = raw;
                     c.rpm = rpm;
                     let spinning = (150..=10000).contains(&rpm);
@@ -238,6 +259,7 @@ pub trait Hardware {
                         .and_then(|f| f.parse::<u32>().ok())
                         .filter(|v| (40..=100).contains(v))
                         .ok_or("Invalid duty")?;
+                    c.hot = rflow::emergency(c.hot, rflow::margin(raw, c.trip, c.gpu));
                     // Only a previously approved zero-RPM GPU can wait for
                     // firmware to spin it up. A stall after takeover is a fault.
                     if !c.started
@@ -261,17 +283,11 @@ pub trait Hardware {
                     if c.healthy < 3 {
                         return Err("Fan has too few healthy readings.".into());
                     }
-                    c.hot = raw >= 83000 || c.hot && raw >= 76000;
-                    let floor = if !c.started || c.hot {
+                    c.duty = if !c.started || c.hot {
                         100
-                    } else if raw >= 80000 {
-                        90
-                    } else if raw >= 78000 {
-                        75
                     } else {
-                        40
+                        n.max(self.minimum(c.index))
                     };
-                    c.duty = n.max(floor).max(self.minimum(c.index));
                 }
                 if fields.next().is_some() {
                     return Err("Unexpected command data".into());
@@ -281,7 +297,9 @@ pub trait Hardware {
                     // to the entire group, even between two dashboard ticks.
                     let mut demand = [0; MAX_FANS];
                     for c in &channels {
-                        demand[c.group] = demand[c.group].max(c.duty);
+                        // A hot idle GPU can still need help from its
+                        // active group members. Leave the idle fan alone.
+                        demand[c.group] = demand[c.group].max(if c.hot { 100 } else { c.duty });
                     }
                     for c in &mut channels {
                         if c.duty == 0 {
@@ -310,6 +328,9 @@ pub trait Hardware {
                         c.rpm,
                         c.duty
                     );
+                    if c.trip != rflow::FALLBACK {
+                        let _ = write!(reply, " {} {}", c.trip, c.gpu);
+                    }
                 }
                 send(reply)?;
             }

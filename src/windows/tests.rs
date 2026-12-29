@@ -300,6 +300,16 @@ fn fan_editor_and_sensor_navigation() {
         render(&mut a, "smoothing");
         assert_eq!(a.hit([724., 293.]), Action::Slider(0));
         assert_eq!(a.hit([723., 590.]), Action::Nothing);
+        for i in 0..4 {
+            let action = a.hit([705., 262. + 76. * i as f32]);
+            assert_eq!(action, Action::Info(i));
+            a.action(action);
+            render(&mut a, &format!("help-{i}"));
+            assert_eq!(a.selected, action);
+            a.action(action);
+        }
+        let [x, y] = crate::app::xy(87., 100.);
+        assert_eq!(a.hit([x, y]), Action::Point(5));
         assert!(
             !a.zones
                 .iter()
@@ -434,6 +444,22 @@ fn fan_editor_and_sensor_navigation() {
                 a.tick()
             }
             render(&mut a, "group-startup");
+            assert!(a.can_edit());
+            a.action(Action::Smoothing(true));
+            a.action(Action::Slider(1));
+            a.drag_to([860., 0.]);
+            render(&mut a, "group-live-edit");
+            assert_eq!(a.hit([897., 704.]), Action::Save);
+            a.action(Action::Revert);
+            a.action(Action::Smoothing(false));
+            a.action(Action::Updates);
+            a.updates.offer_for_test();
+            render(&mut a, "update-manual");
+            assert_eq!(a.hit([720., 450.]), Action::InstallUpdate);
+            a.action(a.hit([273., 450.]));
+            assert!(a.active() && !a.updates.installing());
+            a.updates = Default::default();
+            render(&mut a, "group-after-cancel");
             assert_eq!(a.hit([80., 707.]), Action::Startup);
             a.action(Action::Disconnect);
             render(&mut a, "group-stopped");

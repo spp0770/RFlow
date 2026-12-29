@@ -1,4 +1,4 @@
-//! Edit the saved curve independently of hardware. Only a connected fan has readings.
+//! The same editor drives offline profiles, previews and verified live sessions.
 use super::*;
 
 impl View<'_> {
@@ -119,13 +119,23 @@ impl View<'_> {
                 self.button([867., 99., 141., 40.], "Disconnect", Disconnect, EDGE);
             }
         }
+        if a.active() && a.smoothing && a.applied > 0 {
+            c.text(
+                [848., 99., 158., 40.],
+                &format!("{}%  ·  {} RPM", a.applied, a.rpm),
+                15.,
+                FG,
+                true,
+                RIGHT,
+            );
+        }
         self.panel([32., 162., 626., 479.]);
         let curve = a.curve();
         let title = a
             .slot()
             .map_or_else(|| "Fan speed".into(), |slot| format!("Curve {}", slot + 1));
         c.text([56., 183., 181., 44.], &title, 19., FG, true, LEFT);
-        if a.link.is_some() && !a.active() {
+        if a.link.is_some() && a.can_edit() {
             c.rect([264., 182., 370., 45.], 10., BG);
             for (i, preset) in PRESETS.iter().enumerate() {
                 let b = [268. + 121. * i as f32, 186., 120., 37.];
@@ -151,10 +161,12 @@ impl View<'_> {
         let hint = format!("{shared} fans share this curve. Changes apply to all of them.");
         c.text(
             [56., 237., 580., 30.],
-            if shared > 1 && !a.active() {
+            if !a.can_edit() {
+                "Editing will be available when the current checks finish."
+            } else if shared > 1 {
                 &hint
             } else if a.active() {
-                "Choose Restore & stop before editing."
+                "Live editing  ·  Drag a point to change fan speed. Smoothing stays on."
             } else {
                 "Drag a point up for more speed or down for less."
             },
@@ -164,8 +176,27 @@ impl View<'_> {
             LEFT,
         );
         let [x, y, w, h] = PLOT;
-        let end = xy(83., 100.)[0];
-        c.rect([end, y, x + w - end, h], 0., 0x10ffbd74);
+        let mut cpu = None;
+        let mut gpu = false;
+        if let Some(link) = &a.link {
+            let group = link.targets[a.groups.focus].group;
+            for t in link.targets.iter().filter(|t| t.group == group) {
+                if !t.fan.gpu && t.sample.trip > 0 {
+                    cpu = Some(t.sample.trip);
+                }
+                gpu |= t.fan.gpu || link.gaming;
+            }
+        }
+        let limit = match (cpu, gpu) {
+            (Some(n), true) => format!("Emergency  ·  CPU {n}°C  /  GPU {}°C", rflow::FALLBACK),
+            (Some(n), false) => format!("Emergency full speed  ·  CPU {n}°C"),
+            (None, true) => format!("Emergency full speed  ·  GPU {}°C", rflow::FALLBACK),
+            _ => String::new(),
+        };
+        if let Some(trip) = cpu.or_else(|| gpu.then_some(rflow::FALLBACK)) {
+            let end = xy(trip as f32, 100.)[0];
+            c.rect([end, y, x + w - end, h], 0., 0x10ffbd74);
+        }
         for i in 0..=4 {
             let duty = 100 - 15 * i;
             let py = y + h * i as f32 / 4.;
@@ -179,8 +210,8 @@ impl View<'_> {
             );
             c.line(&[[x, py], [x + w, py]], 1., LINE);
         }
-        for i in 0..=6 {
-            let px = x + w * i as f32 / 6.;
+        for i in 0..=7 {
+            let px = x + w * i as f32 / 7.;
             c.line(&[[px, y], [px, y + h]], 1., EDGE);
             c.text(
                 [px - 24., y + h + 5., 48., 23.],
@@ -193,11 +224,12 @@ impl View<'_> {
         }
         let mut points = [[0.; 2]; 9];
         points[..6].copy_from_slice(&curve.points.map(|[t, d]| xy(t as f32, d as f32)));
-        points[6..].copy_from_slice(&[[x + w, y], [x + w, y + h], [x, y + h]]);
+        let last_y = points[5][1];
+        points[6..].copy_from_slice(&[[x + w, last_y], [x + w, y + h], [x, y + h]]);
         c.area(&points, y, y + h);
         c.line(&points[..7], 3., MINT);
         if let Some(r) = a.latest {
-            let t = r.filtered.clamp(30., 90.);
+            let t = r.filtered.clamp(30., 100.);
             let [u, v] = xy(t, curve.duty_at(t));
             for i in (0..=((y + h - v) / 7.) as i32).rev() {
                 let b = y + h - i as f32 * 7.;
@@ -215,15 +247,11 @@ impl View<'_> {
             if hot {
                 c.dot(*p, 12., 0x4497efbc);
             }
-            c.dot(
-                *p,
-                if hot { 7. } else { 6. },
-                if i == 5 { GOLD } else { MINT },
-            );
-            if !hot && i != 5 {
+            c.dot(*p, if hot { 7. } else { 6. }, MINT);
+            if !hot {
                 c.dot(*p, 3.5, PANEL);
             }
-            if i != 5 && !a.active() {
+            if a.can_edit() {
                 self.zones
                     .push(([p[0] - 11., p[1] - 11., 22., 22.], Point(i)));
             }
@@ -255,15 +283,7 @@ impl View<'_> {
                 false,
                 LEFT,
             );
-            c.dot([474., 604.], 4., GOLD);
-            c.text(
-                [480., 584., 154., 39.],
-                "Full speed at 83°C",
-                14.,
-                GOLD,
-                true,
-                RIGHT,
-            );
+            c.text([296., 584., 338., 39.], &limit, 14., GOLD, true, RIGHT);
         }
         self.panel([674., 162., 334., 479.]);
         c.rect([695., 182., 292., 45.], 10., BG);
@@ -493,7 +513,7 @@ impl View<'_> {
         let (a, c) = (self.a, self.c);
         let labels = [
             "Smoothing time",
-            "Wait before slowing down",
+            "Wait to slow down",
             "Speed increase limit",
             "Speed decrease limit",
         ];
@@ -507,7 +527,19 @@ impl View<'_> {
             } else {
                 format!("{n}% / sec")
             };
-            c.text([701., y, 200., 28.], labels[i], 15., DIM, false, LEFT);
+            let info = [692., y + 1., 26., 26.];
+            let highlight = a.hover == Info(i) || a.selected == Info(i);
+            c.dot([705., y + 14.], 9., if highlight { MINT } else { LINE });
+            c.text(
+                info,
+                "i",
+                13.,
+                if highlight { BG } else { FG },
+                true,
+                CENTER,
+            );
+            self.zones.push((info, Info(i)));
+            c.text([723., y, 175., 28.], labels[i], 15., DIM, false, LEFT);
             c.text([898., y, 84., 28.], &unit, 15., FG, true, RIGHT);
             let v = y + 45.;
             let u = SLIDER_X + SLIDER_W * ratio;
@@ -519,38 +551,60 @@ impl View<'_> {
                 c.dot([u, v], 12., 0x4497efbc);
             }
             c.dot([u, v], 7., MINT);
-            if !a.active() {
+            if a.can_edit() {
                 self.zones
                     .push(([SLIDER_X - 10., v - 14., SLIDER_W + 20., 28.], Slider(i)));
             }
         }
-        c.rect([701., 554., 278., 1.], 0., LINE);
-        c.text(
-            [698., 565., 290., 26.],
-            if a.latest.is_some_and(|r| r.guard) {
-                "Heat override active"
-            } else {
-                "Heat protection"
+        c.rect([701., 550., 278., 1.], 0., LINE);
+        let info = match a.hover {
+            Info(i) | Slider(i) => Some(i),
+            _ => match a.selected {
+                Info(i) | Slider(i) => Some(i),
+                _ => None,
             },
-            15.,
-            GOLD,
-            true,
-            LEFT,
-        );
+        };
+        let (first, second) = match info {
+            Some(0) => (
+                "Longer times soften brief heat spikes.",
+                "Shorter times react to changes faster.",
+            ),
+            Some(1) => (
+                "After speeding up, the fan waits this",
+                "long before it can slow down again.",
+            ),
+            Some(2) => (
+                "Limits how fast speed can rise.",
+                "Higher values speed up the fan faster.",
+            ),
+            Some(3) => (
+                "Limits how fast speed can fall.",
+                "Lower values make the slowdown gentler.",
+            ),
+            _ => (
+                "Hover over or select an info icon",
+                "to learn what each slider does.",
+            ),
+        };
         c.text(
-            [698., 590., 290., 26.],
-            "At 78°C, cooling takes priority.",
+            [696., 562., 293., 27.],
+            first,
             14.,
-            DIM,
+            if info.is_some() { MINT } else { DIM },
             false,
             LEFT,
         );
+        c.text([696., 588., 293., 27.], second, 14., DIM, false, LEFT);
     }
 
     fn controls(&mut self) {
         let (a, c) = (self.a, self.c);
         let msg = if !a.message.is_empty() {
             &a.message
+        } else if a.active() && a.latest.is_some_and(|r| r.guard) {
+            "Emergency cooling is active. The curve will resume when temperatures fall."
+        } else if a.active() && a.dirty() {
+            "Changes are live. Save to keep them or choose Revert to undo all edits."
         } else if a.active() {
             if a.link
                 .as_ref()
@@ -578,6 +632,34 @@ impl View<'_> {
         c.text([32., 647., 976., 36.], msg, 14., DIM, false, LEFT);
         #[cfg(windows)]
         {
+            if a.saving_automatic() {
+                let ready = a.can_edit() && a.startup.checkbox(a).1;
+                c.text(
+                    [33., 685., 539., 43.],
+                    "Windows startup keeps your last saved settings.",
+                    14.,
+                    DIM,
+                    false,
+                    LEFT,
+                );
+                self.button(
+                    [663., 685., 132., 43.],
+                    "Revert",
+                    if a.can_edit() { Revert } else { Nothing },
+                    EDGE,
+                );
+                self.button(
+                    [808., 685., 200., 43.],
+                    if a.startup.job.is_some() {
+                        "Saving…"
+                    } else {
+                        "Save for startup"
+                    },
+                    if ready { Save } else { Nothing },
+                    MINT,
+                );
+                return;
+            }
             let (checked, enabled, title) = a.startup.checkbox(a);
             let waiting = a.startup.guard.is_some() && !a.active();
             if a.startup.previous_curve(a).is_some() && !a.updates.installing() {
@@ -621,7 +703,19 @@ impl View<'_> {
             }
         }
         if let Some(l) = &a.link {
-            if !l.armed {
+            if l.armed && a.can_edit() && a.dirty() {
+                self.button([685., 685., 122., 43.], "Revert", Revert, EDGE);
+                self.button(
+                    [821., 685., 187., 43.],
+                    if l.grouped() {
+                        "Save curves"
+                    } else {
+                        "Save profile"
+                    },
+                    Save,
+                    MINT,
+                );
+            } else if !l.armed {
                 if l.grouped() && a.groups.dirty() {
                     self.button([534., 685., 122., 43.], "Revert", Revert, EDGE);
                 }

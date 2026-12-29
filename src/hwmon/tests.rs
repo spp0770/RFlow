@@ -139,7 +139,7 @@ fn restoration_on_stall_and_lost_heartbeat() {
             || {
                 n += 1;
                 if n == N + 3 {
-                    assert_eq!(lab.state(), ("1".into(), "191".into()));
+                    assert_eq!(lab.state(), ("1".into(), "128".into()));
                     if !stall {
                         return Err("Lost pipe".into());
                     }
@@ -226,7 +226,7 @@ fn worker_enforces_thermal_hysteresis_without_ui() {
     let mut inv = lab.scan();
     let mut input = [53000; N]
         .into_iter()
-        .chain([53000, 78000, 80000, 83000, 76000, 75999])
+        .chain([53000, 78000, 80000, 83000, 79000, 78999])
         .enumerate();
     let mut applied = vec![];
     inv.serve(
@@ -251,10 +251,81 @@ fn worker_enforces_thermal_hysteresis_without_ui() {
     )
     .unwrap();
     assert_eq!(&applied[..N], [0; N]);
-    assert_eq!(&applied[N..], [100, 75, 90, 100, 100, 42]);
+    assert_eq!(&applied[N..], [100, 42, 42, 100, 100, 42]);
     assert_eq!(lab.state(), ("5".into(), "255".into()));
 }
 
+#[test]
+fn cpu_limit_and_independent_gpu_protection_survive_mixed_inputs() {
+    let lab = Lab::new();
+    lab.put("hwmon4/temp1_crit", "89000");
+    lab.put("hwmon4/temp1_input", "83000");
+    let mut inv = lab.scan();
+    assert_eq!(inv.cpu_trip(), 87);
+    let mut i = 0;
+    let mut replies = vec![];
+    inv.serve(
+        "OPEN 0 1",
+        || {
+            i += 1;
+            if i > N + 6 {
+                return Ok(None);
+            }
+            if i == N + 3 {
+                lab.put("hwmon8/temp1_input", "83000");
+            }
+            if i == N + 4 {
+                lab.put("hwmon8/temp1_input", "78000");
+            }
+            if i == N + 5 {
+                lab.put("hwmon4/temp1_input", "82000");
+            }
+            if i == N + 6 {
+                lab.put("hwmon4/temp1_input", "87000");
+            }
+            Ok(Some(if i <= N { "READ" } else { "SET 43" }.into()))
+        },
+        |line| {
+            replies.push(line);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        &replies[N..],
+        [
+            "S 83.000 950 100 87 79000",
+            "S 83.000 950 43 87 79000",
+            "S 83.000 950 100 87 83000",
+            "S 83.000 950 100 87 78000",
+            "S 82.000 950 43 87 78000",
+            "S 87.000 950 100 87 78000",
+        ]
+    );
+    lab.put("hwmon4/name", "coretemp");
+    lab.put("hwmon4/temp1_crit", "100000");
+    assert_eq!(lab.scan().cpu_trip(), 98);
+    lab.put("hwmon4/temp1_crit", "999999");
+    assert_eq!(lab.scan().cpu_trip(), 83);
+}
+
+#[test]
+fn shared_group_goes_to_full_on_the_newest_hot_sample() {
+    let lab = mixed_lab();
+    lab.put("hwmon4/temp1_crit", "89000");
+    lab.put("hwmon4/temp1_input", "84000");
+    lab.put("hwmon8/temp1_input", "83000");
+    for (open, duty) in [("OPEN 0:0 0 2:1 0", 43), ("OPEN 0:0 0 2:0 0", 100)] {
+        let mut inv = lab.scan();
+        let replies =
+            exchange(&mut inv, open, &batch(&["SET 43 50", "SET 43 50", "STOP"])).unwrap();
+        assert_eq!(
+            replies[N + 1],
+            format!("S 84.000 950 {duty} 87 0|S 83.000 2900 100")
+        );
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7_enable")), "5");
+    }
+}
 #[test]
 fn invalid_command_or_lost_reply_restores_after_takeover() {
     for fault in ["SET 39", "SET 101", "SET -1", "READ", "UNKNOWN", "pipe"] {
@@ -319,8 +390,8 @@ fn mixed_lab() -> Lab {
 fn independent_then_shared_gpu_and_motherboard_restore_without_touching_pump() {
     let lab = mixed_lab();
     for (open, expected) in [
-        ("OPEN 0:0 0 2:1 0", "S 53.000 950 43|S 79.000 2900 75"),
-        ("OPEN 0:3 0 2:3 0", "S 53.000 950 75|S 79.000 2900 75"),
+        ("OPEN 0:0 0 2:1 0", "S 53.000 950 43|S 79.000 2900 48"),
+        ("OPEN 0:3 0 2:3 0", "S 53.000 950 48|S 79.000 2900 48"),
     ] {
         let mut inv = lab.scan();
         assert!(inv.describe().contains("G\t2\tamdgpu"));

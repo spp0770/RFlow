@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.10.4. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -86,6 +86,10 @@ The first normal launch of a major or minor release opens setup, even if an olde
 6. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
 7. [Check the cooling limits](#before-enabling-control), then choose **Review & enable** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
 
+**Live editing** becomes available after the fan response checks pass. Drag any of the six points, change a preset, or adjust smoothing. The active curve updates on the next 750 ms control cycle and keeps its temperature history. The fan still follows its ramp limits. A shared curve changes all fans using that curve together. Hover over or select an **i** beside a slider for an explanation.
+
+**Revert** undoes unsaved edits across the current curves. Save local edits with **Save profile** or **Save curves**. When editing a group that Windows started automatically, choose **Save for startup** to replace the approved curves for those same fans. Unsaved group changes end with the session and prevent automatic recovery while pending.
+
 In the manual editor, single motherboard fans use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
 
 Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use their own GPU temperature. Each group follows the hottest input across its members, and shares one smoothing history. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
@@ -104,15 +108,15 @@ A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disa
 
 ## Check for updates
 
-Choose **Check for updates** at the top right of either tab. When GitHub has a newer build for your computer, including a preview, choose **Update now**. RFlow downloads the archive, checks its SHA-256 digest and replaces the app. You keep your settings and saved curves. Updates run only when requested. Versions through 0.8.2 need one manual upgrade to a build with this button.
+Choose **Check for updates** at the top right of either tab. This checks GitHub for newer releases including previews while monitoring and control continue. Save or revert any edits first. If an update is available, the dialog explains what will pause. **No** closes it. **Yes, update** downloads the archive, verifies its SHA-256 digest and replaces the app. Older versions label this button **Update now**. Versions through 0.8.2 need one manual upgrade.
 
-Starting with v0.8.5, **Update now** restarts RFlow automatically after it installs the update. You can stay signed in to Windows. Save edits and use **Restore & stop** for a manually controlled fan first. Monitoring opens in read-only mode. If you quit during the download, RFlow finishes installing and stays closed. If the restart fails, use **Retry restart** or reopen the app. RFlow keeps the previous executable alongside the new one.
+RFlow returns fans to automatic cooling before restarting itself. You can stay signed in to Windows. Manual sessions reopen in monitoring mode. Choose **Enable Control** again when ready. If you quit during the download, RFlow finishes installing and stays closed. If the restart fails, use **Retry restart** or reopen the app. RFlow keeps the previous executable alongside the new one.
 
 **Updating from v0.8.3 or v0.8.4?** The older updater may still ask you to wait until sign-in. Once it says the update is installed, close and reopen RFlow once. You don’t need to restart Windows.
 
 When the sign-in controller performs the update, it releases all selected fans before restarting. The new copy repeats the checks below before resuming the approved curves. A separate dashboard never starts fan control on its own. Elevated portable copies without a protected startup image reopen through the Windows desktop and may need sensor access again.
 
-After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older copy, **Update now** can use the current signed app to bring it up to date. You can leave the existing session running.
+After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older copy, **Yes, update** can use the current signed app to bring it up to date. You can leave the existing session running.
 
 - **Windows** also checks RFlow’s release signature and version. If you enabled fan control at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curves run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
 - **Linux** can update a portable copy you own using `curl`, `sha256sum`, `tar` and `gzip`. For an APT or system installation, use your software manager.
@@ -230,21 +234,23 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 
 - Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit each processor, graphics card and cooler.
 - After the speed and pump checks, **Review & enable** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
-- Minimize to keep control active (Windows uses the tray). **Esc**, **Restore & stop** and normal exit request restoration. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
+- Minimize to keep control active (Windows uses the tray). **Restore & stop** and normal exit request restoration. **Esc** also restores cooling outside the update dialog. In that dialog it closes the prompt. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
 
 ## Quiet profile
 
 Every 750 ms the active controller takes the median of three temperature readings and applies a seven-second exponential filter. It interpolates six curve points and limits changes to five percentage points per second going up and two going down. After an increase, it waits eight seconds before slowing down. A one-point deadband reduces small downward corrections.
 
-Raw heat overrides acoustic settings. RFlow uses the same fixed thresholds across hardware. The Linux backend blocks control when a detected CPU critical threshold is below 89°C. Native Windows does the same for an Intel thermal target below 89°C. Other thresholds may be unavailable.
+## Emergency cooling
 
-| Raw temperature | Minimum requested duty |
-| --- | --- |
-| Below 78°C | 40% |
-| 78°C to under 80°C | 75% |
-| 80°C to under 83°C | 90% |
-| 83°C and above | 100%, held until below 76°C, then normal release rules |
+During normal operation the smoothed temperature sets the target. There are no extra steps at 78°C or 80°C. The six points can span 30–100°C. Beyond the last point the target stays at its last value. The minimum duty is 40%, or 42% on the protected X870 startup CPU fan group. Existing profiles keep their original points, including a 100% target at 83°C if saved. New presets put the last point at 87°C.
+
+The editor shows the emergency limit for connected fans. The independent worker checks **raw** temperatures before every write. At the limit the whole affected group immediately requests 100%. When temperatures fall more than 4°C below their limits, the usual wait and slowdown settings apply. CPU and GPU temperatures keep separate limits even in a shared group.
+
+- With a recognized CPU limit, RFlow uses a 2°C margin and caps the emergency threshold at 98°C. These are RFlow design choices. For example, AMD specifies 89°C for the [Ryzen 7 7800X3D](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-7-7800x3d.html), so its emergency threshold is 87°C.
+- Windows reads Intel’s temperature target and conservatively accounts for the [activation offset](https://github.com/torvalds/linux/blob/master/drivers/thermal/intel/intel_tcc.c). Linux uses the critical readings from [coretemp](https://docs.kernel.org/hwmon/coretemp.html) and [k10temp](https://docs.kernel.org/hwmon/k10temp.html) when available. A detected CPU critical limit below 89°C still blocks motherboard control.
+- On both platforms the Ryzen model table also covers AMD’s 89°C [7900X3D](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-9-7900x3d.html) and [7950X3D](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-9-7950x3d.html), 90°C [5800X3D](https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-7-5800x3d.html), and 95°C [7600X](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-5-7600x.html), [7700X](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-7-7700x.html), [7950X](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-9-7950x.html), [9800X3D](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-7-9800x3d.html), [9900X3D](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-9-9900x3d.html), [9950X3D](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-9-9950x3d.html). The lower limit wins when both hardware and model data are available.
+- GPUs and CPU sources without a recognized limit keep the 83°C emergency threshold. Check the displayed limit against the hardware before enabling control.
 
 Settings live in `%LOCALAPPDATA%\RFlow\profiles.json` or `$XDG_CONFIG_HOME/rflow/profiles.json` (default `~/.config/rflow/profiles.json`). Saving a profile alone never grants control. The optional Windows sign-in selection is stored separately.
 
