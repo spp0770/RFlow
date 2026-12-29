@@ -138,7 +138,7 @@ impl Review {
                 let Self::Scanning(scan) = std::mem::take(self) else {
                     unreachable!()
                 };
-                let mut link = scan.open_many(&picks, false)?;
+                let mut link = scan.open_many(&picks, Default::default())?;
                 link.guided = true;
                 *self = Self::Preview(link);
             }

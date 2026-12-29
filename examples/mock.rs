@@ -62,7 +62,7 @@ impl Hardware for Mock {
             } else {
                 [900, 2850, 850, 780][index]
             };
-            return Ok((53000, rpm));
+            return Ok((if gaming { 79000 } else { 53000 }, rpm));
         }
         if index == 0 && self.cycles >= 4 {
             match self.mode.as_str() {

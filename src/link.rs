@@ -1,4 +1,5 @@
 //! A scan and its session share a single child, so indexes cannot be reused after a rescan.
+use crate::groups::Sources;
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -246,11 +247,18 @@ impl Scan {
         }
         Ok(())
     }
-    #[cfg(windows)]
-    pub fn open(self, index: usize, gaming: bool) -> Result<Link, String> {
-        self.open_many(&[(index, 0)], gaming)
+    pub fn has_gpu_temp(&self) -> bool {
+        !self.gpu.is_empty() && self.gpu != "-"
     }
-    pub fn open_many(mut self, selection: &[(usize, usize)], gaming: bool) -> Result<Link, String> {
+    #[cfg(windows)]
+    pub fn open(self, index: usize) -> Result<Link, String> {
+        self.open_many(&[(index, 0)], Sources::default())
+    }
+    pub fn open_many(
+        mut self,
+        selection: &[(usize, usize)],
+        sources: Sources,
+    ) -> Result<Link, String> {
         if !self.ready
             || selection.is_empty()
             || selection.len() > crate::worker::MAX_FANS
@@ -262,13 +270,17 @@ impl Scan {
         let mut targets = vec![];
         for (i, &(index, group)) in selection.iter().enumerate() {
             let fan = self.fans.get(index).ok_or("Unknown fan")?.clone();
-            let mix = gaming && !fan.gpu;
-            if mix && self.gpu == "-"
-                || group >= crate::worker::MAX_FANS
+            if group >= crate::worker::MAX_FANS
                 || selection[..i].iter().any(|&(n, _)| n == index)
                 || selection.len() > 1 && !fan.writable()
             {
                 return Err("Select separate, controllable fans.".into());
+            }
+            let mix = !fan.gpu && sources.hotter(group);
+            if mix && !self.has_gpu_temp() {
+                return Err(
+                    "Missing GPU temperature. Check the GPU or choose CPU for this curve.".into(),
+                );
             }
             append_open(&mut cmd, selection.len(), index, group, mix);
             targets.push(Target {
@@ -289,7 +301,8 @@ impl Scan {
             targets,
             automatic: false,
             guided: false,
-            gaming,
+            sources,
+            imported: false,
             sent: Instant::now(),
             reads: 0,
             healthy: 0,
@@ -324,7 +337,8 @@ pub struct Link {
     pub targets: Vec<Target>,
     pub automatic: bool,
     pub guided: bool,
-    pub gaming: bool,
+    pub sources: Sources,
+    pub imported: bool,
     sent: Instant,
     pub reads: usize,
     healthy: u8,
@@ -343,7 +357,8 @@ impl Link {
             targets: self.targets.clone(),
             automatic: self.automatic,
             guided: self.guided,
-            gaming: self.gaming,
+            sources: self.sources,
+            imported: self.imported,
             sent: self.sent,
             reads: self.reads,
             healthy: self.healthy,
@@ -366,7 +381,11 @@ impl Link {
                 .all(|t| t.sample.applied > 0 || t.waiting)
     }
     pub fn grouped(&self) -> bool {
-        self.automatic || self.guided || self.targets.len() > 1 || self.targets[0].fan.gpu
+        self.automatic
+            || self.guided
+            || self.imported
+            || self.targets.len() > 1
+            || self.targets[0].fan.gpu
     }
     pub fn writable(&self) -> bool {
         self.targets.iter().all(|t| t.fan.writable())
@@ -383,7 +402,7 @@ impl Link {
     pub fn source(&self, slot: usize) -> &'static str {
         let gpu = self.targets.iter().any(|t| t.group == slot && t.fan.gpu);
         let board = self.targets.iter().any(|t| t.group == slot && !t.fan.gpu);
-        if board && (gpu || self.gaming) {
+        if board && (gpu || self.sources.hotter(slot)) {
             "Hotter of CPU / GPU"
         } else if gpu {
             "GPU temperature"
@@ -398,7 +417,7 @@ impl Link {
             scan.poll()?;
             std::thread::sleep(Duration::from_millis(10));
         }
-        scan.open(header, false)
+        scan.open(header)
     }
     fn ready(&self) -> bool {
         let minimum = if self.targets.iter().all(|t| t.fan.gpu) {

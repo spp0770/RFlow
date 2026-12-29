@@ -183,7 +183,7 @@ impl View<'_> {
                 if !t.fan.gpu && t.sample.trip > 0 {
                     cpu = Some(t.sample.trip);
                 }
-                gpu |= t.fan.gpu || link.gaming;
+                gpu |= t.fan.gpu || link.sources.hotter(group);
             }
         }
         let limit = match (cpu, gpu) {
@@ -192,7 +192,7 @@ impl View<'_> {
             (None, true) => format!("Emergency full speed  ·  GPU {}°C", rflow::FALLBACK),
             _ => String::new(),
         };
-        if let Some(trip) = cpu.or_else(|| gpu.then_some(rflow::FALLBACK)) {
+        if let Some(trip) = cpu.into_iter().chain(gpu.then_some(rflow::FALLBACK)).min() {
             let end = xy(trip as f32, 100.)[0];
             c.rect([end, y, x + w - end, h], 0., 0x10ffbd74);
         }

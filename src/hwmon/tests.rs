@@ -387,6 +387,48 @@ fn mixed_lab() -> Lab {
     lab
 }
 #[test]
+fn radiator_and_intake_take_independent_inputs_without_controlling_gpu_or_pump() {
+    let lab = mixed_lab();
+    for (name, value) in [
+        ("hwmon4/temp1_crit", "89000"),
+        ("hwmon13/fan1_label", "CPU_FAN"),
+        ("hwmon13/fan1_input", "1000"),
+        ("hwmon13/pwm1", "145"),
+        ("hwmon13/pwm1_enable", "5"),
+    ] {
+        lab.put(name, value);
+    }
+    let open = "OPEN 0:0 0 1:2 1";
+    assert!(exchange(&mut lab.scan(), "OPEN 0:0 0 1:0 1", &batch(&["SET 50 50"])).is_err());
+    assert_eq!(text(&lab.0.join("hwmon13/pwm1")), "145");
+    assert_eq!(lab.state(), ("5".into(), "160".into()));
+    for (cpu, gpu, hottest, intake) in [(53, 79, 79, 48), (77, 51, 77, 48), (53, 83, 83, 100)] {
+        lab.put("hwmon4/temp1_input", &format!("{cpu}000"));
+        lab.put("hwmon8/temp1_input", &format!("{gpu}000"));
+        let lines = exchange(
+            &mut lab.scan(),
+            open,
+            &batch(&["SET 43 48", "SET 43 48", "STOP"]),
+        )
+        .unwrap();
+        assert_eq!(
+            lines[N + 1],
+            format!("S {cpu}.000 1000 43 87 0|S {hottest}.000 950 {intake} 87 {gpu}000")
+        );
+        for (file, expected) in [
+            ("hwmon13/pwm1_enable", "5"),
+            ("hwmon13/pwm6_enable", "5"),
+            ("hwmon13/pwm7", "173"),
+            ("hwmon13/pwm7_enable", "5"),
+            ("hwmon8/pwm1", "125"),
+            ("hwmon8/pwm1_enable", "2"),
+        ] {
+            assert_eq!(text(&lab.0.join(file)), expected);
+        }
+    }
+}
+
+#[test]
 fn independent_then_shared_gpu_and_motherboard_restore_without_touching_pump() {
     let lab = mixed_lab();
     for (open, expected) in [

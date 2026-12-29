@@ -9,12 +9,44 @@ use rflow::{Controller, Curve};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+// A board curve can include the hottest reporting GPU. Graphics fan
+// channels always contribute their own temperature independently.
+// Older layouts and protected selections had a single "gaming" boolean.
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize)]
+#[serde(transparent)]
+pub struct Sources([bool; MAX_FANS]);
+
+impl<'de> Deserialize<'de> for Sources {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Legacy(bool),
+            PerCurve([bool; MAX_FANS]),
+        }
+        Ok(Self(match Stored::deserialize(d)? {
+            Stored::Legacy(on) => [on; MAX_FANS],
+            Stored::PerCurve(flags) => flags,
+        }))
+    }
+}
+
+impl Sources {
+    pub fn hotter(self, slot: usize) -> bool {
+        self.0[slot]
+    }
+    pub fn set(&mut self, slot: usize, hotter: bool) {
+        self.0[slot] = hotter;
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layout {
     curves: [Curve; MAX_FANS],
     assignments: Vec<(String, usize)>,
-    gaming: bool,
+    #[serde(alias = "gaming")]
+    sources: Sources,
 }
 impl Layout {
     fn initial(cpu: Curve) -> Self {
@@ -23,7 +55,7 @@ impl Layout {
         Self {
             curves,
             assignments: vec![],
-            gaming: false,
+            sources: Sources::default(),
         }
     }
     fn valid(&self) -> bool {
@@ -43,10 +75,10 @@ impl Layout {
         stored.valid().then_some(stored)
     }
     fn remember(&mut self, link: &Link) {
-        if link.targets.iter().any(|t| !t.fan.gpu) {
-            self.gaming = link.gaming;
-        }
         for t in &link.targets {
+            if !t.fan.gpu {
+                self.sources.set(t.group, link.sources.hotter(t.group));
+            }
             self.assignments.retain(|(n, _)| n != &t.fan.name);
             if self.assignments.len() >= 32 {
                 self.assignments.remove(0);
@@ -61,6 +93,7 @@ pub struct Groups {
     pub picks: Vec<(usize, usize)>,
     pub menu: Option<usize>,
     pub focus: usize,
+    pub sources: Sources,
     approved: [Option<Curve>; MAX_FANS],
     working: [Option<Curve>; MAX_FANS],
     layout: Layout,
@@ -74,6 +107,7 @@ impl Groups {
             picks: vec![],
             menu: None,
             focus: 0,
+            sources: layout.sources,
             approved: [None; MAX_FANS],
             working: [None; MAX_FANS],
             saved: layout.clone(),
@@ -94,11 +128,27 @@ impl Groups {
         self.working.fill(None);
         self.menu = None;
         self.focus = 0;
+        self.sources = self.saved.sources;
         self.layout = self.saved.clone();
         self.controllers = Default::default();
     }
-    pub fn gaming(&self) -> bool {
-        self.saved.gaming
+    pub fn missing_gpu(&self, scan: &Scan) -> bool {
+        !scan.has_gpu_temp()
+            && self
+                .picks
+                .iter()
+                .any(|&(id, slot)| !scan.fans[id].gpu && self.sources.hotter(slot))
+    }
+    pub fn set_source(&mut self, scan: &Scan, id: usize, hotter: bool) {
+        if let Some(slot) = self.group(id)
+            && !scan.fans[id].gpu
+            && (!hotter || scan.has_gpu_temp())
+        {
+            self.sources.set(slot, hotter);
+        }
+    }
+    pub fn has_import(&self) -> bool {
+        self.working.iter().any(Option::is_some)
     }
     pub fn group(&self, id: usize) -> Option<usize> {
         self.picks.iter().find(|p| p.0 == id).map(|p| p.1)
@@ -106,6 +156,9 @@ impl Groups {
     pub fn toggle(&mut self, scan: &Scan, id: usize) {
         if let Some(i) = self.picks.iter().position(|p| p.0 == id) {
             self.picks.remove(i);
+            if self.picks.is_empty() && self.has_import() {
+                self.reset();
+            }
             return;
         }
         let f = &scan.fans[id];
@@ -118,7 +171,7 @@ impl Groups {
             || crate::link::legacy()
             || self.picks.iter().any(|p| !scan.fans[p.0].writable())
         {
-            self.picks.clear()
+            self.reset()
         }
         if self.picks.len() >= MAX_FANS {
             return;
@@ -225,6 +278,27 @@ impl Groups {
 mod tests {
     use super::*;
     #[test]
+    fn old_global_selection_migrates_to_independent_curve_sources() {
+        let layout = Layout::initial(Curve::preset(0));
+        for original in [true, false] {
+            let mut raw = serde_json::to_value(&layout).unwrap();
+            raw.as_object_mut().unwrap().remove("sources");
+            raw["gaming"] = original.into();
+            let mut migrated: Layout = serde_json::from_value(raw.clone()).unwrap();
+            migrated.sources.set(2, !original);
+            let stored = serde_json::to_value(&migrated).unwrap();
+            assert!(stored.get("gaming").is_none());
+            let saved: Layout = serde_json::from_value(stored.clone()).unwrap();
+            for slot in 0..MAX_FANS {
+                assert_eq!(saved.sources.hotter(slot), original ^ (slot == 2));
+            }
+            raw["sources"] = stored["sources"].clone();
+            assert!(serde_json::from_value::<Layout>(raw).is_err());
+            assert!(serde_json::from_str::<Sources>("[true,false]").is_err());
+        }
+    }
+
+    #[test]
     fn saved_layout_is_bounded_and_never_arms_or_selects_a_fan() {
         let mut layout = Layout::initial(Curve::preset(0));
         layout.assignments.push(("GPU 1 / fan 1".into(), 7));
@@ -274,7 +348,7 @@ mod tests {
             a.action(Action::GroupMenu(i));
             a.action(Action::Assign(k));
         }
-        a.action(Action::Mode(false));
+        a.action(Action::Source(0, false));
         a.action(Action::Monitor);
         assert!(a.link.is_some());
         a.action(Action::Confirm);

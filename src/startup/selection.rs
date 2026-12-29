@@ -1,6 +1,7 @@
 //! The protected copy holds exactly the approved set and curves. Neither
 //! profiles.json nor groups.json can authorize more fans at sign-in.
 use super::{App, Binding, Curve, FAN, OPT, Result, link, root, sync};
+use crate::groups::{Groups, Sources};
 use crate::worker::{FAST_TACH, MAX_FANS};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -16,7 +17,8 @@ pub(super) enum Plan {
 pub(crate) struct Selection {
     board: String,
     cpu: String,
-    gaming: bool,
+    #[serde(alias = "gaming")]
+    sources: Sources,
     members: Vec<Member>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -122,7 +124,7 @@ impl Plan {
                 old.board == a.machine.board
                     && old.cpu == a.machine.cpu
                     && link.targets.len() == 1
-                    && !link.gaming
+                    && !link.sources.hotter(link.targets[0].group)
                     && link.targets[0].fan.name == FAN
                     && old.curve == a.curve()
                     && old.slot == a.profiles.selected
@@ -191,7 +193,7 @@ impl Selection {
         let selection = Self {
             board: a.machine.board.clone(),
             cpu: a.machine.cpu.clone(),
-            gaming: link.gaming,
+            sources: link.sources,
             members,
         };
         selection.check(&a.machine)?;
@@ -266,13 +268,13 @@ impl Selection {
         }
     }
     pub(super) fn matches(&self, link: &link::Link) -> bool {
-        link.gaming == self.gaming
-            && link.targets.len() == self.members.len()
-            && self
-                .members
-                .iter()
-                .zip(&link.targets)
-                .all(|(m, t)| m.group == t.group && m.hardware.matches(&t.fan) && t.fan.writable())
+        link.targets.len() == self.members.len()
+            && self.members.iter().zip(&link.targets).all(|(m, t)| {
+                m.group == t.group
+                    && m.hardware.matches(&t.fan)
+                    && t.fan.writable()
+                    && (t.fan.gpu || self.sources.hotter(m.group) == link.sources.hotter(t.group))
+            })
     }
     fn resolve(&self, fans: &[link::Fan]) -> Result<Vec<(usize, usize)>> {
         if self.paired_board() {
@@ -286,6 +288,9 @@ impl Selection {
         self.members
             .iter()
             .map(|m| {
+                if m.group >= MAX_FANS {
+                    return Err(MISMATCH.into());
+                }
                 let mut matches = fans
                     .iter()
                     .enumerate()
@@ -309,21 +314,24 @@ impl Selection {
             )?);
         }
         let selection = self.resolve(&fans)?;
+        let gpu_available = description
+            .lines()
+            .next()
+            .and_then(|row| row.split('\t').nth(2))
+            .is_some_and(|s| !s.is_empty() && s != "-");
         let mut command = "OPEN".to_owned();
         for &(i, group) in &selection {
-            link::append_open(
-                &mut command,
-                selection.len(),
-                i,
-                group,
-                self.gaming && !fans[i].gpu,
-            );
+            let hotter = !fans[i].gpu && self.sources.hotter(group);
+            if hotter && !gpu_available {
+                return Err("Missing GPU temperature. Startup skipped.".into());
+            }
+            link::append_open(&mut command, selection.len(), i, group, hotter);
         }
         Ok((command, self.paired_cpu().map(|i| selection[i].0)))
     }
     pub(super) fn open(&self, a: &mut App, scan: link::Scan) -> Result<()> {
         let ids = self.resolve(&scan.fans)?;
-        let mut link = scan.open_many(&ids, self.gaming)?;
+        let mut link = scan.open_many(&ids, self.sources)?;
         link.automatic = true;
         for (m, t) in self.members.iter().zip(&mut link.targets) {
             a.groups.use_approved(m.group, m.curve);
@@ -333,6 +341,37 @@ impl Selection {
         Ok(())
     }
 }
+impl super::State {
+    pub fn can_load_fans(&self) -> bool {
+        self.mode == super::Mode::Cpu && matches!(self.approved, Some(Plan::Fans(_)))
+    }
+
+    // Only copy preferences into the manual picker. Match stable identities
+    // anew, including the protected pump, before offering any selection.
+    pub fn load_fans(
+        &self,
+        machine: &crate::app::Machine,
+        scan: &link::Scan,
+        groups: &mut Groups,
+    ) -> Result<()> {
+        let Some(Plan::Fans(plan)) = &self.approved else {
+            return Err(MISMATCH.into());
+        };
+        if !self.can_load_fans() || !scan.ready || !groups.picks.is_empty() {
+            return Err(MISMATCH.into());
+        }
+        plan.check(machine)?;
+        let picks = plan.resolve(&scan.fans)?;
+        groups.reset();
+        groups.picks = picks;
+        for m in &plan.members {
+            groups.use_approved(m.group, m.curve);
+            groups.sources.set(m.group, plan.sources.hotter(m.group));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn for_worker() -> Result<Selection> {
     let dir = root()?;
     if std::env::current_exe().map_err(super::err)? != dir.join("RFlow.exe")
@@ -384,7 +423,7 @@ mod tests {
         Selection {
             board: machine().board,
             cpu: machine().cpu,
-            gaming: true,
+            sources: serde_json::from_str("true").unwrap(),
             members: vec![
                 Member {
                     hardware: Device::Header(FAN.into()),
@@ -404,6 +443,88 @@ mod tests {
             ],
         }
     }
+    #[test]
+    #[ignore = "Uses the offline Rust mock worker"]
+    fn edit_only_intake_sources_from_legacy_startup_without_arming_or_changing_curves() {
+        use crate::app::Modal;
+        let mut p = plan();
+        p.sources = Sources::default();
+        p.members[2].hardware = Device::Header("IT8696E / SYS_FAN3".into());
+        let mut old = serde_json::to_value(&p).unwrap();
+        old.as_object_mut().unwrap().remove("sources");
+        old["gaming"] = false.into();
+        let mut a = App::new();
+        a.machine = machine();
+        a.startup.mode = Mode::Cpu;
+        a.startup.approved = Some(serde_json::from_value(old).unwrap());
+        a.modal = Modal::Devices;
+        a.scan = Some(link::Scan::fixture("--saved-sources"));
+        let start = Instant::now();
+        let step = |a: &mut App| {
+            assert!(start.elapsed() < Duration::from_secs(8), "{}", a.message);
+            std::thread::sleep(Duration::from_millis(15));
+            a.tick();
+            assert!(a.modal != Modal::Error, "{}", a.message);
+        };
+        while !a.scan.as_ref().unwrap().ready {
+            step(&mut a)
+        }
+        a.scan.as_mut().unwrap().fans[1].rpm = 0;
+        a.action(Action::LoadFans);
+        assert!(a.groups.picks.is_empty() && a.link.is_none());
+        a.scan.as_mut().unwrap().fans[1].rpm = 2850;
+        a.action(Action::LoadFans);
+        assert_eq!(a.groups.picks, [(0, 0), (2, 2), (3, 2)]);
+        assert!(a.link.is_none() && !a.active());
+        a.action(Action::Source(2, true));
+        assert!(a.groups.sources.hotter(2) && !a.groups.sources.hotter(0));
+        a.scan.as_mut().unwrap().gpu = "-".into();
+        a.action(Action::Monitor);
+        assert!(a.scan.is_some() && a.link.is_none());
+        a.scan.as_mut().unwrap().gpu = "GPU".into();
+        a.action(Action::Monitor);
+        while a.link.as_ref().unwrap().reads < crate::worker::READS {
+            step(&mut a)
+        }
+        assert_eq!(a.groups.controllers[0].reading.raw, 53.);
+        assert_eq!(a.groups.controllers[2].reading.raw, 79.);
+        let l = a.link.as_ref().unwrap();
+        assert!(!p.matches(l));
+        assert!(l.targets.iter().all(|t| t.sample.applied == 0));
+        assert_eq!(l.source(0), "CPU temperature");
+        assert_eq!(l.source(2), "Hotter of CPU / GPU");
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        while a.applied == 0 {
+            step(&mut a)
+        }
+        assert_eq!(
+            a.startup.checkbox(&a).2,
+            "Replace Windows startup curve settings"
+        );
+        let saved = Selection::capture(&a).unwrap();
+        assert_eq!(a.startup.approved, Some(Plan::Fans(p.clone())));
+        p.sources.set(2, true);
+        assert_eq!(p, saved);
+        let Plan::Fans(next) =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap()
+        else {
+            panic!("Expected saved fans")
+        };
+        let description = format!(
+            "T\tCPU\tGPU\nF\t0\t{SYS}\t860\t-\nF\t1\t{OPT}\t2880\tProtected\nF\t2\tIT8696E / SYS_FAN3\t790\t-\nF\t3\t{FAN}\t990\t-\nREADY"
+        );
+        assert_eq!(
+            next.authorize(&description).unwrap(),
+            ("OPEN 3:0 0 0:2 1 2:2 1".into(), Some(3))
+        );
+        assert!(
+            next.authorize(&description.replace("\tGPU\n", "\t-\n"))
+                .is_err()
+        );
+        a.stop();
+    }
+
     #[test]
     fn protected_plan_rejects_bad_curves_and_outputs() {
         let mut m = machine();
@@ -525,7 +646,8 @@ mod tests {
         let mut p = plan();
         if paired {
             scan.fans[5].name = OPT.into();
-            p.gaming = false;
+            p.sources = Sources::default();
+            p.sources.set(2, true);
         } else {
             a.machine.board = "X870E AORUS PRO".into();
         }
@@ -557,6 +679,8 @@ mod tests {
             assert_eq!(a.active(), a.link.as_ref().unwrap().reads >= threshold);
         }
         if paired {
+            assert_eq!(a.groups.controllers[0].reading.raw, 53.);
+            assert_eq!(a.groups.controllers[2].reading.raw, 79.);
             // The fixture holds CPU_FAN at 900 RPM. Require a real response
             // before a restart can take ownership of the protected session.
             assert!(!a.startup.guard.as_ref().unwrap().can_resume(&a));

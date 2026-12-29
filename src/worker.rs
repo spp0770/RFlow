@@ -139,6 +139,7 @@ pub trait Hardware {
             return Err("Invalid sensor request".into());
         }
         let mut channels: Vec<Channel> = Vec::new();
+        let mut board_sources = [None; MAX_FANS];
         while let Some(id) = args.next() {
             let (id, group) = if let Some((id, slot)) = id.split_once(':') {
                 (
@@ -161,6 +162,16 @@ pub trait Hardware {
                 return Err("Duplicate fan or too many fans".into());
             }
             self.select(index, gaming)?;
+            if self.graphics_fan(index) {
+                if gaming {
+                    return Err("GPU fans require their own temperature.".into());
+                }
+            } else if board_sources[group]
+                .replace(gaming)
+                .is_some_and(|s| s != gaming)
+            {
+                return Err("Inconsistent temperature sources for one curve.".into());
+            }
             channels.push(Channel {
                 index,
                 group,

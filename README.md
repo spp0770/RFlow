@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.2. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.3. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -82,17 +82,20 @@ The first normal launch of a major or minor release opens setup, even if an olde
 2. Use **Smoothing** to keep a brief temperature spike from causing a sudden burst of fan noise. Adjust how quickly the fan speeds up and how long it waits before slowing down.
 3. Choose **Save profile** or press **Ctrl+S** to save all four profiles. **Revert** discards unsaved edits. Saving a profile doesn’t link it to a physical fan.
 4. Choose **Enable Control** and check up to eight fans, including supported graphics card fans. Only select fans you recognize. Protected and read-only devices cannot join a control group.
-5. For multiple fans, click a curve number. Fans with the same number share one speed target. Choose an unused number for an independent curve. **Preview fans** shows live readings without changing speeds.
-6. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
-7. [Check the cooling limits](#before-enabling-control), then choose **Review & enable** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
+5. Click a curve number to group fans. Each number has its own temperature source, speed target and smoothing. For example, put the radiator fans on Curve 1 and select **CPU**. Put the intake fans on Curve 3 and select **CPU + GPU** on either intake. Both intakes will follow whichever is hotter. You can leave the graphics card fans on automatic.
+6. Choose **Preview fans** to check the readings without changing speeds. If a saved curve needs GPU temperature and RFlow can't read it, reconnect the GPU or explicitly choose **CPU** for that curve.
+7. Select a fan in **Readings** or use the arrows beside its name. Edit the curve and smoothing, then choose **Save curves** to remember the sources and assignments in `groups.json` beside your profiles. Saved suggestions are matched by name. Check every selection again after a rescan or a hardware change.
+8. [Check the cooling limits](#before-enabling-control), then choose **Review & enable** and review the full list. **Restore & stop** releases the whole selection. If Windows already started your saved fans, stop that session before choosing a different set of fans in the same window.
+
+![CPU_FAN follows CPU temperature while two intake fans share the hotter CPU or GPU reading. CPU_OPT stays read-only. Simulated readings.](docs/sources.png)
 
 **Live editing** becomes available after the fan response checks pass. Drag any of the six points, change a preset, or adjust smoothing. The active curve updates on the next 750 ms control cycle and keeps its temperature history. The fan still follows its ramp limits. A shared curve changes all fans using that curve together. Hover over or select an **i** beside a slider for an explanation.
 
 **Revert** undoes unsaved edits across the current curves. Save local edits with **Save profile** or **Save curves**. When editing a group that Windows started automatically, choose **Save for startup** to replace the approved curves for those same fans. Unsaved group changes end with the session and prevent automatic recovery while pending.
 
-In the manual editor, single motherboard fans use the four original profiles. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
+In the manual editor, a single motherboard fan uses the four original profiles unless you load a saved startup group. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
 
-Board fans follow the CPU or **Hotter of CPU / GPU**. Graphics fans always use their own GPU temperature. Each group follows the hottest input across its members, and shares one smoothing history. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
+Graphics fans always contribute their own GPU temperature. If a curve includes both motherboard and graphics fans, **CPU + linked** uses the CPU and the linked GPUs. **CPU + all** also includes other reporting GPUs. A shared curve follows its hottest input. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
 
 ![Preview of a CPU fan, case fan and two GPU fans on three curves using test readings](docs/groups.png)
 
@@ -134,7 +137,9 @@ You can have RFlow apply up to eight fans at **Windows sign-in**. Setup is optio
 
 With no fans connected, **Start minimized with Windows · Monitor only** opens the tray app without taking control. Click its tray icon to reopen it. Clearing a checked startup box disables future launches. **Restore & stop** releases the fans for this session.
 
-RFlow saves a separate copy of the active fans, temperature mode, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. To change it, enable the new set once and check **Replace Windows startup curve settings**. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
+To change just the temperature source on an existing Windows fan group, choose **Restore & stop** if active, then **Enable Control → Load startup fans**. This loads the approved assignments, curves and smoothing for review. Change the source, preview the readings, then choose **Review & enable → Confirm & enable** if the list looks right. Check **Replace Windows startup curve settings** to use the change at sign-in.
+
+RFlow saves a separate copy of the active fans, each curve’s temperature source, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. Older versions used one temperature source for all motherboard fans. Each curve keeps that choice until you change it. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
 
 ### What happens at sign-in
 
@@ -211,7 +216,7 @@ On Windows 10 or 11 x64, **RFlow.exe is the entire app**. The UI, fan curves, wa
 
 On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, the IT8696E and optional [IT87952E](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs) maps cover eight headers and seven temperatures. CPU_OPT, SYS_FAN4, FAN5_PUMP and FAN6_PUMP stay read-only. Header names cannot identify the attached device.
 
-The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. Gaming mode uses the hottest reading across the CPU and reporting adapters. If a selected temperature disappears, the worker ends the session and attempts to restore control.
+The native worker targets single-socket desktops with AMD families 17h through 1Ah or an Intel package thermal sensor. It uses [Windows graphics driver queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryadapterinfo) for GPU temperatures and optional fan RPM. Availability depends on WDDM and the installed graphics driver. **CPU + GPU** uses the hottest reading across the CPU and reporting adapters. If a selected temperature disappears, the worker ends the session and attempts to restore control.
 
 | Native Windows controller | Boards eligible for control | Eligible headers |
 | --- | --- | --- |

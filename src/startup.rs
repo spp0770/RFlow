@@ -545,7 +545,7 @@ impl Guard {
         };
         if link.targets.len() != 1
             || link.targets[0].fan.name != FAN
-            || link.gaming
+            || link.sources.hotter(link.targets[0].group)
             || curve != binding.curve
             || !(400..=2310).contains(&s.rpm)
         {
@@ -761,7 +761,7 @@ fn open_checked(
     match &binding {
         Plan::Cpu(_) => {
             let i = pair(&scan.fans)?;
-            a.link = Some(scan.open(i, false)?);
+            a.link = Some(scan.open(i)?);
         }
         Plan::Fans(p) => p.open(a, scan)?,
     }

@@ -46,7 +46,9 @@ pub enum Action {
     Focus(usize),
     #[cfg(windows)]
     SensorSetup,
-    Mode(bool),
+    Source(usize, bool),
+    #[cfg(windows)]
+    LoadFans,
     Page(usize),
     Monitor,
     #[cfg(windows)]
@@ -127,7 +129,6 @@ pub struct App {
     pub fan: Option<usize>,
     pub groups: crate::groups::Groups,
     pub page: usize,
-    pub gaming: bool,
     pub rpm: u32,
     pub applied: u8,
     pub drag: Action,
@@ -171,7 +172,6 @@ impl App {
             fan: None,
             groups: crate::groups::Groups::new(saved.curves[saved.selected]),
             page: 0,
-            gaming: false,
             rpm: 0,
             applied: 0,
             drag: Action::Nothing,
@@ -503,9 +503,6 @@ impl App {
             } else if scan.ready {
                 for f in &mut scan.fans {
                     self.hub.live.risks.protect(f);
-                }
-                if scan.gpu == "-" {
-                    self.gaming = false;
                 }
             }
             return;
@@ -946,19 +943,49 @@ impl App {
                 self.zones.clear();
                 self.fan = None;
             }
-            Mode(on) if self.scan.as_ref().is_some_and(|s| !on || s.gpu != "-") => self.gaming = on,
+            Source(id, hotter) if self.modal == Modal::Devices => {
+                if let Some(scan) = &self.scan
+                    && scan.ready
+                {
+                    self.groups.set_source(scan, id, hotter);
+                    self.zones.clear();
+                }
+            }
+            #[cfg(windows)]
+            LoadFans if self.modal == Modal::Devices && self.groups.picks.is_empty() => {
+                if let Some(scan) = &self.scan
+                    && scan.ready
+                {
+                    match self
+                        .startup
+                        .load_fans(&self.machine, scan, &mut self.groups)
+                    {
+                        Ok(()) => {
+                            self.page = self.groups.picks[0].0 / 5;
+                            self.fan = None;
+                            self.message.clear();
+                        }
+                        Err(e) => self.message = e,
+                    }
+                    self.zones.clear();
+                }
+            }
             Monitor
                 if self.modal == Modal::Devices
-                    && self.scan.is_some()
+                    && self
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| s.ready && !self.groups.missing_gpu(s))
                     && !self.groups.picks.is_empty() =>
             {
                 match self
                     .scan
                     .take()
                     .unwrap()
-                    .open_many(&self.groups.picks, self.gaming)
+                    .open_many(&self.groups.picks, self.groups.sources)
                 {
-                    Ok(l) => {
+                    Ok(mut l) => {
+                        l.imported = self.groups.has_import();
                         self.link = Some(l);
                         self.modal = Modal::None;
                         self.message.clear();
@@ -1030,7 +1057,7 @@ impl App {
                 self.scan = Some(scan);
                 self.page = 0;
                 self.groups.begin(self.curve());
-                self.gaming = self.groups.gaming();
+                self.message.clear();
                 self.fan = None;
                 self.drag = Action::Nothing;
                 self.zones.clear();
@@ -1272,7 +1299,7 @@ mod tests {
         a.action(Action::Monitor);
         assert!(a.link.is_none(), "No automatic fan selection");
         a.action(Action::Fan(1));
-        a.action(Action::Mode(true));
+        a.action(Action::Source(1, true));
         a.action(Action::Monitor);
         while a.link.as_ref().unwrap().reads < 3 {
             thread::sleep(Duration::from_millis(20));
@@ -1280,7 +1307,7 @@ mod tests {
         }
         assert_eq!(a.header(), "GPU fan");
         assert_eq!(a.ctl.reading.raw, 79.);
-        assert!(a.link.as_ref().unwrap().gaming);
+        assert!(a.link.as_ref().unwrap().sources.hotter(0));
         a.action(Action::Confirm);
         a.action(Action::Arm);
         assert!(!a.active());
@@ -1373,7 +1400,7 @@ mod continuity_tests {
         } else {
             vec![(0, 0)]
         };
-        a.link = Some(scan.open_many(&picks, false).unwrap());
+        a.link = Some(scan.open_many(&picks, Default::default()).unwrap());
         while a.control.is_none() {
             assert!(!a.can_park(), "preview and takeover still need servicing");
             thread::sleep(Duration::from_millis(20));

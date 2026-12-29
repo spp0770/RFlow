@@ -418,6 +418,11 @@ fn fan_editor_and_sensor_navigation() {
                 a.action(Action::Fan(n));
             }
             render(&mut a, "group-picker");
+            assert_eq!(a.hit([707., 370.]), Action::Source(2, true));
+            a.action(a.hit([707., 370.]));
+            render(&mut a, "source-picker");
+            assert!(a.groups.sources.hotter(2) && !a.groups.sources.hotter(0));
+            assert_eq!(a.hit([710., 420.]), Action::Nothing);
             assert_eq!(a.hit([811., 418.]), Action::GroupMenu(3));
             a.action(Action::GroupMenu(3));
             render(&mut a, "group-choice");
@@ -429,6 +434,11 @@ fn fan_editor_and_sensor_navigation() {
                 std::thread::sleep(Duration::from_millis(20));
                 a.tick()
             }
+            assert_eq!(a.groups.controllers[0].reading.raw, 53.);
+            assert_eq!(a.groups.controllers[2].reading.raw, 79.);
+            assert_eq!(a.groups.controllers[1].reading.raw, 67.);
+            a.action(Action::Focus(1));
+            render(&mut a, "source-preview");
             a.action(Action::Focus(2));
             render(&mut a, "group-editor");
             assert_eq!(a.hit([638., 160.]), Action::Focus(3));
@@ -476,6 +486,26 @@ fn fan_editor_and_sensor_navigation() {
             a.action(Action::Disconnect);
             render(&mut a, "group-stopped");
             assert!(a.link.is_none() && a.latest.is_none());
+            a.modal = Modal::Devices;
+            a.scan = Some(crate::link::Scan::fixture("--saved-sources"));
+            let start = Instant::now();
+            while !a.scan.as_ref().unwrap().ready {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+                a.tick();
+            }
+            for n in [0, 2, 3] {
+                a.action(Action::Fan(n));
+            }
+            render(&mut a, "intake-cpu");
+            a.action(a.hit([700., 421.]));
+            render(&mut a, "intake-sources");
+            assert_eq!(a.groups.picks, [(0, 0), (2, 2), (3, 2)]);
+            assert!(a.groups.sources.hotter(2) && !a.groups.sources.hotter(0));
+            a.action(a.hit([581., 370.]));
+            assert!(!a.groups.sources.hotter(2));
+            a.action(Action::Cancel);
+            render(&mut a, "after-picker");
             assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
             assert!(crate::startup::retry(&mut a, crate::worker::HEARTBEAT));
             render(&mut a, "retry");
