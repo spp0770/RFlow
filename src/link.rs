@@ -1,4 +1,5 @@
 //! A scan and its session share a single child, so indexes cannot be reused after a rescan.
+use crate::worker::calibration::{Feedback, LOWEST_TEST, Role, Stage};
 use crate::{groups::Sources, worker::GpuStatus};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -76,6 +77,7 @@ impl Fan {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Sample {
+    pub cal: Feedback,
     pub raw: f32,
     pub rpm: u32,
     pub applied: u8,
@@ -99,10 +101,32 @@ fn parse(line: &str) -> Result<Sample, String> {
     parse_for(line, None)
 }
 
+#[cfg(test)]
 fn parse_for(line: &str, nv_min: Option<u8>) -> Result<Sample, String> {
+    parse_target(line, nv_min, None, false)
+}
+
+fn parse_target(
+    line: &str,
+    nv_min: Option<u8>,
+    role: Option<Role>,
+    testing: bool,
+) -> Result<Sample, String> {
     if let Some(reason) = line.strip_prefix("ERROR ") {
         return Err(reason.to_owned());
     }
+    let (line, cal) = Feedback::parse(line, role)?;
+    if !matches!(cal.stage, Stage::Idle | Stage::Revoked) && !testing
+        || nv_min.is_some() && cal != Feedback::default()
+    {
+        return Err("Unexpected calibration state".into());
+    }
+    let min = if cal.stage == Stage::Testing {
+        LOWEST_TEST
+    } else {
+        cal.limit
+            .map_or(nv_min.unwrap_or(rflow::MIN_DUTY), |l| l.minimum())
+    };
     let driver_auto = line.ends_with(" NVIDIA_AUTO");
     let (line, gpu_status) = if let Some(s) = line.strip_suffix(" NVIDIA_AUTO") {
         (s, GpuStatus::Ready)
@@ -150,12 +174,11 @@ fn parse_for(line: &str, nv_min: Option<u8>) -> Result<Sample, String> {
             || nv_min.is_some() && applied == 0 && (rpm == 0 || (150..=10000).contains(&rpm)))
         && (nv_min.is_none()
             || trip == rflow::FALLBACK && gpu == 0 && gpu_status == GpuStatus::Ready)
-        && (applied == 0
-            || ((nv_min.unwrap_or(rflow::MIN_DUTY)..=100).contains(&applied)
-                && (150..=10000).contains(&rpm)))
+        && (applied == 0 || ((min..=100).contains(&applied) && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
         Ok(Sample {
+            cal,
             raw,
             rpm,
             applied,
@@ -334,6 +357,11 @@ impl Scan {
             }
             append_open(&mut cmd, selection.len(), index, group, mix);
             targets.push(Target {
+                role: if fan.gpu || !fan.writable() {
+                    None
+                } else {
+                    crate::identify::role(&fan.name)
+                },
                 fan,
                 group,
                 pattern: Default::default(),
@@ -349,6 +377,7 @@ impl Scan {
             protected_pump: crate::startup::pump_ok(&self.fans),
             pipe: Some(self.pipe),
             targets,
+            calibrate: 0,
             automatic: false,
             guided: false,
             sources,
@@ -373,6 +402,7 @@ pub fn append_open(cmd: &mut String, count: usize, index: usize, group: usize, m
 
 #[derive(Clone)]
 pub struct Target {
+    pub role: Option<Role>,
     pub(crate) pattern: crate::worker::Pattern,
     pub(crate) speed_hold: bool,
     pub waiting: bool,
@@ -380,7 +410,25 @@ pub struct Target {
     pub group: usize,
     pub sample: Sample,
 }
+impl Target {
+    pub fn minimum(&self) -> u8 {
+        self.sample
+            .cal
+            .limit
+            .map_or_else(|| self.fan.minimum(), |l| l.minimum())
+    }
+    #[cfg(windows)]
+    pub fn verified_duty(&self, default: u8) -> bool {
+        let min = if self.sample.cal.stage == Stage::Testing {
+            LOWEST_TEST
+        } else {
+            self.sample.cal.limit.map_or(default, |l| l.minimum())
+        };
+        self.sample.applied >= min
+    }
+}
 pub struct Link {
+    pub calibrate: u8,
     #[cfg(windows)]
     pub protected_pump: bool,
     pipe: Option<Pipe>,
@@ -401,7 +449,7 @@ impl Link {
         self.targets
             .iter()
             .filter(|t| t.group == slot)
-            .map(|t| t.fan.minimum())
+            .map(Target::minimum)
             .max()
             .unwrap_or(rflow::MIN_DUTY)
     }
@@ -416,6 +464,7 @@ impl Link {
             protected_pump: self.protected_pump,
             pipe: self.pipe.take(),
             targets: self.targets.clone(),
+            calibrate: self.calibrate,
             automatic: self.automatic,
             guided: self.guided,
             sources: self.sources,
@@ -530,8 +579,13 @@ impl Link {
         };
         let mut fields = line.split('|');
         let mut spinning = true;
-        for t in &mut self.targets {
-            let s = parse_for(fields.next().ok_or("Missing fan reading")?, t.fan.nv_min)?;
+        for (i, t) in self.targets.iter_mut().enumerate() {
+            let s = parse_target(
+                fields.next().ok_or("Missing fan reading")?,
+                t.fan.nv_min,
+                t.role,
+                self.calibrate & (1 << i) != 0,
+            )?;
             if s.gpu_status != GpuStatus::Ready {
                 if t.fan.gpu || !self.sources.hotter(t.group) {
                     return Err("Unexpected GPU sensor state".into());
@@ -586,12 +640,16 @@ impl Link {
                 || duties
                     .iter()
                     .zip(&self.targets)
-                    .any(|(d, t)| !(f32::from(t.fan.minimum())..=100.0).contains(d))
+                    .any(|(d, t)| !(f32::from(t.minimum())..=100.0).contains(d))
             {
                 return Err("Unsafe control request".into());
             }
             use std::fmt::Write as _;
-            let mut cmd = String::from("SET");
+            let mut cmd = if self.calibrate == 0 {
+                String::from("SET")
+            } else {
+                format!("CAL {}", self.calibrate)
+            };
             for duty in duties {
                 let _ = write!(cmd, " {duty:.0}");
             }
@@ -638,8 +696,13 @@ impl Link {
                 return Err(error.to_string());
             }
             let mut fields = line.split('|');
-            for t in &self.targets {
-                parse_for(fields.next().ok_or("Missing fan reading")?, t.fan.nv_min)?;
+            for (i, t) in self.targets.iter().enumerate() {
+                parse_target(
+                    fields.next().ok_or("Missing fan reading")?,
+                    t.fan.nv_min,
+                    t.role,
+                    self.calibrate & (1 << i) != 0,
+                )?;
             }
             if fields.next().is_some() {
                 return Err("Unexpected fan reading".into());

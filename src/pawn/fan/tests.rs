@@ -123,6 +123,30 @@ fn mappings_exclude_opt_pump_unmapped_and_wrong_ids() {
 }
 
 #[test]
+fn low_pwm_needs_takeover_and_leaves_opt_untouched() {
+    let io = ite();
+    let mut out = cpu_out(&io).unwrap();
+    assert!(out.set_low(&io, 30).is_err());
+    out.set(&io, 100).unwrap();
+    assert!(out.set(&io, 39).is_err());
+    assert!(out.set_low(&io, 24).is_err());
+    out.set_low(&io, 25).unwrap();
+    out.set_low(&io, 30).unwrap();
+    out.restore(&io).unwrap();
+    assert_eq!(
+        &*io.writes.borrow(),
+        &[
+            (0x15, 2),
+            (0x63, 255),
+            (0x63, 64),
+            (0x63, 77),
+            (0x63, 255),
+            (0x15, 0x82)
+        ]
+    );
+}
+
+#[test]
 fn ite_automatic_restore_never_writes_shared_enable_or_opt() {
     let io = ite();
     assert_eq!(CPU.rpm(&io), Ok(900));

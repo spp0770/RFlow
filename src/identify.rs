@@ -26,6 +26,17 @@ pub fn named_fan(s: &str) -> bool {
 
 // Both native backends use a different display name for a controller row
 // and a live sensor. Keep the full label and collapse equivalent spellings.
+pub fn role(name: &str) -> Option<crate::worker::calibration::Role> {
+    let label = header(name);
+    if !named_fan(label) {
+        return None;
+    }
+    Some(if label.to_ascii_uppercase().starts_with("CPU") {
+        crate::worker::calibration::Role::Cpu
+    } else {
+        crate::worker::calibration::Role::Case
+    })
+}
 fn header(name: &str) -> &str {
     let name = name
         .strip_suffix("_RPM")

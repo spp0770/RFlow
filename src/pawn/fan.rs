@@ -226,6 +226,17 @@ impl Output {
         if !(40..=100).contains(&percent) {
             return Err("Duty out of range".into());
         }
+        self.write_pwm(io, percent)
+    }
+    pub fn set_low(&mut self, io: &impl Registers, percent: u32) -> Result<()> {
+        if self.last.is_none()
+            || !(u32::from(crate::worker::calibration::LOWEST_TEST)..42).contains(&percent)
+        {
+            return Err("Invalid low-speed step".into());
+        }
+        self.write_pwm(io, percent)
+    }
+    fn write_pwm(&mut self, io: &impl Registers, percent: u32) -> Result<()> {
         if self.enable_bit != 0 && io.read(0x13)? & self.enable_bit == 0 {
             return Err("Fan enable flag changed. Rescan.".into());
         }

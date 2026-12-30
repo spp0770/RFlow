@@ -25,6 +25,8 @@ pub(crate) struct Selection {
 #[serde(deny_unknown_fields)]
 struct Member {
     hardware: Device,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<crate::worker::calibration::Limit>,
     group: usize,
     curve: Curve,
 }
@@ -138,7 +140,11 @@ impl Plan {
         match self {
             Self::Cpu(old) => old.curve == a.curve(),
             Self::Fans(plan) => plan.members.iter().all(|m| {
-                m.curve
+                a.link.as_ref().is_some_and(|l| {
+                    l.targets
+                        .iter()
+                        .any(|t| m.hardware.matches(&t.fan) && t.sample.cal.limit == m.limit)
+                }) && m.curve
                     == if a.slot().is_some() {
                         a.groups.curve(m.group)
                     } else {
@@ -154,7 +160,7 @@ impl Plan {
         if !self.linked(a) {
             return Err(MISMATCH.into());
         }
-        Selection::capture(a)?;
+        let current = Selection::capture(a)?;
         let mut next = self.clone();
         match &mut next {
             Self::Cpu(old) => {
@@ -167,11 +173,13 @@ impl Plan {
             }
             Self::Fans(plan) => {
                 for m in &mut plan.members {
-                    m.curve = if a.slot().is_some() {
-                        a.groups.curve(m.group)
-                    } else {
-                        a.curve()
-                    };
+                    let live = current
+                        .members
+                        .iter()
+                        .find(|t| t.hardware == m.hardware)
+                        .ok_or(MISMATCH)?;
+                    m.curve = live.curve;
+                    m.limit = live.limit;
                 }
                 plan.check(&a.machine)?;
             }
@@ -243,7 +251,7 @@ impl Selection {
         for t in &link.targets {
             let idle = existing && t.fan.gpu && t.waiting && t.sample.applied == 0;
             if !idle
-                && (!(t.fan.minimum()..=100).contains(&t.sample.applied)
+                && (!(t.minimum()..=100).contains(&t.sample.applied)
                     || !(150..=10000).contains(&t.sample.rpm))
             {
                 return Err(NOT_READY.into());
@@ -253,12 +261,13 @@ impl Selection {
                 return Err(PROTECTED.into());
             }
             let curve = if link.grouped() {
-                a.groups.curve(t.group)
+                a.groups.curve(t.group).bounded(link.group_minimum(t.group))
             } else {
                 a.curve()
             };
             members.push(Member {
                 hardware,
+                limit: t.sample.cal.limit,
                 group: t.group,
                 curve,
             });
@@ -288,11 +297,22 @@ impl Selection {
             return Err("Motherboard sensors unavailable. Check PawnIO.".into());
         }
         for (i, t) in self.members.iter().enumerate() {
+            let min = match (&t.hardware, t.limit) {
+                (Device::Header(name), Some(l))
+                    if crate::identify::role(name).is_some_and(|r| l.valid(r)) =>
+                {
+                    l.minimum()
+                }
+                (_, Some(_)) => return Err(MISMATCH.into()),
+                (Device::Graphics(key), None) if key.starts_with("nv:GPU-") => {
+                    rflow::NVIDIA_MIN_DUTY
+                }
+                _ => rflow::MIN_DUTY,
+            };
             if !t.hardware.valid()
                 || t.group >= MAX_FANS
                 || !t.curve.valid()
-                || t.curve.points[0][1] < rflow::MIN_DUTY
-                    && !matches!(&t.hardware, Device::Graphics(k) if k.starts_with("nv:GPU-"))
+                || t.curve.points[0][1] < min
                 || self.members[..i].iter().any(|other| {
                     other.hardware == t.hardware || other.group == t.group && other.curve != t.curve
                 })
@@ -311,6 +331,15 @@ impl Selection {
         self.members
             .iter()
             .any(|m| matches!(m.hardware, Device::Header(_)))
+    }
+    pub fn limits(&self) -> Vec<(String, crate::worker::calibration::Limit)> {
+        self.members
+            .iter()
+            .filter_map(|m| match (&m.hardware, m.limit) {
+                (Device::Header(name), Some(l)) => Some((name.clone(), l)),
+                _ => None,
+            })
+            .collect()
     }
     pub fn paired_board(&self) -> bool {
         self.has_board()
@@ -373,7 +402,7 @@ impl Selection {
                 let (i, f) = matches.next().ok_or(MISMATCH)?;
                 if matches.next().is_some()
                     || Device::identify(f)? != m.hardware
-                    || m.curve.points[0][1] < f.minimum()
+                    || m.curve.points[0][1] < m.limit.map_or_else(|| f.minimum(), |l| l.minimum())
                 {
                     return Err(MISMATCH.into());
                 }
@@ -505,16 +534,19 @@ mod tests {
             members: vec![
                 Member {
                     hardware: Device::Header(FAN.into()),
+                    limit: None,
                     group: 0,
                     curve: Curve::preset(0),
                 },
                 Member {
                     hardware: Device::Header(SYS.into()),
+                    limit: None,
                     group: 2,
                     curve: Curve::preset(2),
                 },
                 Member {
                     hardware: Device::Graphics(GPU.into()),
+                    limit: None,
                     group: 2,
                     curve: Curve::preset(2),
                 },
@@ -642,6 +674,36 @@ mod tests {
         gpu.check(&m).unwrap();
         m.cpu.push('X');
         assert!(gpu.check(&m).is_err());
+    }
+    #[test]
+    fn calibrated_startup_binds_measurements_to_each_approved_header() {
+        use crate::worker::calibration::Limit;
+        let mut p = plan();
+        let description = format!(
+            "T\tCPU\tGPU\nG\t0\tRTX\t0\t-\t{GPU}\nF\t1\t{OPT}\t2880\tProtected\nF\t2\t{SYS}\t860\t-\nF\t3\t{FAN}\t990\t-\nREADY"
+        );
+        let limit = Limit {
+            tested: 28,
+            rpm: 590,
+            reference: 850,
+        };
+        p.members[0].curve.points[0][1] = 33;
+        assert!(p.check(&machine()).is_err());
+        p.members[0].limit = Some(limit);
+        let stored = serde_json::to_vec(&p).unwrap();
+        let q: Selection = serde_json::from_slice(&stored).unwrap();
+        q.check(&machine()).unwrap();
+        q.authorize(&description).unwrap();
+        assert_eq!(q.limits(), vec![(FAN.into(), limit)]);
+        assert!(q.authorize(&description.replace("2880", "500")).is_err());
+        p.members[0].curve.points[0][1] = 32;
+        assert!(p.check(&machine()).is_err());
+        p.members[0].curve.points[0][1] = 33;
+        p.members[2].limit = Some(limit);
+        assert!(p.check(&machine()).is_err());
+        p.members[2].limit = None;
+        p.members[0].limit.as_mut().unwrap().rpm = 399;
+        assert!(p.check(&machine()).is_err());
     }
     #[test]
     fn low_curve_requires_a_matching_nvidia_channel_and_live_limit() {

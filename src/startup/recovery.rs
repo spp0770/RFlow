@@ -510,6 +510,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "RFLOW_LONG_CALIBRATION=1 tests the Windows guard and startup save with a simulated CPU fan"]
+    fn calibrated_cpu_limit_survives_explicit_startup_save_and_keeps_the_pump_out() {
+        if std::env::var_os("RFLOW_LONG_CALIBRATION").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rflow-calibration-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = connect("--saved-calibration", &dir);
+        a.startup.test_dir = Some(dir.clone());
+        let saved = Plan::read(&dir).unwrap();
+        let start = Instant::now();
+        a.action(Action::Calibrate);
+        assert_eq!(a.test_mask, 7);
+        a.action(Action::Include(1));
+        a.action(Action::Include(2));
+        while !a.ready_for_test() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(300));
+            a.tick();
+        }
+        a.action(Action::StartCalibration);
+        while !a.test_finished() {
+            thread::sleep(Duration::from_millis(500));
+            a.tick();
+            assert!(
+                a.active() && start.elapsed() < Duration::from_secs(80),
+                "{}",
+                a.message
+            );
+        }
+        a.action(Action::Cancel);
+        assert!(a.startup.needs_sync(&a) && a.startup.checkbox(&a).0);
+        assert_eq!(a.minimum(), 30);
+        assert_eq!(Plan::read(&dir).unwrap(), saved);
+        for i in [0, 1] {
+            a.action(Action::Point(i));
+            a.adjust(0, -50);
+        }
+        assert_eq!(a.curve().points[0], [30, 30]);
+        a.action(Action::Save);
+        until(&mut a, can_recover);
+        let Plan::Fans(next) = Plan::read(&dir).unwrap() else {
+            panic!()
+        };
+        let limits = next.limits();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].0, FAN);
+        assert_eq!(limits[0].1.minimum(), 30);
+        assert!(next.curves_match(&a.groups));
+        assert!(!a.startup.needs_sync(&a));
+        until(&mut a, |a| a.applied < 40);
+        assert!(a.active() && a.applied >= 30 && a.rpm >= 500);
+        a.stop();
+        for name in ["resume.json", "session.txt", "groups.json"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires the isolated Rust mock worker"]
     fn editing_saved_fans_keeps_the_guard_and_only_explicit_saves_change_resume() {
         let dir = std::env::temp_dir().join(format!("rflow-edits-{}", std::process::id()));

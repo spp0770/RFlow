@@ -26,6 +26,9 @@ pub fn xy(t: f32, duty: f32, minimum: u8) -> Pos {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    Calibrate,
+    Include(usize),
+    StartCalibration,
     Guide(Command),
     Updates,
     CheckUpdates,
@@ -70,6 +73,7 @@ pub enum Action {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Modal {
+    Calibration,
     None,
     Guide,
     Updates,
@@ -124,6 +128,8 @@ pub struct App {
     pub ctl: Controller,
     pub latest: Option<Reading>,
     pub modal: Modal,
+    pub test_mask: u8,
+    pub testing: bool,
     pub link: Option<Link>,
     control: Option<crate::control::Session>,
     pub wake: Option<crate::control::Wake>,
@@ -167,6 +173,8 @@ impl App {
             ctl: Controller::default(),
             latest: None,
             modal: Modal::None,
+            test_mask: 0,
+            testing: false,
             link: None,
             control: None,
             wake: None,
@@ -317,7 +325,7 @@ impl App {
         self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
     }
     pub fn can_edit(&self) -> bool {
-        if self.driver_only() {
+        if self.driver_only() || self.testing {
             return false;
         }
         #[cfg(windows)]
@@ -364,9 +372,9 @@ impl App {
     }
     pub fn curve(&self) -> Curve {
         if let Some(slot) = self.slot() {
-            return self.groups.curve(slot);
+            return self.groups.curve(slot).bounded(self.minimum());
         }
-        self.profiles.curves[self.profiles.selected]
+        self.profiles.curves[self.profiles.selected].bounded(self.minimum())
     }
     pub fn slot(&self) -> Option<usize> {
         self.link
@@ -375,10 +383,14 @@ impl App {
             .map(|l| l.targets[self.groups.focus].group)
     }
     fn edit_curve(&mut self) -> &mut Curve {
-        if let Some(slot) = self.slot() {
-            return self.groups.edit(slot);
-        }
-        &mut self.profiles.curves[self.profiles.selected]
+        let min = self.minimum();
+        let curve = if let Some(slot) = self.slot() {
+            self.groups.edit(slot)
+        } else {
+            &mut self.profiles.curves[self.profiles.selected]
+        };
+        *curve = curve.bounded(min);
+        curve
     }
     fn focused_reading(&mut self) {
         if let Some(link) = &self.link
@@ -395,6 +407,62 @@ impl App {
     }
     pub fn active(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.armed)
+    }
+    pub fn candidates(&self) -> u8 {
+        let Some(link) = self.link.as_ref().filter(|l| l.armed && !l.handed_off()) else {
+            return 0;
+        };
+        if !self.control.as_ref().is_some_and(|s| !s.ended()) || self.updates.installing() {
+            return 0;
+        }
+        #[cfg(windows)]
+        if self.startup.job.is_some()
+            || self.startup.guard.is_some() && !link.automatic
+            || self.startup.previous_curve(self).is_some()
+        {
+            return 0;
+        }
+        let mut mask = 0;
+        for (i, t) in link.targets.iter().enumerate() {
+            if t.role.is_some()
+                && t.fan.writable()
+                && !t.fan.gpu
+                && t.sample.applied > 0
+                && !self.hub.live.risks.contains(&t.fan.name)
+            {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+    pub fn ready_for_test(&self) -> bool {
+        self.test_mask != 0
+            && self.test_mask & !self.candidates() == 0
+            && self.link.as_ref().is_some_and(|l| {
+                l.gpu_status() == crate::worker::GpuStatus::Ready
+                    && l.targets.iter().all(|t| {
+                        t.sample.raw < 68.
+                            && t.sample.applied <= 60
+                            && matches!(
+                                t.sample.cal.stage,
+                                crate::worker::calibration::Stage::Idle
+                                    | crate::worker::calibration::Stage::Revoked
+                            )
+                    })
+            })
+    }
+    pub fn test_finished(&self) -> bool {
+        use crate::worker::calibration::Stage;
+        self.testing
+            && self.link.as_ref().is_some_and(|l| {
+                l.targets.iter().enumerate().all(|(i, t)| {
+                    self.test_mask & (1 << i) == 0
+                        || matches!(
+                            t.sample.cal.stage,
+                            Stage::Done | Stage::Interrupted | Stage::Unchanged | Stage::Revoked
+                        )
+                })
+            })
     }
     pub fn hit(&self, p: Pos) -> Action {
         self.zones
@@ -499,6 +567,7 @@ impl App {
             || self.modal != modal
             || self.modal == Modal::Guide && self.guide.step == 0
             || self.modal == Modal::Arm
+            || self.modal == Modal::Calibration
             || self.modal == Modal::None
                 && (self.hub.tab == Tab::Live
                     || (self.hub.tab == Tab::Curves && self.link.is_some()))
@@ -586,7 +655,7 @@ impl App {
             self.rpm = s.rpm;
             self.applied = s.applied;
             let r = self.ctl.tick_with_margin(&curve, s.raw, dt, s.margin())?;
-            link.request(r.duty)?;
+            link.request(r.duty.max(f32::from(link.targets[0].minimum())))?;
             self.latest = Some(r);
         }
         if ready {
@@ -621,6 +690,8 @@ impl App {
         self.finish(None)
     }
     fn finish(&mut self, mut fault: Option<String>) {
+        self.testing = false;
+        self.test_mask = 0;
         if self.scan.take().is_some() {
             self.modal = Modal::None;
         }
@@ -712,6 +783,44 @@ impl App {
         use Action::*;
         self.hover = Nothing;
         if self.updates.restarting() && act != Disconnect {
+            return;
+        }
+        if self.modal == Modal::Calibration {
+            match act {
+                Disconnect => self.stop(),
+                Cancel => {
+                    if let Some(control) = &self.control {
+                        control.calibrate(0);
+                    }
+                    self.testing = false;
+                    self.test_mask = 0;
+                    self.modal = Modal::None;
+                }
+                Include(i)
+                    if !self.testing
+                        && i < crate::worker::MAX_FANS
+                        && self.candidates() & (1 << i) != 0 =>
+                {
+                    self.test_mask ^= 1 << i;
+                }
+                StartCalibration if !self.testing && self.ready_for_test() => {
+                    if let Some(control) = &self.control {
+                        control.calibrate(self.test_mask);
+                        self.testing = true;
+                    }
+                }
+                _ => return,
+            }
+            self.zones.clear();
+            return;
+        }
+        if act == Calibrate && self.editing() && self.candidates() != 0 {
+            self.test_mask = self.candidates();
+            self.drag = Nothing;
+            self.selected = Nothing;
+            self.modal = Modal::Calibration;
+            self.message.clear();
+            self.zones.clear();
             return;
         }
         #[cfg(windows)]
@@ -1436,7 +1545,9 @@ mod continuity_tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(10));
         }
-        let picks = if mode == "--fake-nv" {
+        let picks = if mode == "--saved-calibration" {
+            vec![(0, 0), (2, 2), (3, 2)]
+        } else if mode == "--fake-nv" {
             vec![(0, 0), (2, 0), (3, 1), (4, 1)]
         } else if group {
             vec![(0, 0), (2, 0), (3, 1)]
@@ -1461,6 +1572,75 @@ mod continuity_tests {
         assert!(a.can_park());
         (a, events)
     }
+    #[test]
+    #[ignore = "Uses a separate Rust hardware fixture. RFLOW_LONG_CALIBRATION=1 runs the full two-minute test"]
+    fn calibrate_three_fans_in_the_background() {
+        if std::env::var_os("RFLOW_LONG_CALIBRATION").is_none() {
+            return;
+        }
+        let (mut a, events) = engage("--saved-calibration", true);
+        let start = Instant::now();
+        a.action(Action::Calibrate);
+        assert!(a.modal == Modal::Calibration);
+        assert_eq!(a.test_mask, 7);
+        while !a.ready_for_test() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(300));
+            a.sync_control();
+        }
+        a.action(Action::StartCalibration);
+        assert!(!a.can_edit() && a.testing);
+        let mut last = String::new();
+        while !a.test_finished() {
+            assert!(start.elapsed() < Duration::from_secs(160));
+            assert_eq!(
+                events.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            a.sync_control();
+            let l = a.link.as_ref().unwrap();
+            let state = format!(
+                "{:?}",
+                l.targets
+                    .iter()
+                    .map(|t| (t.sample.cal.stage, t.sample.applied, t.minimum()))
+                    .collect::<Vec<_>>()
+            );
+            if state != last {
+                println!("{state}");
+                last = state;
+            }
+            assert!(
+                l.targets
+                    .iter()
+                    .filter(|t| t.sample.cal.stage == crate::worker::calibration::Stage::Testing)
+                    .count()
+                    <= 1
+            );
+        }
+        assert_eq!(
+            a.link
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .map(|t| t.minimum())
+                .collect::<Vec<_>>(),
+            [30, 30, 33]
+        );
+        a.action(Action::Cancel);
+        assert!(a.active() && a.can_edit() && !a.dirty());
+        for (i, min) in [(0, 30), (1, 33), (2, 33)] {
+            a.action(Action::Focus(i));
+            assert_eq!(a.minimum(), min);
+            a.action(Action::Point(0));
+            a.adjust(0, -50);
+            assert_eq!(a.curve().points[0][1], min);
+        }
+        a.stop();
+        assert!(a.modal == Modal::None);
+    }
+
     #[test]
     #[ignore = "Uses a separate Rust hardware fixture"]
     fn nvidia_fallback_keeps_the_parked_cpu_and_case_session_editable() {

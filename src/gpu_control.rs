@@ -164,6 +164,26 @@ impl Fan {
 }
 #[cfg(windows)]
 impl<H: Hardware> Hardware for Rack<H> {
+    fn role(&self, index: usize) -> Option<crate::worker::calibration::Role> {
+        if index < self.offset {
+            self.base.role(index)
+        } else {
+            None
+        }
+    }
+    fn saved_limit(&self, index: usize) -> Option<crate::worker::calibration::Limit> {
+        if index < self.offset {
+            self.base.saved_limit(index)
+        } else {
+            None
+        }
+    }
+    fn apply_low(&mut self, index: usize, duty: u32) -> Result<()> {
+        if index >= self.offset {
+            return Err("GPU calibration is unavailable".into());
+        }
+        self.base.apply_low(index, duty)
+    }
     fn accepts(&self, cmd: &str) -> bool {
         self.approved.as_ref().is_none_or(|line| line == cmd)
     }

@@ -1,6 +1,7 @@
 //! Offline process fixture for UI/pipe tests. Never packaged.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[path = "../src/worker.rs"]
+#[allow(dead_code)]
 mod worker;
 mod usb {
     pub fn screen() -> crate::worker::Screen {
@@ -10,11 +11,26 @@ mod usb {
 use worker::{Hardware, Result};
 
 struct Mock {
+    duty: [u32; 4],
     mode: String,
     cycles: u32,
     samples: u32,
 }
 impl Hardware for Mock {
+    fn role(&self, index: usize) -> Option<worker::calibration::Role> {
+        match index {
+            0 => Some(worker::calibration::Role::Cpu),
+            2 => Some(worker::calibration::Role::Case),
+            3 if self.mode == "--saved-calibration" => Some(worker::calibration::Role::Case),
+            _ => None,
+        }
+    }
+    fn apply_low(&mut self, index: usize, duty: u32) -> Result<()> {
+        if self.role(index).is_none() {
+            return Err("Protected".into());
+        }
+        self.apply(index, duty)
+    }
     fn nvidia(&self, index: usize) -> Option<worker::Nvidia> {
         (self.mode == "--fake-nv" && matches!(index, 3 | 4)).then_some(worker::Nvidia {
             card: 0,
@@ -61,6 +77,9 @@ impl Hardware for Mock {
         }
     }
     fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
+        if self.mode == "--saved-calibration" && self.duty[index] > 0 {
+            return Ok((51000, self.duty[index] * [21, 0, 17, 14][index]));
+        }
         if self.mode == "--fake-nv" && index == 4 && self.cycles >= 3 {
             return Ok((53000, 0));
         }
@@ -116,7 +135,13 @@ impl Hardware for Mock {
     fn graphics_fan(&self, index: usize) -> bool {
         !self.mode.starts_with("--saved-") && matches!(index, 3 | 4)
     }
-    fn apply(&mut self, index: usize, _: u32) -> Result<()> {
+    fn apply(&mut self, index: usize, percent: u32) -> Result<()> {
+        if self.mode == "--saved-calibration" {
+            if index == 1 {
+                return Err("Pump write".into());
+            }
+            self.duty[index] = percent;
+        }
         if index == 0 {
             self.cycles += 1;
         }
@@ -135,6 +160,7 @@ impl Hardware for Mock {
 fn main() {
     let _ = worker::run(
         Ok(Mock {
+            duty: [0; 4],
             mode: std::env::args().nth(1).unwrap_or_default(),
             cycles: 0,
             samples: 0,

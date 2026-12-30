@@ -74,6 +74,7 @@ struct Inventory {
     aux: Option<Lpc>,
     x870: bool,
     startup_pair: bool,
+    limits: Vec<(String, worker::calibration::Limit)>,
     saved: crate::identify::SavedHeaders,
     trip: u8,
     fans: Vec<Fan>,
@@ -190,6 +191,7 @@ impl Inventory {
             aux,
             x870,
             startup_pair: false,
+            limits: Vec::new(),
             saved: Default::default(),
             trip,
             fans,
@@ -250,6 +252,22 @@ impl Inventory {
 }
 
 impl Hardware for Inventory {
+    fn role(&self, index: usize) -> Option<worker::calibration::Role> {
+        let fan = self.fans.get(index)?;
+        if self.io.as_ref()?.cpu_only
+            || fan.control.is_err()
+            || !matches!(fan.source, Source::Board(_))
+        {
+            return None;
+        }
+        crate::identify::role(&fan.name)
+    }
+    fn saved_limit(&self, index: usize) -> Option<worker::calibration::Limit> {
+        self.limits
+            .iter()
+            .find(|(name, _)| name == &self.fans[index].name)
+            .map(|p| p.1)
+    }
     fn paired_fan(&self, index: usize) -> bool {
         let f = &self.fans[index];
         f.control.is_ok() && matches!(f.source, Source::Board(_)) && self.saved.matches(&f.name)
@@ -351,6 +369,19 @@ impl Hardware for Inventory {
         Ok((temp, rpm))
     }
     fn apply(&mut self, index: usize, duty: u32) -> Result<()> {
+        self.write_fan(index, duty, false)
+    }
+    fn apply_low(&mut self, index: usize, duty: u32) -> Result<()> {
+        self.role(index)
+            .ok_or("Header is unavailable for low-speed control.")?;
+        self.write_fan(index, duty, true)
+    }
+    fn restore(&mut self, index: usize) -> Result<()> {
+        self.restore_fan(index)
+    }
+}
+impl Inventory {
+    fn write_fan(&mut self, index: usize, duty: u32, low: bool) -> Result<()> {
         let paired = self.paired_fan(index);
         let fan = &mut self.fans[index];
         let output = fan.control.as_mut().map_err(|e| e.clone())?;
@@ -361,10 +392,10 @@ impl Hardware for Inventory {
             .as_ref()
             .ok_or("Controller lost")?
             .transaction(|io| {
-                if (io.cpu_only || self.startup_pair && channel.index == 0) && duty < 42 {
+                if (io.cpu_only || !low && self.startup_pair && channel.index == 0) && duty < 42 {
                     return Err("Below startup duty floor".into());
                 }
-                let current = if io.cpu_only || self.startup_pair || paired {
+                let current = if io.cpu_only || self.startup_pair || paired || low && self.x870 {
                     checked_board_rpm(io, channel, output.touched())?
                 } else {
                     channel.rpm(io)?
@@ -378,10 +409,14 @@ impl Hardware for Inventory {
                 if current < 150 {
                     return Err("Fan stalled".into());
                 }
-                output.set(io, duty)
+                if low && duty < 42 {
+                    output.set_low(io, duty)
+                } else {
+                    output.set(io, duty)
+                }
             })
     }
-    fn restore(&mut self, index: usize) -> Result<()> {
+    fn restore_fan(&mut self, index: usize) -> Result<()> {
         let Ok(output) = &mut self.fans[index].control else {
             return Ok(());
         };
@@ -420,6 +455,7 @@ pub fn run_startup() -> Result<()> {
                 fan.allow_idle();
             }
             let (cmd, cpu) = plan.authorize(&hw.describe())?;
+            hw.base.limits = plan.limits();
             hw.approved = Some(cmd);
             hw.paired_cpu = cpu;
             Ok(hw)

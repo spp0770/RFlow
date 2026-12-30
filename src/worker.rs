@@ -6,8 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "calibration.rs"]
+pub mod calibration;
 #[path = "watchdog.rs"]
 mod watchdog;
+use calibration::{Feedback, Limit, Role};
 use watchdog::Stamp;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -147,6 +150,9 @@ struct Channel {
     started: bool,
     nvidia: Option<Nvidia>,
     driver_auto: bool,
+    role: Option<Role>,
+    cal: Feedback,
+    recheck: Option<calibration::Recheck>,
 }
 
 impl Channel {
@@ -208,6 +214,17 @@ fn recheck_nvidia(
 }
 
 pub trait Hardware {
+    fn role(&self, _index: usize) -> Option<Role> {
+        None
+    }
+    fn saved_limit(&self, _index: usize) -> Option<Limit> {
+        None
+    }
+    // Separate path for worker-selected calibration steps and measured floors.
+    // An ordinary apply() still refuses a low motherboard duty.
+    fn apply_low(&mut self, _index: usize, _duty: u32) -> Result<()> {
+        Err("Unsupported low-speed control".into())
+    }
     fn accepts(&self, _cmd: &str) -> bool {
         true
     }
@@ -303,6 +320,12 @@ pub trait Hardware {
             {
                 return Err("Inconsistent temperature sources for one curve.".into());
             }
+            let role = if self.graphics_fan(index) {
+                None
+            } else {
+                self.role(index)
+            };
+            let limit = role.and_then(|r| self.saved_limit(index).filter(|l| l.valid(r)));
             channels.push(Channel {
                 index,
                 group,
@@ -323,6 +346,12 @@ pub trait Hardware {
                 started: false,
                 nvidia: self.nvidia(index),
                 driver_auto: false,
+                role,
+                recheck: limit.map(|_| Default::default()),
+                cal: Feedback {
+                    limit,
+                    ..Default::default()
+                },
             });
         }
         if channels.is_empty() {
@@ -332,6 +361,7 @@ pub trait Hardware {
         let use_gpu = channels.iter().any(|c| c.gaming);
         let mut gpu = GpuTemps::default();
         let mut active = false;
+        let mut calibration = calibration::Run::default();
         let mut last = Stamp::now()?;
         let result: Result<()> = (|| {
             while let Some(cmd) = read()? {
@@ -344,14 +374,23 @@ pub trait Hardware {
                 }
                 last = received;
                 let mut fields = cmd.split_whitespace();
+                let mut mask = 0u8;
                 let setting = match fields.next() {
                     Some("SET") => true,
+                    Some("CAL") if active => {
+                        mask = fields
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .filter(|m| *m != 0)
+                            .ok_or("Missing calibration selection")?;
+                        true
+                    }
                     Some("READ") if !active => false,
                     _ => return Err("Invalid control request".into()),
                 };
                 if motherboard {
                     // Latch USB changes even during a long read-only preview.
-                    let result = screen.check(setting && !active);
+                    let result = screen.check(setting && !active || calibration.starting(mask));
                     if setting {
                         result?;
                     }
@@ -404,6 +443,11 @@ pub trait Hardware {
                         return Err(FAST_WARNING.into());
                     }
                     self.writable(c.index)?;
+                    if let (Some(check), Some(l)) = (&mut c.recheck, c.cal.limit)
+                        && check.ready(Instant::now(), c.duty, rpm, l.reference)
+                    {
+                        c.recheck = None;
+                    }
                     if board
                         && !c.started
                         && (usize::from(c.healthy) < READS
@@ -411,7 +455,10 @@ pub trait Hardware {
                     {
                         return Err("Still checking for a pump. Monitoring only.".into());
                     }
-                    let minimum = c.nvidia.map_or(40, |n| u32::from(n.minimum));
+                    let minimum = c.nvidia.map_or_else(
+                        || c.cal.limit.map_or(40, |l| u32::from(l.minimum())),
+                        |n| u32::from(n.minimum),
+                    );
                     let n = fields
                         .next()
                         .and_then(|f| f.parse::<u32>().ok())
@@ -454,7 +501,11 @@ pub trait Hardware {
                     c.duty = if !c.started || c.hot {
                         100
                     } else {
-                        n.max(self.minimum(c.index))
+                        n.max(
+                            c.cal
+                                .limit
+                                .map_or_else(|| self.minimum(c.index), |l| u32::from(l.minimum())),
+                        )
                     };
                 }
                 if fields.next().is_some() {
@@ -464,26 +515,63 @@ pub trait Hardware {
                     if channels.iter().any(Channel::unexpected_stop) {
                         recheck_nvidia(self, &mut channels, received)?;
                     }
+                    let probe =
+                        calibration.update(&mut channels, mask, gpu_status, Instant::now())?;
                     // Propagate emergency floors from the newest raw samples
                     // to the entire group, even between two dashboard ticks.
                     let mut demand = [0; MAX_FANS];
-                    for c in &channels {
+                    for c in &mut channels {
+                        if let Some(role) = c.role {
+                            // Latch a loss of stability. Oscillating between a low
+                            // target and the fallback would create repeated bursts.
+                            if matches!(
+                                c.cal.stage,
+                                calibration::Stage::Idle | calibration::Stage::Done
+                            ) && c.cal.limit.is_some_and(|l| {
+                                c.recheck
+                                    .as_ref()
+                                    .is_some_and(|r| r.expired(Instant::now()))
+                                    || c.recheck.is_none() && !l.usable(role, c.rpm)
+                            }) {
+                                c.cal.limit = None;
+                                c.recheck = None;
+                                c.cal.stage = calibration::Stage::Revoked;
+                            }
+                            let floor = c
+                                .cal
+                                .limit
+                                .filter(|l| c.recheck.is_none() && l.usable(role, c.rpm))
+                                .map_or_else(|| self.minimum(c.index), |l| u32::from(l.minimum()));
+                            c.duty = c.duty.max(floor);
+                        }
                         // A hot idle GPU can still need help from its
                         // active group members. Leave the idle fan alone.
                         demand[c.group] = demand[c.group].max(if c.hot { 100 } else { c.duty });
                     }
-                    for c in &mut channels {
+                    for (i, c) in channels.iter_mut().enumerate() {
                         if c.duty == 0 {
                             continue;
                         }
                         c.duty = demand[c.group];
+                        if let Some((target, duty)) = probe
+                            && target == i
+                        {
+                            c.duty = duty;
+                        }
                         if Stamp::now()?.expired_since(received, MAX_BATCH) {
                             return Err(STALE_BATCH.into());
                         }
                         active = true;
                         // A failed driver call may still change the mode.
                         c.started = true;
-                        self.apply(c.index, c.duty)?;
+                        if c.role.is_some()
+                            && (c.duty < self.minimum(c.index)
+                                || c.cal.stage == calibration::Stage::Testing)
+                        {
+                            self.apply_low(c.index, c.duty)?;
+                        } else {
+                            self.apply(c.index, c.duty)?;
+                        }
                     }
                 }
                 use std::fmt::Write as _;
@@ -513,6 +601,7 @@ pub trait Hardware {
                             GpuStatus::HotMissing => " GPU_HOT",
                         });
                     }
+                    c.cal.suffix(&mut reply);
                 }
                 send(reply)?;
             }
@@ -579,6 +668,7 @@ mod tests {
     use super::*;
     #[derive(Default)]
     struct Bench {
+        calibrated: bool,
         board: u32,
         paired: bool,
         after: Option<u32>,
@@ -615,6 +705,16 @@ mod tests {
 
     const LOCK: &str = "USB pump detected";
     impl Hardware for Bench {
+        fn role(&self, i: usize) -> Option<Role> {
+            (i == 0 && self.calibrated).then_some(Role::Cpu)
+        }
+        fn saved_limit(&self, i: usize) -> Option<Limit> {
+            self.role(i).map(|_| Limit {
+                tested: 25,
+                rpm: 510,
+                reference: 850,
+            })
+        }
         fn paired_fan(&self, i: usize) -> bool {
             i == 0 && self.paired
         }
@@ -657,6 +757,20 @@ mod tests {
             board,
             ..Default::default()
         }
+    }
+    #[test]
+    fn saved_floor_never_skips_the_reference_check() {
+        let mut hw = bench(850);
+        hw.calibrated = true;
+        let mut input =
+            std::iter::repeat_n("READ", READS).chain(["SET 30", "SET 30", "SET 30", "STOP"]);
+        hw.serve(
+            "OPEN 0 0",
+            || Ok(input.next().map(String::from)),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(hw.actions, [(0, 100), (0, 40), (0, 40), (0, 0)]);
     }
     #[test]
     fn late_requests_and_slow_sensor_batches_restore_before_the_next_write() {

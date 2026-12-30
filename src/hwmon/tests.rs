@@ -327,6 +327,58 @@ fn shared_group_goes_to_full_on_the_newest_hot_sample() {
     }
 }
 #[test]
+fn calibration_requires_active_board_output_and_never_touches_pump_or_gpu() {
+    for (open, cmds) in [
+        ("OPEN 0 0", vec!["CAL 1 50"]),
+        ("OPEN 0 0", vec!["SET 50", "CAL 2 50"]),
+        ("OPEN 0 0", vec!["SET 50", "CAL 1 30"]),
+        ("OPEN 1 0", vec!["SET 50", "CAL 1 50"]),
+        ("OPEN 2 0", vec!["SET 50", "CAL 1 50"]),
+    ] {
+        let lab = mixed_lab();
+        let mut inv = lab.scan();
+        assert_eq!(inv.role(0), Some(worker::calibration::Role::Case));
+        assert_eq!(inv.role(1), None);
+        assert_eq!(inv.role(2), None);
+        assert!(inv.apply_low(1, 30).is_err());
+        assert!(inv.apply_low(2, 30).is_err());
+        assert!(exchange(&mut inv, open, &batch(&cmds)).is_err());
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7")), "173");
+        assert_eq!(text(&lab.0.join("hwmon13/pwm7_enable")), "5");
+        assert_eq!(text(&lab.0.join("hwmon8/pwm1_enable")), "2");
+    }
+}
+#[test]
+fn calibration_cancel_restores_curve_and_heat_overrides_test() {
+    let lab = Lab::new();
+    let mut inv = lab.scan();
+    let mut n = 0;
+    let mut lines = Vec::new();
+    let input = batch(&[
+        "SET 48", "CAL 1 48", "SET 48", "CAL 1 48", "CAL 1 48", "STOP",
+    ]);
+    inv.serve(
+        "OPEN 0 0",
+        || {
+            if n == N + 4 {
+                lab.put("hwmon4/temp1_input", "85000");
+            }
+            let cmd = input[n];
+            n += 1;
+            Ok(Some(cmd.into()))
+        },
+        |line| {
+            lines.push(line);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(lines[N + 1].contains(" 50 CAL:Testing"));
+    assert!(lines[N + 2].ends_with(" 48"));
+    assert!(lines[N + 4].contains(" 100 CAL:Interrupted"));
+    assert_eq!(lab.state(), ("5".into(), "255".into()));
+}
+#[test]
 fn invalid_command_or_lost_reply_restores_after_takeover() {
     for fault in ["SET 39", "SET 101", "SET -1", "READ", "UNKNOWN", "pipe"] {
         let lab = Lab::new();

@@ -7,6 +7,7 @@ use crate::{
 use Action::*;
 use rflow::{CHANNELS, Curve, LIMITS, PRESETS};
 
+mod calibration;
 mod dashboard;
 mod editor;
 mod graphics;
@@ -839,6 +840,10 @@ impl View<'_> {
             return;
         }
         c.rect([0., 0., WIDTH, HEIGHT], 0., 0xc4090a12);
+        if a.modal == Modal::Calibration {
+            self.calibration();
+            return;
+        }
         if a.modal == Modal::Updates {
             self.updates();
             return;

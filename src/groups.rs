@@ -217,7 +217,7 @@ impl Groups {
     pub(crate) fn snapshot(&self, link: &Link) -> io::Result<Layout> {
         let mut layout = self.layout.clone();
         for t in &link.targets {
-            layout.curves[t.group] = self.curve(t.group);
+            layout.curves[t.group] = self.curve(t.group).bounded(link.group_minimum(t.group));
         }
         layout.remember(link);
         if !layout.valid() {
@@ -259,7 +259,7 @@ impl Groups {
     // the preview points to the new floor before showing or sending them.
     pub fn constrain(&mut self, link: &Link) {
         for t in &link.targets {
-            let min = t.fan.minimum();
+            let min = t.minimum();
             for point in &mut self.edit(t.group).points {
                 point[1] = point[1].max(min);
             }
@@ -280,7 +280,9 @@ impl Groups {
     ) -> Result<(), String> {
         let mut max = [0f32; MAX_FANS];
         let mut margin = [i32::MAX; MAX_FANS];
+        let mut minimum = [0; MAX_FANS];
         for t in &link.targets {
+            minimum[t.group] = minimum[t.group].max(t.minimum());
             max[t.group] = max[t.group].max(t.sample.raw);
             margin[t.group] = margin[t.group].min(t.sample.margin());
         }
@@ -292,7 +294,10 @@ impl Groups {
         }
         let mut duties = [0.; MAX_FANS];
         for (i, t) in link.targets.iter().enumerate() {
-            duties[i] = self.controllers[t.group].reading.duty;
+            duties[i] = self.controllers[t.group]
+                .reading
+                .duty
+                .max(f32::from(minimum[t.group]));
         }
         link.request_batch(&duties[..link.targets.len()])
     }

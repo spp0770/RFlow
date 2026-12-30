@@ -111,6 +111,12 @@ impl Curve {
         }
         self.points[5][1] as f32
     }
+    pub fn bounded(mut self, minimum: u8) -> Self {
+        for point in &mut self.points {
+            point[1] = point[1].max(minimum);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -122,11 +128,7 @@ pub struct Profiles {
 
 impl Profiles {
     pub fn valid(&self) -> bool {
-        self.selected < CHANNELS.len()
-            && self
-                .curves
-                .iter()
-                .all(|c| c.valid() && c.points[0][1] >= MIN_DUTY)
+        self.selected < CHANNELS.len() && self.curves.iter().all(Curve::valid)
     }
 }
 

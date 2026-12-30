@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.9. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.12.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -101,6 +101,15 @@ Graphics fans always contribute their own GPU temperature. If a curve includes b
 
 ![RFlow Fan curve editor with the temperature curve and presets](docs/curve.png)
 
+### Calibrate CPU and case fans
+
+1. Enable control for known motherboard fans, or open a running Windows startup session. Let the PC idle. Under **Fan curve**, choose **Calibrate fans**. Uncheck any connection you cannot identify. Pumps, protected headers and graphics fans are excluded.
+2. Choose **Start test**. Stay nearby and allow about 40 seconds per header. RFlow changes one speed at a time. If several fans share a splitter, watch all of them because RFlow may receive only one speed reading. **Stop test** returns to the curves. **Esc** returns all selected fans to their original controls.
+3. Review each minimum. RFlow adds five percentage points to the lowest steady step, down to a 30% minimum. The test measures an already spinning fan. Initial takeover still starts at full speed. Shared curves use the highest minimum of their members.
+4. Choose **Done**. To reduce idle noise, lower the first one or two points on the curve and **Save**. Calibration alone leaves the points unchanged. To reuse these results at Windows sign-in, save with the startup checkbox enabled. RFlow checks the saved board, CPU and header and compares RPM at 40–42% with the measured reference before using the lower range. Manual connections, including Linux, require a fresh test to unlock lower speeds.
+
+The test steps through 50, 40, 37, 34, 31, 28 and 25% only while the readings allow it. It waits three seconds per step before collecting four readings. The test checks for an RPM response and stops stepping down on excessive variation, a sharp speed loss or a predicted drop near 500 RPM on CPU fans or 350 RPM on case fans. At 68°C or a requested speed above 60%, testing ends and normal curves take over. Emergency protection stays active. A stopped fan or an invalid required reading still triggers the existing restoration procedure. If a running fan loses its measured speed margin, the original floor returns. Check the hardware before retesting.
+
 ## Sensors
 
 Open **Sensors** for two live lists. **Fans** shows speeds in revolutions per minute (RPM), with spinning fans listed first at the initial scan. **Temperatures** shows readings in °C. Use the page arrows to browse either list.
@@ -151,7 +160,7 @@ The [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/tasksch
 
 The card stays on automatic for the rest of the session, even if its fans start spinning again. Check cooling if you see this warning, especially if the GPU is hot. Use **Esc** and reconnect to try manual control again. This leaves saved Windows startup settings intact.
 
-**CPU_OPT and reserved pump headers stay read-only.** On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, motherboard startup also requires the separate fast CPU_OPT signal. CPU_FAN waits for at least 32 samples and an idle interval, then must respond to the initial speed increase. Its startup group has a 42% minimum. Speed readings cannot prove wiring. Disable startup before changing cooling hardware.
+**CPU_OPT and reserved pump headers stay read-only.** On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, motherboard startup also requires the separate fast CPU_OPT signal. CPU_FAN waits for at least 32 samples and an idle interval, then must respond to the initial speed increase. Its startup group has a 42% minimum until a lower speed is verified. Speed readings cannot prove wiring. Disable startup before changing cooling hardware.
 
 Starting with 0.8.1, the sign-in task runs a short local check before starting the controller. After a WinGet upgrade, the next sign-in can use the newer RFlow release from the default user or machine portable package folder. The protected helper verifies the RFlow release signature, keeps the previous executable as `RFlow.previous.exe` and replaces only the program. It leaves the approved fans and curves intact. Older, unsigned or damaged packages are ignored. There is no background updater or network request at sign-in. Custom WinGet package roots require a manual upgrade.
 
@@ -263,7 +272,7 @@ Every 750 ms the active controller takes the median of three temperature reading
 
 During normal operation the smoothed temperature sets the target. There are no extra steps at 78°C or 80°C. The six points can span 30–100°C. Beyond the last point the target stays at its last value. Existing profiles keep their original points, including a 100% target at 83°C if saved. New presets put the last point at 87°C.
 
-**Lower idle speeds.** Percent is the speed command. RPM is the reported rotation rate. Assign NVIDIA fans to a separate curve and drag the leftmost point down. RFlow uses the [driver's reported minimum](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), with a lower bound of 30%. Automatic fan stop remains under [NVIDIA control](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html). Other fans keep a 40% floor. A group uses its highest required minimum, including the 42% hardware floor for the protected X870 startup CPU fan. RFlow raises low points in preview if you move a lower curve to a fan that needs a higher minimum.
+**Lower idle speeds.** Percent is the speed command. RPM is the reported rotation rate. Assign NVIDIA fans to a separate curve and drag the leftmost point down. RFlow uses the [driver's reported minimum](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), with a lower bound of 30%. Automatic fan stop remains under [NVIDIA control](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html). Motherboard fans normally use 40%, or 42% for the protected X870 startup CPU fan. [Calibration](#calibrate-cpu-and-case-fans) can unlock a lower minimum. A group uses its highest required minimum.
 
 The editor shows the emergency limit for connected fans. The independent worker checks **raw** temperatures before every write. At the limit the whole affected group immediately requests 100%. When temperatures fall more than 4°C below their limits, the usual wait and slowdown settings apply. CPU and GPU temperatures keep separate limits even in a shared group.
 

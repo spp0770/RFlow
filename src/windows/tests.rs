@@ -462,6 +462,29 @@ fn fan_editor_and_sensor_navigation() {
                 a.tick()
             }
             render(&mut a, "group-startup");
+            assert_eq!(a.hit([583., 710.]), Action::Calibrate);
+            a.action(Action::Calibrate);
+            render(&mut a, "calibrate-review");
+            assert_eq!(a.test_mask, 3);
+            a.action(Action::Include(2));
+            assert_eq!(a.test_mask, 3);
+            a.action(Action::Include(1));
+            assert_eq!(a.test_mask, 1);
+            {
+                let cpu = &mut a.link.as_mut().unwrap().targets[0];
+                cpu.sample.cal.stage = crate::worker::calibration::Stage::Done;
+                cpu.sample.cal.limit = Some(crate::worker::calibration::Limit {
+                    tested: 25,
+                    rpm: 515,
+                    reference: 850,
+                });
+            }
+            a.testing = true;
+            render(&mut a, "calibrate-results");
+            assert!(a.test_finished());
+            a.link.as_mut().unwrap().targets[0].sample.cal = Default::default();
+            a.action(Action::Cancel);
+            render(&mut a, "group-back");
             assert_eq!(a.hit([912., 40.]), Action::Disconnect);
             assert_eq!(a.hit([763., 52.]), Action::Updates);
             assert!(a.can_edit());

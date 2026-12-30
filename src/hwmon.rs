@@ -55,6 +55,17 @@ impl Output {
         if !(40..=100).contains(&percent) {
             return Err("Duty out of range".into());
         }
+        self.write_pwm(percent)
+    }
+    fn set_low(&mut self, percent: u32) -> Result<()> {
+        if self.last.is_none()
+            || !(u32::from(worker::calibration::LOWEST_TEST)..40).contains(&percent)
+        {
+            return Err("Invalid low-speed step".into());
+        }
+        self.write_pwm(percent)
+    }
+    fn write_pwm(&mut self, percent: u32) -> Result<()> {
         if !self.touched {
             // flock is advisory on Linux. Windows file-lock semantics differ in fixture tests.
             #[cfg(target_os = "linux")]
@@ -376,6 +387,28 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn role(&self, index: usize) -> Option<worker::calibration::Role> {
+        let f = self.fans.get(index)?;
+        if f.control.is_err() || !f.gpu_temp.is_empty() {
+            return None;
+        }
+        crate::identify::role(&f.name)
+    }
+    fn apply_low(&mut self, index: usize, duty: u32) -> Result<()> {
+        self.role(index).ok_or("Invalid calibration target")?;
+        let fan = &mut self.fans[index];
+        let rpm = value(fan.speed.as_mut().ok_or("Missing fan speed")?)?;
+        if !(150..worker::FAST_TACH).contains(&rpm) {
+            return Err("Unsafe fan speed".into());
+        }
+        let output = fan.control.as_mut().map_err(|e| e.clone())?;
+        output.check()?;
+        if duty < 40 {
+            output.set_low(duty)
+        } else {
+            output.set(duty)
+        }
+    }
     fn nvidia(&self, index: usize) -> Option<worker::Nvidia> {
         self.nvidia.get(index.checked_sub(self.fans.len())?)?.nvml()
     }

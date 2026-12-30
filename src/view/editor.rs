@@ -640,6 +640,12 @@ impl View<'_> {
             "One or more GPU readings are missing. Using the hottest available CPU or GPU reading."
         } else if handed_off {
             "GPU fan reported 0 RPM twice. NVIDIA now controls that card’s fans for this session."
+        } else if a.link.as_ref().is_some_and(|l| {
+            l.targets
+                .iter()
+                .any(|t| t.sample.cal.stage == crate::worker::calibration::Stage::Revoked)
+        }) {
+            "Fan speed changed. RFlow restored the original minimum. Check your fans before calibrating again."
         } else if !a.message.is_empty() {
             &a.message
         } else if sync {
@@ -730,6 +736,9 @@ impl View<'_> {
             }
         }
         if let Some(l) = &a.link {
+            if a.candidates() != 0 {
+                self.button([509., 690., 164., 43.], "Calibrate fans", Calibrate, DEEP);
+            }
             if l.armed && a.can_edit() && (a.dirty() || sync) {
                 if a.dirty() {
                     self.button([685., 690., 122., 43.], "Revert", Revert, EDGE);

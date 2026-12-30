@@ -452,9 +452,12 @@ impl Guard {
                         Plan::Cpu(_) => a.applied >= 42,
                         Plan::Fans(_) => {
                             l.automatic
-                                && l.targets
-                                    .iter()
-                                    .all(|t| t.waiting || t.sample.applied >= t.fan.minimum())
+                                && l.targets.iter().all(|t| {
+                                    t.waiting
+                                        || t.sample.applied >= t.minimum()
+                                            && t.sample.cal.stage
+                                                == crate::worker::calibration::Stage::Idle
+                                })
                         }
                     }
             })
@@ -489,13 +492,15 @@ impl Guard {
         if let Some(time) = self.armed {
             if !link.armed
                 || link.targets.iter().any(|t| {
-                    !t.waiting && !t.sample.driver_auto && t.sample.applied < t.fan.minimum()
+                    !t.waiting && !t.sample.driver_auto && !t.verified_duty(t.fan.minimum())
                 })
             {
                 return Err("Lost fan control. Restoring automatic mode.".into());
             }
             if let Some(s) = cpu {
-                if s.applied < 42 || !(400..=2310).contains(&s.rpm) {
+                if !link.targets[plan.paired_cpu().unwrap()].verified_duty(42)
+                    || !(400..=2310).contains(&s.rpm)
+                {
                     return Err("CPU_FAN speed or duty check failed.".into());
                 }
                 if s.rpm >= 1550 && s.applied >= 82 {

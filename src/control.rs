@@ -26,6 +26,7 @@ struct Frame {
 type Edits = [Option<Curve>; MAX_FANS];
 #[derive(Default)]
 struct Exchange {
+    calibrate: u8,
     frame: Option<Frame>,
     edits: Option<Edits>,
 }
@@ -134,6 +135,11 @@ impl Session {
     pub fn ended(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
+    pub fn calibrate(&self, mask: u8) {
+        if let Ok(mut slot) = self.latest.lock() {
+            slot.calibrate = mask;
+        }
+    }
     pub fn poll(&self, link: &mut Link, groups: &mut Groups, ctl: &mut Controller) -> Result<bool> {
         let Some(frame) = self.latest.lock().map_err(|_| FAILED)?.frame.take() else {
             return if self.ended() {
@@ -219,10 +225,11 @@ impl Drive {
             }
             // The guard continues checking the original authority above.
             // Overlay transient edits only after it accepts this sample.
-            if let Ok(mut slot) = latest.try_lock()
-                && let Some(edits) = slot.edits.take()
-            {
-                live = edits;
+            if let Ok(mut slot) = latest.try_lock() {
+                self.link.calibrate = slot.calibrate;
+                if let Some(edits) = slot.edits.take() {
+                    live = edits;
+                }
             }
             if self.link.grouped() {
                 self.groups.tick_live(&mut self.link, dt, &live)?;
@@ -235,9 +242,13 @@ impl Drive {
                     .ctl
                     .tick_with_margin(&curve, sample.raw, dt, sample.margin())?;
                 #[cfg(windows)]
-                let minimum = if self.guard.is_some() { 42. } else { 40. };
+                let minimum = if self.guard.is_some() {
+                    42.
+                } else {
+                    f32::from(self.link.targets[0].minimum())
+                };
                 #[cfg(not(windows))]
-                let minimum = 40.;
+                let minimum = f32::from(self.link.targets[0].minimum());
                 self.link.request(reading.duty.max(minimum))?;
                 frame.readings[0] = reading;
             }
