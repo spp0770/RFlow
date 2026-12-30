@@ -25,7 +25,9 @@ impl Canvas {
     pub(super) fn masthead(&self, end: f32) {
         self.emblem([56., 37.], 56.);
         self.artwork(WORDMARK, 94., 19., 1.);
-        self.flow([319., 10., end - 319., 53.]);
+        if end >= 390. {
+            self.flow([319., 10., end - 319., 53.]);
+        }
     }
 
     pub(super) fn cut(&self, [x, y, w, h]: Box2, cut: f32, color: u32) {

@@ -15,7 +15,6 @@ header,.brand,.head,.shell,footer,a,button {display:flex;align-items:center;gap:
 header,footer,.head {justify-content:space-between}
 header {padding:24px 0;border-bottom:1px solid var(--line)}
 .brand {gap:6px}
-.brand .version {margin-left:8px}
 a {color:var(--mint);text-decoration:none;font-size:14px;font-weight:550;gap:7px}
 a:hover {text-decoration:underline}
 :focus-visible {outline:3px solid #aba8ff;outline-offset:4px}
@@ -66,7 +65,7 @@ footer p {max-width:655px}
 </svg>
 <main>
 <header>
-<div class="brand"><img width="35" height="35" src="rflow.svg" alt=""><img width="120" height="23" src="wordmark.svg" alt="RFlow"><span class="version">v0.8.0 preview</span></div>
+<div class="brand"><img width="35" height="35" src="rflow.svg" alt=""><img width="120" height="23" src="wordmark.svg" alt="RFlow"></div>
 <a href="https://github.com/spp0770/RFlow">GitHub ↗</a>
 </header>
 <div class="intro">
@@ -77,11 +76,18 @@ footer p {max-width:655px}
 <p>Set a fan curve, smooth out sudden bursts of noise and check live fan speeds and temperatures. RFlow starts in read-only mode.</p>
 </div>
 <section>
+<div class="head"><h2>Newest preview</h2>
+<a class="download" href="https://github.com/spp0770/RFlow/releases">Open GitHub Releases ↗</a></div>
+<p>Expand <strong>Assets</strong> under the newest preview and choose the file for your computer.</p>
+<p><strong>Windows x64</strong> · Download the file ending in <code>windows-x64.zip</code>. Right-click it, choose <strong>Extract All</strong>, then open <strong>RFlow.exe</strong> in the extracted folder.</p>
+<p><strong>Linux</strong> · Download the file ending in <code>linux-x64.tar.gz</code> or <code>linux-arm64.tar.gz</code>. Extract it and run <code>./rflow</code> inside the RFlow folder. Requires <a href="https://github.com/spp0770/RFlow#linux">SDL2 and Cairo</a>.</p>
+</section>
+<section>
 <div class="head"><h2><svg width="24" height="24" viewBox="0 0 24 24" fill="#aba8ff" aria-hidden="true"><path d="M1 3.8 10.1 2.5V11H1zm10.6-1.5L23 .7V11H11.6zM1 12.5h9.1v8.7L1 20zm10.6 0H23v10.8l-11.4-1.7z"/></svg>Windows x64</h2>
-<a class="download" href="https://github.com/spp0770/RFlow/releases/download/v0.8.0/RFlow-v0.8.0-windows-x64.zip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download RFlow (.zip)</a></div>
-<p>Right-click the ZIP, choose <strong>Extract All</strong>, then open <strong>RFlow.exe</strong> in the extracted folder.</p>
+<a href="https://github.com/spp0770/RFlow/releases/download/v0.8.0/RFlow-v0.8.0-windows-x64.zip">Older v0.8.0 ZIP ↓</a></div>
+<p>The ZIP here and the PowerShell installer provide <strong>v0.8.0</strong>. This release requires a manual upgrade before you can update from inside RFlow.</p>
 <details>
-<summary>Install with PowerShell for a Start menu shortcut</summary>
+<summary>Install v0.8.0 with PowerShell for a Start menu shortcut</summary>
 <p>Paste this command into PowerShell, then open RFlow from Start. <a href="https://github.com/spp0770/RFlow/blob/main/docs/install.ps1">Read the script ↗</a></p>
 <div class="shell"><code id="win">Invoke-RestMethod https://spp0770.github.io/RFlow/<wbr>install.ps1 | Invoke-Expression</code>
 <button data-for="win" aria-label="Copy PowerShell command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
@@ -90,6 +96,7 @@ footer p {max-width:655px}
 <section id="apt">
 <div class="head"><h2><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffbf86" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7v10l10 5 10-5V7L12 2Zm0 10 10-5M2 7l10 5v10M7 4.5l10 5v4"/></svg>Debian &amp; Ubuntu <span class="version">APT</span></h2>
 <a href="https://github.com/spp0770/RFlow#debian-and-ubuntu">Setup details ↗</a></div>
+<p>The signed repository and standalone packages currently provide <strong>v0.8.0</strong>.</p>
 <p><strong>First time only</strong> · <a href="apt/setup/v1/rflow-repo.deb" download>Download rflow-repo.deb ↓</a> to add RFlow’s signed repository. Open a terminal in the download folder and run this command.</p>
 <div class="shell"><code id="setup">sudo apt install ./rflow-repo.deb &amp;&amp; sudo apt update</code>
 <button data-for="setup" aria-label="Copy APT setup command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
@@ -101,7 +108,7 @@ footer p {max-width:655px}
 <section>
 <div class="head"><h2><svg width="25" height="25" fill="none" stroke="#97efbc" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="3" width="21" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h6"/></svg>Linux without APT <span class="version">x64 &amp; ARM64</span></h2>
 <a href="https://github.com/spp0770/RFlow/blob/main/docs/install.sh">Read script ↗</a></div>
-<p>Use your desktop account, then open RFlow from Applications. Requires SDL2 and Cairo.</p>
+<p>This script installs <strong>v0.8.0</strong>. Use your desktop account, then open RFlow from Applications. Requires SDL2 and Cairo.</p>
 <div class="shell"><code id="linux">curl -fsSL https://spp0770.github.io/RFlow/<wbr>install.sh | sh</code>
 <button data-for="linux" aria-label="Copy Linux command"><svg width="17" height="17" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
 </section>

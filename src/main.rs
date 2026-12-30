@@ -6,6 +6,7 @@ mod groups;
 mod guide;
 mod hub;
 mod identify;
+mod layout;
 mod link;
 mod live;
 mod profile;

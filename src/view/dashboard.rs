@@ -1,7 +1,7 @@
 //! Read-only hardware list. Only the fan editor can connect to a controller.
 use super::*;
 use crate::{
-    hub::{LIVE_ROWS, sensors::GROUPS},
+    hub::{SensorGrid, sensors::GROUPS},
     units::Unit,
 };
 
@@ -9,17 +9,21 @@ impl View<'_> {
     pub(super) fn sensors(&mut self) {
         let (a, c) = (self.a, self.c);
         let h = &a.hub;
+        let grid = &h.grid;
+        let right = a.layout.width - 32.;
         let l = &h.live;
         let stale = l.stale();
         let access = l.gpu_only && !crate::link::legacy();
-        let width = if access { 690. } else { 860. };
+        let width = right - if access { 318. } else { 148. };
         let title = if a.machine.cpu.is_empty() {
             "This computer"
         } else {
             a.machine.cpu.as_str()
         };
         c.head([30., 132., width, 28.], title, 18., FG, LEFT);
-        let info = if access {
+        let info = if access && width < 440. {
+            "Limited readings. Check sensor access."
+        } else if access {
             "Limited readings. Allow sensor access to check for more."
         } else if l.gpu_only {
             "Limited readings. Open the native app for sensor access."
@@ -43,7 +47,7 @@ impl View<'_> {
         #[cfg(windows)]
         if access {
             self.button(
-                [741., 139., 152., 37.],
+                [right - 267., 139., 152., 37.],
                 "Sensor access",
                 if a.guide_available() {
                     Access(crate::access::Request::Show)
@@ -54,7 +58,7 @@ impl View<'_> {
             );
         }
         self.button(
-            [905., 139., 103., 37.],
+            [right - 103., 139., 103., 37.],
             "Rescan",
             if !a.guide_available() {
                 Nothing
@@ -65,12 +69,14 @@ impl View<'_> {
         );
         if h.sensors.groups.iter().all(Vec::is_empty) {
             let loading = !l.status.is_empty() && l.error.is_empty();
-            let target = [357., 278., 326., 175.];
+            let center = a.layout.width / 2.;
+            let top = (grid.footer + grid.origin(0)[1] - 273.) / 2.;
+            let target = [center - 163., top, 326., 175.];
             c.mesh(target, LINE);
             c.frame(target, DIM);
-            c.emblem([520., 365.], 130.);
+            c.emblem([center, top + 87.5], 130.);
             c.head(
-                [65., 477., 910., 42.],
+                [32., top + 199., right - 32., 42.],
                 if loading {
                     "LOOKING FOR SENSORS…"
                 } else {
@@ -87,47 +93,57 @@ impl View<'_> {
             } else {
                 "Check your sensor drivers and permissions, then choose Rescan."
             };
-            c.text([60., 519., 920., 32.], hint, 16., DIM, false, CENTER);
+            c.text(
+                [32., top + 241., right - 32., 32.],
+                hint,
+                16.,
+                DIM,
+                false,
+                CENTER,
+            );
             self.notice();
             return;
         }
 
         for (k, (unit, title)) in GROUPS.into_iter().enumerate() {
             let fans = unit == Unit::Rpm;
-            let x = 32. + 500. * k as f32;
+            let [x, top] = grid.origin(k);
+            let w = grid.width;
+            let first = top + SensorGrid::HEADER;
             let col = if fans { MINT } else { GOLD };
             let tint = if fans { DEEP } else { 0x20ffbe80 };
             let channels = &h.sensors.groups[k];
             let mut heading = format!("{title}  /  {:02}", channels.len());
             heading.make_ascii_uppercase();
-            c.kicker([x, 196., 325., 32.], &heading, col);
-            let pages = channels.len().div_ceil(LIVE_ROWS);
-            let page = h.pages[k].min(pages.saturating_sub(1));
+            c.kicker([x, top, w - 151., 32.], &heading, col);
+            let pages = channels.len().div_ceil(grid.rows);
+            let page = h.pages[k];
             self.pager(
-                x + 340.,
-                196.,
+                x + w - 136.,
+                top,
                 page,
                 pages,
                 Nav::LivePage(k, page.saturating_sub(1)),
                 Nav::LivePage(k, page + 1),
             );
-            c.rect([x, 233., 476., 1.], 0., LIT);
+            c.rect([x, top + 37., w, 1.], 0., LIT);
             if channels.is_empty() {
                 let text = if fans {
                     "No fan speeds available"
                 } else {
                     "No temperatures available"
                 };
-                c.frame([x, 243., 476., 414.], LINE);
-                c.text([x, 428., 476., 44.], text, 16., DIM, false, CENTER);
+                let area = [x, first, w, grid.rows as f32 * SensorGrid::ROW - 6.];
+                c.frame(area, LINE);
+                c.text(area, text, 16., DIM, false, CENTER);
             }
             for (j, &i) in channels
                 .iter()
-                .skip(page * LIVE_ROWS)
-                .take(LIVE_ROWS)
+                .skip(page * grid.rows)
+                .take(grid.rows)
                 .enumerate()
             {
-                let y = 243. + j as f32 * 42.;
+                let y = first + j as f32 * SensorGrid::ROW;
                 let value = l
                     .values
                     .get(i)
@@ -137,8 +153,9 @@ impl View<'_> {
                     .map_or(f32::NAN, |n| n as f32);
                 let idle = !value.is_finite() || (fans && value == 0.);
                 let ink = if idle { FAINT } else { col };
-                c.cut([x, y, 336., 36.], 9., if idle { PANEL } else { EDGE });
-                let reading = [x + 342., y, 134., 36.];
+                let name_width = w - 140.;
+                c.cut([x, y, name_width, 36.], 9., if idle { PANEL } else { EDGE });
+                let reading = [x + w - 134., y, 134., 36.];
                 c.tab(reading, if idle { PANEL } else { tint });
                 if fans {
                     c.rotor([x + 20., y + 18.], 9., ink);
@@ -158,7 +175,7 @@ impl View<'_> {
                 let checking = fans && !stale && l.risks.waiting(&l.names[i]);
                 if pump || checking {
                     c.text(
-                        [x + 209., y, 114., 36.],
+                        [x + name_width - 127., y, 114., 36.],
                         if pump {
                             "Possible pump"
                         } else {
@@ -171,7 +188,12 @@ impl View<'_> {
                     );
                 }
                 c.text(
-                    [x + 36., y, if pump || checking { 171. } else { 286. }, 36.],
+                    [
+                        x + 36.,
+                        y,
+                        name_width - if pump || checking { 165. } else { 50. },
+                        36.,
+                    ],
                     &h.sensors.labels[i],
                     15.,
                     if idle { DIM } else { FG },
@@ -205,9 +227,17 @@ impl View<'_> {
                 FAINT,
             )
         };
-        self.c.rect([32., 683., 976., 2.], 0., DIM);
-        self.c.rect([32., 708., 8., 8.], 0., col);
-        self.c
-            .text([48., 694., 960., 36.], note, 14., col, false, LEFT);
+        let top = a.hub.grid.footer;
+        let width = a.layout.width - 64.;
+        self.c.rect([32., top, width, 2.], 0., DIM);
+        self.c.rect([32., top + 25., 8., 8.], 0., col);
+        self.c.text(
+            [48., top + 11., width - 16., 36.],
+            note,
+            14.,
+            col,
+            false,
+            LEFT,
+        );
     }
 }

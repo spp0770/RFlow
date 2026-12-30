@@ -2,23 +2,27 @@
 
 RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. Use **Fan curve** to set how a fan responds to temperature. Open **Sensors** to see live fan speeds and temperatures. RFlow starts read-only on a normal launch.
 
-[Install RFlow](https://spp0770.github.io/RFlow/) · [Download the preview builds](https://github.com/spp0770/RFlow/releases) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
+[**Download the newest preview**](https://github.com/spp0770/RFlow/releases) · [Installation guide](https://spp0770.github.io/RFlow/) · [Report a compatibility issue](https://github.com/spp0770/RFlow/issues)
 
 ## Get RFlow
 
-This guide covers v0.12.2. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.13.0. Open [GitHub Releases](https://github.com/spp0770/RFlow/releases) and expand **Assets** under the newest preview. The APT packages and one-command installers still provide **v0.8.0**, which requires a manual upgrade.
 
 ### Windows x64
 
-[**Download RFlow for Windows (.zip)**](https://github.com/spp0770/RFlow/releases/download/v0.8.0/RFlow-v0.8.0-windows-x64.zip)
+On [GitHub Releases](https://github.com/spp0770/RFlow/releases), download the file ending in `windows-x64.zip`. Right-click the ZIP, choose **Extract All**, then open **RFlow.exe** in the extracted folder. The first launch walks you through sensor access.
 
-Right-click the downloaded ZIP, choose **Extract All**, then open **RFlow.exe** in the extracted folder. The first launch walks you through sensor access.
+If you need the older **v0.8.0** build, use its [ZIP](https://github.com/spp0770/RFlow/releases/download/v0.8.0/RFlow-v0.8.0-windows-x64.zip) or [PowerShell installer](#install-with-one-command).
 
-Want a Start menu shortcut? Use the [PowerShell installer](#install-with-one-command) instead.
+### Linux x64 and ARM64
+
+On [GitHub Releases](https://github.com/spp0770/RFlow/releases), download the file ending in `linux-x64.tar.gz` or `linux-arm64.tar.gz` for your computer. Extract it to a folder you own, then run `./rflow` inside the extracted **RFlow** folder. The desktop app needs [SDL2 and Cairo](#linux).
 
 ### Debian and Ubuntu
 
-RFlow provides its own signed APT repository. **Once per computer**, [download rflow-repo.deb](https://spp0770.github.io/RFlow/apt/setup/v1/rflow-repo.deb) and open a terminal in the folder containing it. This adds the package source, a key scoped to that source and an APT preference allowing only `rflow` and `rflow-repo` from the host. See [package verification](packaging/README.md) for the setup file checksum and key fingerprint.
+The signed APT repository currently provides **v0.8.0**. For newer builds, use the [portable Linux download](#linux-x64-and-arm64).
+
+**Once per computer**, [download rflow-repo.deb](https://spp0770.github.io/RFlow/apt/setup/v1/rflow-repo.deb) and open a terminal in the folder containing it. This adds the package source, a key scoped to that source and an APT preference allowing only `rflow` and `rflow-repo` from the host. See [package verification](packaging/README.md) for the setup file checksum and key fingerprint.
 
 ```sh
 sudo apt install ./rflow-repo.deb && sudo apt update
@@ -41,7 +45,7 @@ Choose one installation method. A previous per-user Linux installation in `~/.lo
 
 ## Install with one command
 
-Use a regular terminal. These commands run RFlow’s published installer for the current user. Review the [PowerShell script](docs/install.ps1) or [Linux script](docs/install.sh) before running it. Both check the release archive and executable against pinned SHA-256 values.
+These commands install **v0.8.0** for the current user. For the newest preview, [download a release archive](#get-rflow). Use a regular terminal and review the [PowerShell script](docs/install.ps1) or [Linux script](docs/install.sh) before running it. Both check the release archive and executable against pinned SHA-256 values.
 
 **Windows x64** · Paste into PowerShell, then open **RFlow** from Start.
 
@@ -55,7 +59,7 @@ Invoke-RestMethod https://spp0770.github.io/RFlow/install.ps1 | Invoke-Expressio
 curl -fsSL https://spp0770.github.io/RFlow/install.sh | sh
 ```
 
-Run the same command again to install the version offered on the [install page](https://spp0770.github.io/RFlow/). The installers use versioned folders under `%LOCALAPPDATA%\Programs\RFlow` or `$XDG_DATA_HOME/rflow` (default `~/.local/share/rflow`). They leave profiles, drivers and sign-in settings alone. If RFlow already starts with Windows, open it from the notification area.
+The installers use versioned folders under `%LOCALAPPDATA%\Programs\RFlow` or `$XDG_DATA_HOME/rflow` (default `~/.local/share/rflow`). They leave profiles, drivers and sign-in settings alone. If RFlow already starts with Windows, open it from the notification area.
 
 ## Start here
 
@@ -75,6 +79,8 @@ Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow 
 Setup opens on first launch. Once you finish or skip it, updates keep that choice. Closing RFlow midway through the first setup leaves it pending. RFlow stores completion and cooling answers in `guide.json` and preferences in `guide-choices.json` beside `profiles.json`. It can read earlier setup preferences. Reopening setup always requires a fresh review to enable control. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
 
 ## Fan curve
+
+Drag any window edge or corner to resize RFlow. You can also maximize it or snap it beside another app. A [wide window](docs/wide.png) gives the graph more room. In a [tall window](docs/tall.png), the controls move below the graph. Both examples use simulated readings.
 
 **Fan curve** opens by default. You can edit and save a profile before connecting a fan. The top menu highlights the current screen in mint. The status at the upper right shows whether RFlow is monitoring, previewing a curve or controlling fans.
 
@@ -114,13 +120,15 @@ The test steps through 50, 40, 37, 34, 31, 28 and 25% only while the readings al
 
 Open **Sensors** for two live lists. **Fans** shows speeds in revolutions per minute (RPM), with spinning fans listed first at the initial scan. **Temperatures** shows readings in °C. Use the page arrows to browse either list.
 
+The lists stack in a tall window. As the number of rows changes, RFlow keeps the first reading from each selected page in view.
+
 A dash means the reading is unavailable. Zero RPM can mean a stopped fan, a disabled speed sensor or an unused connector. A [possible pump](#passive-pump-detection) label is an estimate. To refresh the list, disconnect any selected fan in **Fan curve** and choose **Sensors → Rescan**.
 
 ![RFlow Sensors showing live fan speeds and temperatures](docs/rflow.png)
 
 ## Check for updates
 
-Choose **Check for updates** at the top right of either tab. This checks GitHub for newer releases including previews while monitoring and control continue. Save or revert any edits first. If an update is available, the dialog explains what will pause. **No** closes it. **Yes, update** downloads the archive, verifies its SHA-256 digest and replaces the app. Older versions label this button **Update now**. Versions through 0.8.2 need one manual upgrade.
+Choose **Check for updates** (**Updates** in a narrow window) at the top right of either tab. This checks GitHub for newer releases including previews while monitoring and control continue. Save or revert any edits first. If an update is available, the dialog explains what will pause. **No** closes it. **Yes, update** downloads the archive, verifies its SHA-256 digest and replaces the app. Older versions label this button **Update now**. Versions through 0.8.2 need one [manual upgrade](#get-rflow).
 
 RFlow returns fans to automatic cooling before restarting itself. You can stay signed in to Windows. Manual sessions reopen in monitoring mode. Choose **Enable Control** again when ready. If you quit during the download, RFlow finishes installing and stays closed. If the restart fails, use **Retry restart** or reopen the app. RFlow keeps the previous executable alongside the new one.
 
@@ -129,6 +137,8 @@ RFlow returns fans to automatic cooling before restarting itself. You can stay s
 When the sign-in controller performs the update, it releases all selected fans before restarting. The new copy repeats the checks below before resuming the approved curves. A separate dashboard never starts fan control on its own. Elevated portable copies without a protected startup image reopen through the Windows desktop and may need sensor access again.
 
 After a manual Windows upgrade, open the new **RFlow.exe** and choose **Check for updates**. If Windows still starts an older copy, **Yes, update** can use the current signed app to bring it up to date. You can leave the existing session running.
+
+If you turned off **Windows startup** while running the sign-in copy, that session can keep controlling your fans. To update, open **RFlow.exe** from your extracted folder and choose **Check for updates** there. If you no longer have that folder, [download the newest Windows ZIP](#get-rflow). Startup stays off.
 
 - **Windows** also checks RFlow’s release signature and version. If you enabled fan control at sign-in, RFlow updates the protected copy too. Windows may ask for administrator permission. The same task and approved curves run at your next sign-in. Monitor-only startup follows the updated app. The button updates the executable, leaving WinGet’s package registration alone.
 - **Linux** can update a portable copy you own using `curl`, `sha256sum`, `tar` and `gzip`. For an APT or system installation, use your software manager.

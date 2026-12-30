@@ -7,22 +7,10 @@ use crate::{
 use rflow::{CHANNELS, Controller, Curve, LIMITS, Profiles, Reading};
 use std::time::Instant;
 
-pub const WIDTH: f32 = 1040.;
-pub const HEIGHT: f32 = 754.;
+pub use crate::layout::{HEIGHT, Layout, WIDTH};
 // Dashboard, live sensors and read-only previews. Once verified, the
 // controller has its own deadline and never waits on the UI.
 pub const REFRESH_MS: u32 = 1000;
-pub const PLOT: Box2 = [99., 294., 533., 249.];
-pub const SLIDER_X: f32 = 710.;
-pub const SLIDER_W: f32 = 266.;
-
-pub fn xy(t: f32, duty: f32, minimum: u8) -> Pos {
-    let [x, y, w, h] = PLOT;
-    [
-        x + (t - 30.) / 70. * w,
-        y + (100. - duty) / f32::from(100 - minimum) * h,
-    ]
-}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -146,6 +134,7 @@ pub struct App {
     stream_status: (bool, bool, bool),
     pub hover: Action,
     pub zones: Vec<(Box2, Action)>,
+    pub layout: Layout,
     last: Instant,
 }
 
@@ -191,6 +180,7 @@ impl App {
             stream_status: (false, false, false),
             hover: Action::Nothing,
             zones: Vec::new(),
+            layout: Layout::default(),
             last: Instant::now(),
         }
     }
@@ -463,6 +453,35 @@ impl App {
                         )
                 })
             })
+    }
+    pub fn reset_pointer(&mut self) {
+        self.drag = Action::Nothing;
+        self.hover = Action::Nothing;
+    }
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let next = Layout::new(w, h);
+        if self.layout != next {
+            self.layout = next;
+            self.reset_pointer();
+            self.zones.clear();
+        }
+    }
+    pub fn press(&mut self, p: Pos) -> Action {
+        let act = self.hit(p);
+        self.action(act);
+        if matches!(act, Action::Slider(_)) {
+            self.drag_to(p);
+        }
+        act
+    }
+    pub fn motion(&mut self, p: Pos) -> bool {
+        let previous = self.hover;
+        self.hover = self.hit(p);
+        self.drag_to(p);
+        previous != self.hover || self.drag != Action::Nothing
     }
     pub fn hit(&self, p: Pos) -> Action {
         self.zones
@@ -1223,22 +1242,24 @@ impl App {
         self.smoothing = matches!(self.selected, Slider(_));
     }
     pub fn drag_to(&mut self, [x, y]: Pos) {
-        if !self.can_edit() || !self.editing() {
+        if !self.editable_target(self.drag) {
             return;
         }
         let drag = self.drag;
+        let layout = self.layout;
         let min = self.minimum();
         let curve = self.edit_curve();
         match drag {
             Action::Point(i) => {
-                let [left, top, w, h] = PLOT;
+                let [left, top, w, h] = layout.plot();
                 let t = (30. + 70. * (x - left) / w).round() as u8;
                 let d = (100. - f32::from(100 - min) * (y - top) / h).round() as u8;
                 curve.edit(i, t, d.max(min));
             }
             Action::Slider(i) => {
                 let (lo, hi) = LIMITS[i];
-                let v = ((x - SLIDER_X) / SLIDER_W).clamp(0., 1.);
+                let [left, _, width] = layout.slider(i);
+                let v = ((x - left) / width).clamp(0., 1.);
                 curve.response[i] = lo + ((hi - lo) as f32 * v).round() as u8;
             }
             _ => return,
@@ -1246,8 +1267,13 @@ impl App {
         self.message.clear();
         self.publish_curve();
     }
+    // edit_curve applies the current hardware floor, so even obtaining the
+    // mutable reference must be reserved for an actual user edit.
+    fn editable_target(&self, action: Action) -> bool {
+        matches!(action, Action::Point(_) | Action::Slider(_)) && self.editing() && self.can_edit()
+    }
     pub fn adjust(&mut self, dx: i8, dy: i8) {
-        if !self.can_edit() || !self.editing() {
+        if !self.editable_target(self.selected) {
             return;
         }
         let selected = self.selected;
@@ -1290,6 +1316,21 @@ mod tests {
     }
 
     #[test]
+    fn hovering_and_resizing_never_normalize_a_calibrated_curve() {
+        let mut a = App::new();
+        a.profiles.curves[0].points[0][1] = 30;
+        a.profiles.selected = 0;
+        let original = a.profiles;
+        assert_eq!(a.curve().points[0][1], 40);
+        a.zones.push(([10., 10., 20., 20.], Action::Point(1)));
+        assert!(a.motion([15., 15.]));
+        a.adjust(0, 1);
+        a.resize(532, 785);
+        assert_eq!(a.hover, Action::Nothing);
+        assert_eq!(a.profiles, original);
+    }
+
+    #[test]
     fn keyboard_reveals_sliders_and_toggling_clears_the_drag() {
         let mut a = App::new();
         a.hub.tab = crate::hub::Tab::Curves;
@@ -1302,7 +1343,7 @@ mod tests {
         a.action(Action::Smoothing(false));
         let profile = a.curve();
         a.adjust(1, 0);
-        a.drag_to([SLIDER_X, 0.]);
+        a.drag_to([a.layout.slider(0)[0], 0.]);
         assert_eq!(a.curve(), profile);
         assert_eq!(a.selected, Action::Nothing);
         assert!(!a.smoothing);
@@ -1652,7 +1693,7 @@ mod continuity_tests {
         a.action(Action::Focus(2));
         assert_eq!(a.minimum(), 30);
         a.action(Action::Point(0));
-        a.drag_to(xy(30., 30., a.minimum()));
+        a.drag_to(a.layout.xy(30., 30., a.minimum()));
         assert_eq!(a.curve().points[0][1], 30);
         a.adjust(0, -1);
         assert_eq!(a.curve().points[0][1], 30);
@@ -1718,12 +1759,18 @@ mod continuity_tests {
             assert!(a.active() && !a.updates.busy());
             a.action(Action::Preset(2));
             a.action(Action::Point(5));
-            a.drag_to(xy(90., 91., a.minimum()));
+            a.drag_to(a.layout.xy(90., 91., a.minimum()));
             assert_eq!(a.curve().points[5], [90, 91]);
             a.action(Action::Smoothing(true));
-            a.action(Action::Slider(3));
-            for i in 0..=500 {
-                a.drag_to([SLIDER_X + SLIDER_W * (i as f32 / 500.), 0.]);
+            for (w, h) in [(640, 960), (1600, 900), (1040, 754)] {
+                a.resize(w, h);
+                assert_eq!(a.drag, Action::Nothing);
+                assert!(a.active());
+                a.action(Action::Slider(3));
+                let [left, y, width] = a.layout.slider(3);
+                for i in 0..=500 {
+                    a.drag_to([left + width * (i as f32 / 500.), y]);
+                }
             }
             assert_eq!(a.curve().response[3], 10);
             assert!(a.update_blocker().is_some());

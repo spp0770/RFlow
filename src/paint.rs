@@ -46,13 +46,62 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn render(dc: HDC, width: i32, height: i32, scale: f32, draw: impl FnOnce(&Self)) {
+    pub fn render(
+        dc: HDC,
+        width: i32,
+        height: i32,
+        layout: crate::layout::Layout,
+        draw: impl FnOnce(&Self),
+    ) {
+        if dc.is_null() || width <= 0 || height <= 0 {
+            return;
+        }
         unsafe {
             let buffer = CreateCompatibleDC(dc);
-            let bitmap = CreateCompatibleBitmap(dc, width, height);
-            let prev = SelectObject(buffer, bitmap);
+            let bitmap = if buffer.is_null() {
+                null_mut()
+            } else {
+                CreateCompatibleBitmap(dc, width, height)
+            };
+            let prev = if bitmap.is_null() {
+                null_mut()
+            } else {
+                SelectObject(buffer, bitmap)
+            };
+            // If a large back buffer doesn't fit, draw into the paint DC.
+            let surface = if prev.is_null() { dc } else { buffer };
+            let mut graphics = null_mut();
+            GdipCreateFromHDC(surface, &mut graphics);
+            if !graphics.is_null() {
+                GdipTranslateWorldTransform(
+                    graphics,
+                    layout.origin[0],
+                    layout.origin[1],
+                    MatrixOrderPrepend,
+                );
+                GdipScaleWorldTransform(graphics, layout.scale, layout.scale, MatrixOrderPrepend);
+                Self::draw(graphics, draw);
+                GdipDeleteGraphics(graphics);
+                if !prev.is_null() {
+                    BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
+                }
+            }
+            if !prev.is_null() {
+                SelectObject(buffer, prev);
+            }
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !buffer.is_null() {
+                DeleteDC(buffer);
+            }
+        }
+    }
+
+    fn draw(graphics: *mut GpGraphics, draw: impl FnOnce(&Self)) {
+        unsafe {
             let mut c = Canvas {
-                g: null_mut(),
+                g: graphics,
                 format: null_mut(),
                 families: [null_mut(); 3],
                 fonts: RefCell::new(Vec::with_capacity(16)),
@@ -61,8 +110,6 @@ impl Canvas {
                 pen: null_mut(),
                 path: null_mut(),
             };
-            GdipCreateFromHDC(buffer, &mut c.g);
-            GdipScaleWorldTransform(c.g, scale, scale, MatrixOrderPrepend);
             GdipSetSmoothingMode(c.g, SmoothingModeAntiAlias);
             GdipSetTextRenderingHint(c.g, TextRenderingHintClearTypeGridFit);
             GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut c.format);
@@ -92,11 +139,19 @@ impl Canvas {
                 }
             }
             GdipDeleteStringFormat(c.format);
-            GdipDeleteGraphics(c.g);
-            BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
-            SelectObject(buffer, prev);
-            DeleteObject(bitmap);
-            DeleteDC(buffer);
+        }
+    }
+
+    pub fn placed(&self, [x, y]: Pos, scale: f32, draw: impl FnOnce()) {
+        unsafe {
+            let mut state = 0;
+            if GdipSaveGraphics(self.g, &mut state) != 0 {
+                return;
+            }
+            GdipTranslateWorldTransform(self.g, x, y, MatrixOrderPrepend);
+            GdipScaleWorldTransform(self.g, scale, scale, MatrixOrderPrepend);
+            draw();
+            GdipRestoreGraphics(self.g, state);
         }
     }
 

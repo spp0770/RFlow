@@ -10,7 +10,7 @@ impl View<'_> {
         let count = mask.count_ones();
         let height = 333. + count as f32 * 46.;
         let top = (HEIGHT - height) * 0.5;
-        let panel = [145., top, 750., height];
+        let panel = [145., top, CALIBRATION_WIDTH, height];
         self.panel(panel);
         self.zones.push((panel, Nothing));
         c.kicker([175., top + 17., 420., 22.], "LOW SPEED TEST", MINT);

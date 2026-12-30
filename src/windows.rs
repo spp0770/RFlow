@@ -1,5 +1,7 @@
 use crate::paint::{Canvas, Pos};
 #[cfg(test)]
+mod resize_tests;
+#[cfg(test)]
 mod tests;
 use crate::{app::*, link, view};
 use std::{
@@ -20,7 +22,6 @@ use windows_sys::{
 
 thread_local! {
     static APP:RefCell<App>=RefCell::new(App::new());
-    static SCALE:Cell<f32>=const {Cell::new(1.)};
     static TASKBAR:Cell<u32>=const {Cell::new(0)};
     static LAST_HOVER:Cell<Option<Instant>>=const {Cell::new(None)};
 }
@@ -162,7 +163,14 @@ fn show(hwnd: HWND) {
     });
     tray(hwnd, NIM_DELETE);
     unsafe {
-        ShowWindow(hwnd, SW_RESTORE);
+        ShowWindow(
+            hwnd,
+            if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         SetForegroundWindow(hwnd);
         SetTimer(hwnd, 1, REFRESH_MS, None);
         InvalidateRect(hwnd, null(), 0);
@@ -192,8 +200,44 @@ fn hover_tray(hwnd: HWND) {
 }
 
 fn pos(l: LPARAM) -> Pos {
-    let s = SCALE.get();
-    [l as i16 as f32 / s, (l >> 16) as i16 as f32 / s]
+    APP.with_borrow(|a| a.layout.pointer(l as i16 as f32, (l >> 16) as i16 as f32))
+}
+
+fn cancel_drag(hwnd: HWND) {
+    let dragging = APP.with_borrow_mut(|a| {
+        let dragging = a.drag != Action::Nothing;
+        a.reset_pointer();
+        dragging
+    });
+    unsafe {
+        if dragging && GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+    }
+}
+
+// Both the initial and minimum dimensions refer to the drawable client area.
+// Account for the native frame separately on the window's current monitor.
+fn window_size(work: RECT, dpi: u32, minimum: bool) -> (i32, i32) {
+    let mut frame = RECT::default();
+    unsafe {
+        AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+    }
+    let (fx, fy) = (frame.right - frame.left, frame.bottom - frame.top);
+    let w = (work.right - work.left - fx).max(1) as u32;
+    let h = (work.bottom - work.top - fy).max(1) as u32;
+    let dpi = dpi as f32 / 96.;
+    let (cw, ch) = if minimum {
+        crate::layout::minimum_size(w, h, dpi)
+    } else {
+        let margin = (16. * dpi) as u32;
+        crate::layout::initial_size(
+            w.saturating_sub(margin).max(1),
+            h.saturating_sub(margin).max(1),
+            dpi,
+        )
+    };
+    (cw as i32 + fx, ch as i32 + fy)
 }
 
 fn paint(hwnd: HWND, dc: HDC) {
@@ -202,8 +246,9 @@ fn paint(hwnd: HWND, dc: HDC) {
         GetClientRect(hwnd, &mut rect);
     }
     if rect.right > 0 && rect.bottom > 0 {
-        Canvas::render(dc, rect.right, rect.bottom, SCALE.get(), |c| {
-            APP.with_borrow_mut(|a| view::draw(a, c))
+        APP.with_borrow_mut(|a| {
+            a.resize(rect.right as u32, rect.bottom as u32);
+            Canvas::render(dc, rect.right, rect.bottom, a.layout, |c| view::draw(a, c));
         });
     }
 }
@@ -241,6 +286,46 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     4,
                 );
                 SetTimer(hwnd, 1, REFRESH_MS, None);
+            }
+            WM_GETMINMAXINFO => {
+                let mut monitor = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                    &mut monitor,
+                ) != 0
+                {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let (x, y) = window_size(
+                        monitor.rcWork,
+                        if dpi == 0 { GetDpiForSystem() } else { dpi },
+                        true,
+                    );
+                    (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
+                }
+            }
+            WM_DPICHANGED => {
+                let r = *(lp as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            WM_SIZE if wp != SIZE_MINIMIZED as usize => {
+                cancel_drag(hwnd);
+                APP.with_borrow_mut(|a| a.resize(lp as u16 as u32, (lp >> 16) as u16 as u32));
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_KILLFOCUS | WM_CANCELMODE => {
+                cancel_drag(hwnd);
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_ERASEBKGND => return 1,
             WM_PRINTCLIENT => paint(hwnd, wp as HDC),
@@ -289,14 +374,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_LBUTTONDOWN => {
                 let p = pos(lp);
-                let act = APP.with_borrow_mut(|a| {
-                    let act = a.hit(p);
-                    a.action(act);
-                    if matches!(act, Action::Slider(_)) {
-                        a.drag_to(p);
-                    }
-                    act
-                });
+                let act = APP.with_borrow_mut(|a| a.press(p));
                 if matches!(act, Action::Point(_) | Action::Slider(_)) {
                     SetCapture(hwnd);
                 }
@@ -307,21 +385,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 APP.with_borrow_mut(|a| a.drag = Action::Nothing);
-                if msg == WM_LBUTTONUP {
+                if msg == WM_LBUTTONUP && GetCapture() == hwnd {
                     ReleaseCapture();
                 }
             }
             WM_MOUSEMOVE => {
                 let p = pos(lp);
-                let (redraw, hand) = APP.with_borrow_mut(|a| {
-                    let prev = a.hover;
-                    a.hover = a.hit(p);
-                    a.drag_to(p);
-                    (
-                        prev != a.hover || a.drag != Action::Nothing,
-                        a.hover != Action::Nothing,
-                    )
-                });
+                let (redraw, hand) =
+                    APP.with_borrow_mut(|a| (a.motion(p), a.hover != Action::Nothing));
                 SetCursor(LoadCursorW(
                     null_mut(),
                     if hand { IDC_HAND } else { IDC_ARROW },
@@ -391,6 +462,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_SYSCOMMAND if wp as u32 & 0xfff0 == SC_MINIMIZE => {
                 if tray(hwnd, NIM_ADD) {
+                    cancel_drag(hwnd);
                     ShowWindow(hwnd, SW_HIDE);
                     APP.with_borrow_mut(|a| {
                         a.updates.hidden = true;
@@ -483,7 +555,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 
 pub fn run(setup: Option<crate::access::Origin>) {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut token = 0;
         let input = GdiplusStartupInput {
             GdiplusVersion: 1,
@@ -507,28 +579,15 @@ pub fn run(setup: Option<crate::access::Origin>) {
             ..Default::default()
         };
         RegisterClassExW(&wc);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
         let (w, h) = (work.right - work.left, work.bottom - work.top);
-        let dpi = GetDpiForSystem() as f32 / 96.;
-        let scale = dpi
-            .min((w as f32 - 36. * dpi) / WIDTH)
-            .min((h as f32 - 64. * dpi) / HEIGHT)
-            .max(0.6);
-        SCALE.set(scale);
-        let mut rect = RECT {
-            right: (WIDTH * scale).round() as i32,
-            bottom: (HEIGHT * scale).round() as i32,
-            ..Default::default()
-        };
-        AdjustWindowRect(&mut rect, style, 0);
-        let (cx, cy) = (rect.right - rect.left, rect.bottom - rect.top);
+        let (cx, cy) = window_size(work, GetDpiForSystem(), false);
         let hwnd = CreateWindowExW(
             0,
             class,
             w!("RFlow  ·  Dashboard"),
-            style,
+            WS_OVERLAPPEDWINDOW,
             work.left + (w - cx) / 2,
             work.top + (h - cy) / 2,
             cx,

@@ -74,8 +74,10 @@ fn fan_editor_and_sensor_navigation() {
         let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
         assert!(!data.is_null());
         let old = SelectObject(dc, bmp);
-        let render = |a: &mut App, title: &str| {
-            Canvas::render(dc, w, h, 1., |c| view::draw(a, c));
+        let draw = |a: &mut App, title: &str, info: &BITMAPINFO, data: *mut std::ffi::c_void| {
+            let (w, h) = (info.bmiHeader.biWidth, info.bmiHeader.biHeight);
+            a.resize(w as u32, h as u32);
+            Canvas::render(dc, w, h, a.layout, |c| view::draw(a, c));
             if output.is_some() {
                 GdiFlush();
                 let len = (w * h * 4) as u32;
@@ -91,17 +93,41 @@ fn fan_editor_and_sensor_navigation() {
                 std::fs::write(format!("target/test-{title}.bmp"), file).unwrap();
             }
         };
+        let render = |a: &mut App, title: &str| draw(a, title, &info, data);
+        let resized = |a: &mut App, title: &str, width: i32, height: i32| {
+            let mut size = info;
+            size.bmiHeader.biWidth = width;
+            size.bmiHeader.biHeight = height;
+            let mut bits = null_mut();
+            let surface = CreateDIBSection(dc, &size, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bits.is_null());
+            let previous = SelectObject(dc, surface);
+            draw(a, title, &size, bits);
+            SelectObject(dc, previous);
+            DeleteObject(surface);
+            for &([x, y, w, h], action) in &a.zones {
+                assert!(
+                    x >= -0.01
+                        && y >= -0.01
+                        && w > 0.
+                        && h > 0.
+                        && x + w <= a.layout.width + 0.01
+                        && y + h <= a.layout.height + 0.01,
+                    "{title} {action:?} outside window at {x},{y} {w}x{h}"
+                );
+            }
+        };
         // Optional isolated, off-screen render benchmark. No live sensors or fan writes.
         if std::env::var_os("RFLOW_PAINT_BENCH").is_some() {
             assert!(output.is_some());
             for tab in [Tab::Live, Tab::Curves] {
                 a.hub.tab = tab;
                 for _ in 0..10 {
-                    Canvas::render(dc, w, h, 1., |c| view::draw(&mut a, c));
+                    Canvas::render(dc, w, h, a.layout, |c| view::draw(&mut a, c));
                 }
                 let start = Instant::now();
                 for _ in 0..250 {
-                    Canvas::render(dc, w, h, 1., |c| view::draw(&mut a, c));
+                    Canvas::render(dc, w, h, a.layout, |c| view::draw(&mut a, c));
                 }
                 GdiFlush();
                 eprintln!(
@@ -126,6 +152,52 @@ fn fan_editor_and_sensor_navigation() {
                 .flat_map(|row| row[26..300].iter().copied())
                 .collect::<Vec<_>>()
         };
+        // Exercise integer client coordinates, including pillarboxing and the
+        // change from side-by-side to stacked settings, without live hardware.
+        for (width, height) in [
+            (480, 380),
+            (512, 960),
+            (800, 800),
+            (800, 801),
+            (1440, 810),
+            (2130, 510),
+            (510, 1440),
+        ] {
+            let mut test = App::new();
+            test.action(Action::Smoothing(true));
+            resized(
+                &mut test,
+                &format!("sliders-{width}-{height}"),
+                width,
+                height,
+            );
+            let l = test.layout;
+            let pixel = |[x, y]: Pos| {
+                l.pointer(
+                    (x * l.scale + l.origin[0]).round(),
+                    (y * l.scale + l.origin[1]).round(),
+                )
+            };
+            let [t, d] = test.curve().points[5].map(f32::from);
+            assert_eq!(
+                test.press(pixel(l.xy(t, d, test.minimum()))),
+                Action::Point(5)
+            );
+            test.motion(pixel(l.xy(85., 95., test.minimum())));
+            assert_eq!(test.curve().points[5], [85, 95]);
+            for (i, (lo, hi)) in rflow::LIMITS.into_iter().enumerate() {
+                let [x, y, w] = l.slider(i);
+                assert_eq!(test.press(pixel([x, y])), Action::Slider(i));
+                assert_eq!(test.curve().response[i], lo);
+                test.motion(pixel([x + w, y]));
+                assert_eq!(test.curve().response[i], hi);
+            }
+            test.resize(width as u32 + 10, height as u32);
+            assert_eq!(test.drag, Action::Nothing);
+            assert!(test.zones.is_empty());
+            assert!(!test.active());
+        }
+        resized(&mut a, "tall-home", 680, 1000);
         render(&mut a, "home");
         let brand = title_pixels();
         assert!(brand.iter().any(|&p| p & 0x00ffffff == 0x97efbc));
@@ -137,6 +209,8 @@ fn fan_editor_and_sensor_navigation() {
         assert_eq!(a.hit([272., 102.]), Action::Nothing);
         assert_eq!(a.hit([360., 102.]), Action::Go(Nav::Tab(Tab::Live)));
         a.action(a.hit([360., 102.]));
+        resized(&mut a, "tall-live", 680, 1000);
+        resized(&mut a, "wide-live", 1520, 780);
         render(&mut a, "live");
         assert!(
             title_pixels() == brand,
@@ -153,6 +227,7 @@ fn fan_editor_and_sensor_navigation() {
         assert_eq!(a.hit([963., 52.]), Action::Updates);
         a.action(a.hit([963., 52.]));
         assert!(a.modal == Modal::Updates && !a.updates.busy());
+        resized(&mut a, "tall-updates", 680, 1000);
         render(&mut a, "updates");
         assert_eq!(a.hit([697., 450.]), Action::CheckUpdates);
         assert_eq!(a.hit([369., 36.]), Action::Cancel);
@@ -334,7 +409,7 @@ fn fan_editor_and_sensor_navigation() {
             assert_eq!(a.selected, action);
             a.action(action);
         }
-        let [x, y] = crate::app::xy(87., 100., a.minimum());
+        let [x, y] = a.layout.xy(87., 100., a.minimum());
         assert_eq!(a.hit([x, y]), Action::Point(5));
         assert!(
             !a.zones
@@ -370,6 +445,8 @@ fn fan_editor_and_sensor_navigation() {
             ] {
                 a.setup_action(cmd, || mock.clone());
                 if cmd == Command::Pick(2) {
+                    resized(&mut a, "tall-setup-fans", 680, 1000);
+                    resized(&mut a, "wide-setup-fans", 1520, 780);
                     render(&mut a, "setup-fans");
                     assert_eq!(a.hit([106., 586.]), Action::Guide(Command::ToggleCase));
                     a.action(a.hit([106., 586.]));
@@ -387,6 +464,7 @@ fn fan_editor_and_sensor_navigation() {
                 std::thread::sleep(Duration::from_millis(20));
                 a.tick();
             }
+            resized(&mut a, "tall-setup-review", 680, 1000);
             render(&mut a, "setup-review");
             assert_eq!(a.hit([788., 694.]), Action::Nothing);
             assert_eq!(a.hit([188., 516.]), Action::Guide(Command::Verify));
@@ -450,6 +528,7 @@ fn fan_editor_and_sensor_navigation() {
             for n in [0, 2, 3, 4] {
                 a.action(Action::Fan(n));
             }
+            resized(&mut a, "tall-group-picker", 680, 1000);
             render(&mut a, "group-picker");
             assert_eq!(a.hit([707., 370.]), Action::Source(2, true));
             a.action(a.hit([707., 370.]));
@@ -480,6 +559,7 @@ fn fan_editor_and_sensor_navigation() {
             assert_eq!(a.rpm, 2850);
             a.action(Action::Confirm);
             assert!(a.modal == Modal::Arm);
+            resized(&mut a, "tall-group-confirm", 680, 1000);
             render(&mut a, "group-confirm");
             a.action(Action::Arm);
             while a
@@ -494,6 +574,8 @@ fn fan_editor_and_sensor_navigation() {
                 std::thread::sleep(Duration::from_millis(20));
                 a.tick()
             }
+            resized(&mut a, "tall-group-startup", 680, 1000);
+            resized(&mut a, "wide-group-startup", 1520, 780);
             render(&mut a, "group-startup");
             assert!(
                 title_pixels() == brand,
@@ -501,6 +583,7 @@ fn fan_editor_and_sensor_navigation() {
             );
             assert_eq!(a.hit([583., 710.]), Action::Calibrate);
             a.action(Action::Calibrate);
+            resized(&mut a, "tall-calibrate-review", 680, 1000);
             render(&mut a, "calibrate-review");
             assert_eq!(a.test_mask, 3);
             a.action(Action::Include(2));
@@ -528,6 +611,8 @@ fn fan_editor_and_sensor_navigation() {
             a.action(Action::Smoothing(true));
             a.action(Action::Slider(1));
             a.drag_to([860., 0.]);
+            resized(&mut a, "tall-group-live-edit", 680, 1000);
+            resized(&mut a, "wide-group-live-edit", 1520, 780);
             render(&mut a, "group-live-edit");
             assert_eq!(a.hit([897., 704.]), Action::Save);
             a.action(Action::Revert);
@@ -568,6 +653,7 @@ fn fan_editor_and_sensor_navigation() {
             render(&mut a, "after-picker");
             assert_eq!(a.hit([911., 205.]), Action::Smoothing(true));
             assert!(crate::startup::retry(&mut a, crate::worker::HEARTBEAT));
+            resized(&mut a, "tall-retry", 680, 1000);
             render(&mut a, "retry");
             assert_eq!(a.hit([903., 35.]), Action::Disconnect);
             assert_eq!(a.hit([899., 119.]), Action::Nothing);

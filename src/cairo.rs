@@ -19,6 +19,16 @@ enum Face {
 
 pub struct Canvas(pub Context);
 impl Canvas {
+    pub fn placed(&self, [x, y]: Pos, scale: f32, draw: impl FnOnce()) {
+        if self.0.save().is_err() {
+            return;
+        }
+        self.0.translate(f64::from(x), f64::from(y));
+        self.0.scale(f64::from(scale), f64::from(scale));
+        draw();
+        let _ = self.0.restore();
+    }
+
     fn color(&self, n: u32) {
         let part = |shift: u32| f64::from((n >> shift) & 255) / 255.;
         self.0.set_source_rgba(part(16), part(8), part(0), part(24));

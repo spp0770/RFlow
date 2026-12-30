@@ -9,6 +9,9 @@ use crate::{
 impl View<'_> {
     pub(super) fn sensor_access(&mut self, origin: Origin) {
         let (a, c) = (self.a, self.c);
+        let l = a.layout;
+        let column = l.guide_column();
+        let extra = l.guide_extra();
         let m = &a.machine;
         let s = &a.access;
         let live = &a.hub.live;
@@ -63,36 +66,16 @@ impl View<'_> {
         .into_iter()
         .enumerate()
         {
-            let y = 224. + i as f32 * 46.;
+            let h = 38. + extra * 0.2;
+            let y = 224. + i as f32 * (h + 8.);
             let color = if ok { MINT } else { GOLD };
-            c.cut([32., y, 222., 38.], 10., EDGE);
-            c.tab([262., y, 360., 38.], PANEL);
-            c.head([48., y, 190., 38.], label, 16., FG, LEFT);
-            c.rect([281., y + 15., 8., 8.], 0., color);
-            c.text([299., y, 308., 38.], value, 16., color, true, LEFT);
+            c.cut([32., y, 222., h], 10., EDGE);
+            c.tab([262., y, column - 230., h], PANEL);
+            c.head([48., y, 190., h], label, 16., FG, LEFT);
+            c.rect([281., y + h * 0.5 - 4., 8., 8.], 0., color);
+            c.text([299., y, column - 282., h], value, 16., color, true, LEFT);
         }
-        self.diagram("FAN SPEED  /  TEMPERATURE");
-        // A fan and a thermometer represent the two types of readings.
-        // No driver calls or sensor samples are needed to draw the symbol.
-        c.cut([684., 277., 188., 188.], 24., DIM);
-        c.cut([690., 283., 176., 176.], 21., EDGE);
-        for p in [[702., 295.], [702., 447.], [854., 447.]] {
-            c.dot(p, 5., DIM);
-        }
-        c.dot([778., 371.], 83., MINT);
-        c.rotor([778., 371.], 76., MINT);
-        for (r, color) in [(23., FG), (17., BG)] {
-            c.dot([930., 298.], r, color);
-            c.rect([930. - r, 298., 2. * r, 128.], 0., color);
-            c.dot([930., 431.], r + 12., color);
-        }
-        c.rect([923., 345., 14., 86.], 0., GOLD);
-        c.dot([930., 345.], 7., GOLD);
-        c.dot([930., 431.], 19., GOLD);
-        for i in 0..7 {
-            let w = if i % 2 == 0 { 20. } else { 11. };
-            c.rect([963., 297. + i as f32 * 15., w, 4.], 0., FG);
-        }
+        self.guide_illustration(559., |v| v.sensor_diagram());
 
         let (title, first, second) = if s.restart {
             (
@@ -143,21 +126,29 @@ impl View<'_> {
                 "RFlow only controls a fan after you connect it and confirm.",
             )
         };
-        c.head([30., 371., 597., 40.], &title.to_uppercase(), 20., FG, LEFT);
-        c.text([32., 417., 604., 28.], first, 16., DIM, false, LEFT);
-        c.text([32., 446., 604., 28.], second, 16., DIM, false, LEFT);
+        let y = 371. + 0.8 * extra;
+        c.head(
+            [30., y, column + 2., 40.],
+            &title.to_uppercase(),
+            20.,
+            FG,
+            LEFT,
+        );
+        c.text([32., y + 46., column, 28.], first, 16., DIM, false, LEFT);
+        c.text([32., y + 75., column, 28.], second, 16., DIM, false, LEFT);
 
         let cancelable = s.cancelable();
+        let button_y = 501. + extra;
         if cancelable {
             self.button(
-                [32., 501., 272., 46.],
+                [32., button_y, 272., 46.],
                 "Cancel download",
                 Access(Request::Cancel),
                 EDGE,
             );
         } else if let Some(cmd) = request {
             self.button(
-                [32., 501., 272., 46.],
+                [32., button_y, 272., 46.],
                 if installing {
                     "Install PawnIO"
                 } else {
@@ -173,7 +164,7 @@ impl View<'_> {
             32.
         };
         self.button(
-            [x, 501., 272., 46.],
+            [x, button_y, 272., 46.],
             "Check again",
             if busy {
                 Nothing
@@ -199,7 +190,14 @@ impl View<'_> {
             ("", DIM)
         };
         if !message.is_empty() {
-            c.text([32., 566., 976., 45.], message, 15., color, true, LEFT);
+            c.text(
+                [32., l.guide_note_y() + 16., l.width - 64., 45.],
+                message,
+                15.,
+                color,
+                true,
+                LEFT,
+            );
         }
         let hint = if busy {
             "Please wait for setup to finish."
@@ -208,7 +206,7 @@ impl View<'_> {
         } else {
             "Press Enter to continue."
         };
-        c.text([32., 671., 630., 46.], hint, 14., DIM, false, LEFT);
+        c.text(l.guide_hint(32., 630.), hint, 14., DIM, false, LEFT);
         let dest = match origin {
             Origin::Guide if limited => "Continue with limited access",
             Origin::Guide => "Continue",
@@ -216,10 +214,34 @@ impl View<'_> {
             Origin::Live => "Open Sensors",
         };
         self.button(
-            [699., 671., 309., 46.],
+            [l.width - 341., l.guide_buttons(), 309., 46.],
             dest,
             if busy { Nothing } else { Guide(Command::Next) },
             if request.is_some() { EDGE } else { MINT },
         );
+    }
+
+    fn sensor_diagram(&self) {
+        let c = self.c;
+        self.diagram("FAN SPEED  /  TEMPERATURE");
+        c.cut([684., 277., 188., 188.], 24., DIM);
+        c.cut([690., 283., 176., 176.], 21., EDGE);
+        for p in [[702., 295.], [702., 447.], [854., 447.]] {
+            c.dot(p, 5., DIM);
+        }
+        c.dot([778., 371.], 83., MINT);
+        c.rotor([778., 371.], 76., MINT);
+        for (r, color) in [(23., FG), (17., BG)] {
+            c.dot([930., 298.], r, color);
+            c.rect([930. - r, 298., 2. * r, 128.], 0., color);
+            c.dot([930., 431.], r + 12., color);
+        }
+        c.rect([923., 345., 14., 86.], 0., GOLD);
+        c.dot([930., 345.], 7., GOLD);
+        c.dot([930., 431.], 19., GOLD);
+        for i in 0..7 {
+            let w = if i % 2 == 0 { 20. } else { 11. };
+            c.rect([963., 297. + i as f32 * 15., w, 4.], 0., FG);
+        }
     }
 }
