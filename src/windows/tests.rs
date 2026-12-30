@@ -116,7 +116,20 @@ fn fan_editor_and_sensor_navigation() {
             GdiplusShutdown(token);
             return;
         }
+        let title_pixels = || {
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u32>(), (w * h) as usize);
+            pixels
+                .chunks_exact(w as usize)
+                .rev()
+                .take(72)
+                .flat_map(|row| row[26..300].iter().copied())
+                .collect::<Vec<_>>()
+        };
         render(&mut a, "home");
+        let brand = title_pixels();
+        assert!(brand.iter().any(|&p| p & 0x00ffffff == 0x97efbc));
+        assert!(brand.iter().any(|&p| p & 0x00ffffff == 0xf1f3fc));
         assert_eq!(
             a.hit([630., 102.]),
             Action::Guide(crate::guide::Command::Open)
@@ -125,6 +138,10 @@ fn fan_editor_and_sensor_navigation() {
         assert_eq!(a.hit([360., 102.]), Action::Go(Nav::Tab(Tab::Live)));
         a.action(a.hit([360., 102.]));
         render(&mut a, "live");
+        assert!(
+            title_pixels() == brand,
+            "Navigation changed the RFlow title"
+        );
         a.hub.live.risks.usb = Some(
             "NZXT Kraken X53–X73 on USB · Pump 2800 RPM · Motherboard fans are read-only.".into(),
         );
@@ -229,6 +246,10 @@ fn fan_editor_and_sensor_navigation() {
             assert!(a.modal == Modal::Guide);
             assert_eq!(a.guide.step, i);
             render(&mut a, &format!("guide{i}"));
+            assert!(
+                title_pixels() == brand,
+                "Guide step {i} changed the RFlow title"
+            );
             assert!(
                 a.zones
                     .iter()
@@ -474,6 +495,10 @@ fn fan_editor_and_sensor_navigation() {
                 a.tick()
             }
             render(&mut a, "group-startup");
+            assert!(
+                title_pixels() == brand,
+                "Active control changed the RFlow title"
+            );
             assert_eq!(a.hit([583., 710.]), Action::Calibrate);
             a.action(Action::Calibrate);
             render(&mut a, "calibrate-review");

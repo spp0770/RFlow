@@ -65,11 +65,10 @@ impl View<'_> {
         );
         if h.sensors.groups.iter().all(Vec::is_empty) {
             let loading = !l.status.is_empty() && l.error.is_empty();
-            let ink = if loading { MINT } else { FAINT };
             let target = [357., 278., 326., 175.];
             c.mesh(target, LINE);
             c.frame(target, DIM);
-            c.logo(520., 365., 59., ink);
+            c.emblem([520., 365.], 130.);
             c.head(
                 [65., 477., 910., 42.],
                 if loading {
@@ -142,7 +141,7 @@ impl View<'_> {
                 let reading = [x + 342., y, 134., 36.];
                 c.tab(reading, if idle { PANEL } else { tint });
                 if fans {
-                    c.logo(x + 20., y + 18., 8., ink);
+                    c.rotor([x + 20., y + 18.], 9., ink);
                 } else {
                     c.rect([x + 18., y + 10., 4., 12.], 2., ink);
                     c.dot([x + 20., y + 22.], 4., ink);

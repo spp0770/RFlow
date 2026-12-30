@@ -149,24 +149,12 @@ impl View<'_> {
     fn header(&mut self) {
         let (a, c) = (self.a, self.c);
         c.clear(BG);
-        c.kicker([32., 11., 230., 17.], "RFLOW", MINT);
-        c.pointer([32., 36.], 25., MINT);
-        c.head(
-            [53., 23., 307., 48.],
-            match a.hub.tab {
-                Tab::Curves => "FAN CURVE",
-                Tab::Live => "SENSORS",
-            },
-            34.,
-            FG,
-            LEFT,
-        );
         #[cfg(windows)]
         let retry = a.startup.retry_pending();
         #[cfg(not(windows))]
         let retry = false;
         let active = a.active();
-        c.flow([319., 10., if active || retry { 334. } else { 478. }, 53.]);
+        c.masthead(if active || retry { 653. } else { 797. });
         let (mode, ink) = if retry {
             ("PAUSED", GOLD)
         } else if active
@@ -659,7 +647,7 @@ impl View<'_> {
         let panel = [196., 237., 648., 270.];
         self.panel(panel);
         self.zones.push((panel, Nothing));
-        c.rotor([246., 284.], 19., MINT);
+        c.emblem([246., 284.], 42.);
         c.head([274., 262., 320., 43.], "RFLOW UPDATES", 23., FG, LEFT);
         c.text(
             [610., 262., 202., 43.],

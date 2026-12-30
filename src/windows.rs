@@ -85,8 +85,18 @@ pub fn machine() -> Machine {
     }
 }
 
-fn icon() -> HICON {
-    unsafe { LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1)) }
+fn icon(small: bool) -> HICON {
+    unsafe {
+        let size = GetSystemMetrics(if small { SM_CXSMICON } else { SM_CXICON });
+        LoadImageW(
+            GetModuleHandleW(null()),
+            std::ptr::without_provenance(1),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_SHARED,
+        )
+    }
 }
 
 fn tray(hwnd: HWND, action: u32) -> bool {
@@ -104,7 +114,7 @@ fn tray(hwnd: HWND, action: u32) -> bool {
         LAST_HOVER.set(None);
         data.uFlags |= NIF_ICON | NIF_MESSAGE;
         data.uCallbackMessage = TRAY;
-        data.hIcon = icon();
+        data.hIcon = icon(true);
     }
     let tip = APP.with_borrow(|a| {
         if a.startup.retry_pending() {
@@ -486,15 +496,17 @@ pub fn run(setup: Option<crate::access::Origin>) {
         let instance = GetModuleHandleW(null());
         let class = w!("RFlowStudio");
         TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
-        let wc = WNDCLASSW {
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             hInstance: instance,
             lpfnWndProc: Some(window),
             lpszClassName: class,
-            hIcon: icon(),
+            hIcon: icon(false),
+            hIconSm: icon(true),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
         };
-        RegisterClassW(&wc);
+        RegisterClassExW(&wc);
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);

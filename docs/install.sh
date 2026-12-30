@@ -27,6 +27,7 @@ install_rflow() (
     bin="$HOME/.local/bin"
     menu="$data/applications"
     launcher="$menu/rflow.desktop"
+    icons="$data/icons/hicolor/scalable/apps"
     if [ -L "$bin/rflow" ]; then
         case "$(readlink "$bin/rflow")" in "$base"/v*/rflow) ;; *) fail "Unrelated link at $bin/rflow." ;; esac
     elif [ -e "$bin/rflow" ]; then
@@ -39,6 +40,21 @@ install_rflow() (
     temp=$(mktemp -d "$base/.install.XXXXXXXX")
     trap 'rm -rf -- "$temp"' EXIT
     trap 'exit 1' INT TERM HUP
+
+    # This installer also works when piped into sh. CI compares the embedded
+    # desktop artwork against the SVG used to build the app.
+    cat > "$temp/rflow.svg" <<'RFLOW_ICON'
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <polygon fill="#101119" points="0,14 14,0 60,0 64,4 64,50 50,64 4,64 0,60"/>
+  <polygon fill="#f1f3fc" points="59.5,5.1 32.9,4.4 27.5,9.8 27.1,27.6 37,17.9 48.9,18.8"/>
+  <polygon fill="#97efbc" points="43.8,59.6 57.7,36.8 55.8,29.4 40.6,20.2 44,33.7 37.2,43.5"/>
+  <polygon fill="#54cfa7" points="4.5,18.7 17.2,42.1 24.6,44.1 40.2,35.6 26.8,31.8 21.7,21.1"/>
+  <polygon fill="#97efbc" points="39.7,27.5 38.1,30.8 34.4,31.2 32.2,28.1 33.8,24.7 37.5,24.4"/>
+</svg>
+RFLOW_ICON
+    if [ -L "$icons/rflow.svg" ] || { [ -e "$icons/rflow.svg" ] && ! cmp -s "$temp/rflow.svg" "$icons/rflow.svg"; }; then
+        fail "Existing icon at $icons/rflow.svg was left alone."
+    fi
 
     verify() {
         actual=$(sha256sum < "$1")
@@ -63,6 +79,8 @@ install_rflow() (
             fail "RFlow needs SDL2 and Cairo. On Debian/Ubuntu install libsdl2-2.0-0 and libcairo2, then rerun."
         fi
     fi
+    mkdir -p "$icons"
+    mv -Tn "$temp/rflow.svg" "$icons/rflow.svg"
     ln -sfnT "$folder/rflow" "$bin/rflow"
     # Desktop Entry quoting is separate from shell quoting.
     case "$bin" in *'
@@ -71,7 +89,7 @@ install_rflow() (
     {
         printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=RFlow' 'Terminal=false'
         printf 'Exec="%s"\n' "$escaped"
-        printf '%s\n' 'Icon=utilities-system-monitor' 'Categories=System;Monitor;' 'X-RFlow-Installer=true'
+        printf '%s\n' 'Icon=rflow' 'Categories=System;Monitor;' 'X-RFlow-Installer=true'
     } > "$temp/rflow.desktop"
     mv -Tf "$temp/rflow.desktop" "$launcher"
     printf 'RFlow %s installed. Open RFlow in the applications menu or run:\n' "$version"

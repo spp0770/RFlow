@@ -61,6 +61,7 @@ build_app() {
     mkdir -p "$root/DEBIAN" "$root/usr/share/applications" "$out/pool/$arch"
     tar -xzf "$tmp/release.tar.gz" -C "$root" RFlow/{rflow,LICENSE,THIRD-PARTY.txt}
     install -Dm755 "$root/RFlow/rflow" "$root/usr/bin/rflow"
+    install -Dm644 docs/rflow.svg "$root/usr/share/icons/hicolor/scalable/apps/rflow.svg"
     install -Dm644 "$root/RFlow/LICENSE" "$root/usr/share/doc/rflow/copyright"
     cat "$root/RFlow/THIRD-PARTY.txt" >> "$root/usr/share/doc/rflow/copyright"
     rm -r "$root/RFlow"
@@ -69,7 +70,7 @@ build_app() {
 Type=Application
 Name=RFlow
 Exec=/usr/bin/rflow
-Icon=utilities-system-monitor
+Icon=rflow
 Categories=System;Monitor;
 Terminal=false
 EOF

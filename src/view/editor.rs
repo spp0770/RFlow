@@ -7,7 +7,7 @@ impl View<'_> {
         #[cfg(windows)]
         if a.startup.retry_pending() {
             self.panel([176., 267., 688., 218.]);
-            c.logo(225., 318., 18., MINT);
+            c.emblem([225., 318.], 40.);
             c.text(
                 [260., 296., 557., 44.],
                 "Fan control paused",
@@ -78,7 +78,7 @@ impl View<'_> {
             }
             let x = if solo { 32. } else { 80. };
             c.cut([x, 140., 604. - x, 40.], 9., PANEL);
-            c.logo(x + 21., 160., 12., MINT);
+            c.rotor([x + 21., 160.], 12., MINT);
             c.text(
                 [x + 42., 140., 548. - x, 40.],
                 a.header(),

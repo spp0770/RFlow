@@ -2,7 +2,32 @@
 //! space as the hit targets. No bitmap assets, background clock or GPU.
 use super::*;
 
+type Layer = (u32, &'static [Pos]);
+include!(concat!(env!("OUT_DIR"), "/brand.rs"));
+
 impl Canvas {
+    fn artwork(&self, layers: &[Layer], x: f32, y: f32, scale: f32) {
+        let mut points = [[0.; 2]; 16];
+        for &(ink, shape) in layers {
+            let path = &mut points[..shape.len()];
+            for (p, &[u, v]) in path.iter_mut().zip(shape) {
+                *p = [x + u * scale, y + v * scale];
+            }
+            self.poly(path, ink);
+        }
+    }
+
+    pub(super) fn emblem(&self, [x, y]: Pos, size: f32) {
+        self.artwork(RFLOW, x - size * 0.5, y - size * 0.5, size / 64.);
+    }
+
+    // Keep the title in exactly the same position on every screen.
+    pub(super) fn masthead(&self, end: f32) {
+        self.emblem([56., 37.], 56.);
+        self.artwork(WORDMARK, 94., 19., 1.);
+        self.flow([319., 10., end - 319., 53.]);
+    }
+
     pub(super) fn cut(&self, [x, y, w, h]: Box2, cut: f32, color: u32) {
         let s = cut.min(w).min(h);
         self.poly(
@@ -76,12 +101,20 @@ impl Canvas {
             [0.28, -0.01],
             [0.17, -0.05],
         ];
-        self.dot([x, y], r * 1.03, BG);
+        if r > 14. {
+            self.dot([x, y], r * 1.03, BG);
+        }
         for i in 0..7 {
             let (s, c) = (std::f32::consts::TAU * i as f32 / 7.).sin_cos();
             let p = BLADE.map(|[u, v]| [x + r * (u * c - v * s), y + r * (u * s + v * c)]);
             self.poly(&p, ink);
-            self.poly(&[p[0], p[2], p[5], p[6], p[7]], 0x37090f21);
+            if r > 14. {
+                self.poly(&[p[0], p[2], p[5], p[6], p[7]], 0x37090f21);
+            }
+        }
+        if r <= 14. {
+            self.dot([x, y], r * 0.18, ink);
+            return;
         }
         self.dot([x, y], r * 0.3, BG);
         self.dot([x, y], r * 0.245, FG);

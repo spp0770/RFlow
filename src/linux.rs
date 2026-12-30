@@ -85,8 +85,16 @@ pub fn run(smoke: bool) -> Result<(), String> {
     let mut window = video
         .window("RFlow", w, h)
         .position_centered()
+        .hidden()
         .build()
         .map_err(|e| e.to_string())?;
+    let mut icon = sdl2::surface::Surface::new(48, 48, PixelFormatEnum::RGBA32)?;
+    icon.with_lock_mut(|pixels| {
+        pixels.copy_from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/rflow.rgba")))
+    });
+    window.set_icon(&icon);
+    drop(icon);
+    window.show();
     let mut surface =
         ImageSurface::create(Format::ARgb32, w as i32, h as i32).map_err(|e| e.to_string())?;
     let pitch = surface.stride() as u32;

@@ -1,10 +1,112 @@
-#[cfg(windows)]
-fn main() {
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
-        return;
+use std::{fmt::Write, fs, path::PathBuf};
+
+type Layer = (u32, Vec<[f32; 2]>);
+
+// The two checked-in SVGs are the artwork for the website, desktop and app.
+// Only simple filled polygons are supported. Compile them into static data so
+// neither renderer needs an SVG library, file access or per-frame parsing.
+fn artwork(name: &str, width: u32, height: u32, source: &mut String) -> Vec<Layer> {
+    let path = format!("docs/{name}.svg");
+    println!("cargo:rerun-if-changed={path}");
+    let svg = fs::read_to_string(path).unwrap();
+    let mut lines = svg.lines();
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .ends_with(&format!("viewBox=\"0 0 {width} {height}\">"))
+    );
+    assert_eq!(lines.next_back(), Some("</svg>"));
+    writeln!(source, "const {}: &[Layer] = &[", name.to_uppercase()).unwrap();
+    let mut layers = vec![];
+    for line in lines {
+        let (rgb, points) = line
+            .trim()
+            .strip_prefix("<polygon fill=\"#")
+            .unwrap()
+            .strip_suffix("\"/>")
+            .unwrap()
+            .split_once("\" points=\"")
+            .unwrap();
+        let color = 0xff000000 | u32::from_str_radix(rgb, 16).unwrap();
+        let points: Vec<[f32; 2]> = points
+            .split_whitespace()
+            .map(|pair| {
+                let (x, y) = pair.split_once(',').unwrap();
+                [x.parse().unwrap(), y.parse().unwrap()]
+            })
+            .collect();
+        assert!((3..=16).contains(&points.len()));
+        assert!(
+            points
+                .iter()
+                .all(|&[x, y]| (0.0..=width as f32).contains(&x)
+                    && (0.0..=height as f32).contains(&y))
+        );
+        writeln!(source, "({color}, &{points:?}),").unwrap();
+        layers.push((color, points));
     }
-    // A six-vane impeller, rendered at each shell icon size.
-    let sizes = [16u32, 24, 32, 48, 64, 128];
+    assert!(!layers.is_empty());
+    source.push_str("];\n");
+    layers
+}
+
+fn contains(points: &[[f32; 2]], x: f32, y: f32) -> bool {
+    let mut prev = *points.last().unwrap();
+    let mut inside = false;
+    for &[u, v] in points {
+        let [a, b] = prev;
+        if (v > y) != (b > y) && x < u + (a - u) * (y - v) / (b - v) {
+            inside = !inside;
+        }
+        prev = [u, v];
+    }
+    inside
+}
+
+// Supersample once at build time. Keep straight alpha for both SDL and ICO.
+fn pixels(layers: &[Layer], n: u32) -> Vec<[u8; 4]> {
+    let mut data = Vec::with_capacity((n * n) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let mut rgb = [0u32; 3];
+            let mut count = 0u32;
+            let at = |i: u32| (i as f32 + 0.5) * 16. / n as f32;
+            for i in 0..16 {
+                let (u, v) = (at(x * 4 + i % 4), at(y * 4 + i / 4));
+                if let Some((color, _)) = layers.iter().rev().find(|(_, pts)| contains(pts, u, v)) {
+                    for (dst, byte) in rgb.iter_mut().zip(&color.to_be_bytes()[1..]) {
+                        *dst += u32::from(*byte);
+                    }
+                    count += 1;
+                }
+            }
+            let [r, g, b] = rgb.map(|v| ((v + count / 2) / count.max(1)) as u8);
+            data.push([r, g, b, ((count * 255 + 8) / 16) as u8]);
+        }
+    }
+    data
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let mut source = String::new();
+    let mark = artwork("rflow", 64, 64, &mut source);
+    artwork("wordmark", 192, 36, &mut source);
+    fs::write(out.join("brand.rs"), source).unwrap();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        fs::write(out.join("rflow.rgba"), pixels(&mark, 48).as_flattened()).unwrap();
+    }
+    #[cfg(windows)]
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        windows_icon(&mark, out.join("rflow.ico"));
+    }
+}
+
+#[cfg(windows)]
+fn windows_icon(layers: &[Layer], path: PathBuf) {
+    let sizes = [16u32, 20, 24, 32, 40, 48, 64, 128];
     let mut icon = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut images = Vec::new();
     for n in sizes {
@@ -16,32 +118,19 @@ fn main() {
         for v in [40, n, 2 * n, 0x200001, 0, size, 0, 0, 0, 0] {
             images.extend(v.to_le_bytes());
         }
-        for y in (0..n).rev() {
-            for x in 0..n {
-                let mut count = 0;
-                for i in 0..16 {
-                    let f = |pos: u32, s: u32| {
-                        (pos as f32 + (s as f32 + 0.5) / 4.) * 2. / n as f32 - 1.
-                    };
-                    let (u, v) = (f(x, i % 4), f(y, i / 4));
-                    let r = u.hypot(v);
-                    let a = (v.atan2(u) + r * 0.95).rem_euclid(std::f32::consts::PI / 3.);
-                    if r < 0.18
-                        || ((0.26..0.98).contains(&r)
-                            && a < 0.79
-                            && (r - 0.60).powi(2) + (a - 0.4).powi(2) * 0.55 < 0.132)
-                    {
-                        count += 1;
-                    }
+        let mut transparent = vec![0u8; mask as usize];
+        for (y, row) in pixels(layers, n).chunks_exact(n as usize).rev().enumerate() {
+            for (x, &[r, g, b, a]) in row.iter().enumerate() {
+                images.extend([b, g, r, a]);
+                if a == 0 {
+                    transparent[y * (mask / n) as usize + x / 8] |= 0x80 >> (x % 8);
                 }
-                images.extend([188, 229, 90, (count * 255 / 16) as u8]);
             }
         }
-        images.resize(images.len() + mask as usize, 0);
+        images.extend(transparent);
     }
     icon.extend(images);
-    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("rflow.ico");
-    std::fs::write(&path, icon).unwrap();
+    fs::write(&path, icon).unwrap();
     winresource::WindowsResource::new()
         .set_icon(path.to_str().unwrap())
         .set("ProductName", "RFlow")
@@ -49,7 +138,4 @@ fn main() {
         .set("OriginalFilename", "RFlow.exe")
         .compile()
         .unwrap();
-    println!("cargo:rerun-if-changed=build.rs");
 }
-#[cfg(not(windows))]
-fn main() {}

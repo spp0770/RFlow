@@ -2,9 +2,9 @@ name: Installers
 on:
   workflow_dispatch:
   push:
-    paths: ['docs/install.*', '.github/test-install.ps1', '.github/workflows/install.yml']
+    paths: ['docs/install.*', 'docs/rflow.svg', '.github/test-install.ps1', '.github/workflows/install.yml']
   pull_request:
-    paths: ['docs/install.*', '.github/test-install.ps1', '.github/workflows/install.yml']
+    paths: ['docs/install.*', 'docs/rflow.svg', '.github/test-install.ps1', '.github/workflows/install.yml']
 permissions:
   contents: read
 
@@ -43,6 +43,8 @@ jobs:
           sh docs/install.sh
           test -x "$HOME/.local/bin/rflow"
           desktop-file-validate "$XDG_DATA_HOME/applications/rflow.desktop"
+          grep -Fxq 'Icon=rflow' "$XDG_DATA_HOME/applications/rflow.desktop"
+          cmp docs/rflow.svg "$XDG_DATA_HOME/icons/hicolor/scalable/apps/rflow.svg"
           xvfb-run -a rflow --smoke-test
           sh docs/install.sh
           printf tampered >> "$HOME/.local/bin/rflow"

@@ -292,19 +292,4 @@ impl Canvas {
             );
         }
     }
-    pub fn logo(&self, x: f32, y: f32, r: f32, color: u32) {
-        self.dot([x, y], 0.18 * r, color);
-        let b = self.fill(color);
-        for i in 0..6 {
-            let pts: [PointF; 32] = std::array::from_fn(|j| {
-                let phi = j as f32 * std::f32::consts::TAU / 32.;
-                let dist = 0.61 + 0.36 * phi.cos();
-                let a = i as f32 * std::f32::consts::PI / 3. + 0.4 + 0.38 * phi.sin() - dist * 0.95;
-                point([x + dist * r * a.cos(), y + dist * r * a.sin()])
-            });
-            unsafe {
-                GdipFillPolygon2(self.g, b, pts.as_ptr(), pts.len() as i32);
-            }
-        }
-    }
 }

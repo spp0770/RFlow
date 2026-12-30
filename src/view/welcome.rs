@@ -26,24 +26,7 @@ impl View<'_> {
         };
         let total = FINAL_STEP + 1 + usize::from(has_setup);
         c.clear(BG);
-        c.kicker([32., 11., 230., 17.], "RFLOW", MINT);
-        c.pointer([32., 36.], 25., MINT);
-        c.head(
-            [53., 23., 361., 48.],
-            if shortcut {
-                "SENSOR ACCESS"
-            } else {
-                "SETUP GUIDE"
-            },
-            34.,
-            FG,
-            LEFT,
-        );
-        c.flow(if shortcut {
-            [430., 10., 423., 53.]
-        } else {
-            [346., 10., 381., 53.]
-        });
+        c.masthead(if shortcut { 853. } else { 727. });
         if !shortcut {
             c.text(
                 [740., 24., 116., 38.],

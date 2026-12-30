@@ -176,17 +176,4 @@ impl Canvas {
         c.new_path();
         let _ = c.restore();
     }
-    pub fn logo(&self, x: f32, y: f32, r: f32, n: u32) {
-        self.dot([x, y], 0.18 * r, n);
-        for i in 0..6 {
-            for j in 0..32 {
-                let t = j as f32 * std::f32::consts::TAU / 32.;
-                let d = 0.61 + 0.36 * t.cos();
-                let a = i as f32 * std::f32::consts::PI / 3. + 0.4 + 0.38 * t.sin() - d * 0.95;
-                self.0
-                    .line_to((x + d * r * a.cos()) as f64, (y + d * r * a.sin()) as f64);
-            }
-            let _ = self.0.fill();
-        }
-    }
 }
