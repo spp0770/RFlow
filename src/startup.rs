@@ -25,8 +25,7 @@ use crate::{
 use rflow::Curve;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     os::windows::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -220,18 +219,7 @@ impl Binding {
     }
 }
 fn atomic_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    let mut f = fs::File::create_new(&tmp).map_err(err)?;
-    let result = (|| -> io::Result<()> {
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, dir.join(name))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result.map_err(err)
+    crate::profile::atomic_write(&dir.join(name), bytes).map_err(err)
 }
 fn release_package() -> Result<(PathBuf, Vec<u8>)> {
     let path = sync::update_executable().ok_or("Cannot find this RFlow release.")?;

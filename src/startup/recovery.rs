@@ -596,8 +596,13 @@ mod tests {
         // contents and the session must retain its live, unsaved edits.
         let local = dir.join("groups.json");
         fs::write(&local, b"old layout").unwrap();
-        let blocked = dir.join(format!("resume.json.{}.tmp", std::process::id()));
-        fs::write(&blocked, b"busy").unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let blocked = fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join("resume.json"))
+            .unwrap();
         a.action(Action::Save);
         assert!(a.startup.job.is_some() && !a.can_edit());
         a.action(Action::Save);
@@ -605,7 +610,7 @@ mod tests {
         assert!(a.saving_automatic() && a.dirty() && !a.resumable() && a.active());
         assert_eq!(fs::read(&local).unwrap(), b"old layout");
         assert_eq!(Plan::read(&dir).unwrap(), before);
-        fs::remove_file(blocked).unwrap();
+        drop(blocked);
         a.action(Action::Save);
         until(&mut a, can_recover);
         assert!(!a.startup.needs_sync(&a));

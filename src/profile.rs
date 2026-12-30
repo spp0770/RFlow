@@ -2,7 +2,7 @@ use rflow::Profiles;
 use std::{
     fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[cfg(windows)]
@@ -55,7 +55,11 @@ pub fn record_fault(
     #[cfg(not(test))]
     let file = path()?.with_file_name("last-stop.json");
     #[cfg(test)]
-    let file = std::env::temp_dir().join(format!("rflow-stop-{}.json", std::process::id()));
+    let file = std::env::temp_dir().join(format!(
+        "rflow-stop-{}-{:?}.json",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     write_json(&file, &data)?;
     #[cfg(test)]
     {
@@ -79,22 +83,65 @@ pub fn save(p: &Profiles) -> io::Result<()> {
     write_json(&path()?, p)
 }
 
-pub(crate) fn write_json(path: &std::path::Path, p: &impl serde::Serialize) -> io::Result<()> {
+pub(crate) fn write_json(path: &Path, p: &impl serde::Serialize) -> io::Result<()> {
     write_bytes(path, &serde_json::to_vec_pretty(p)?)
 }
 
-pub(crate) fn write_bytes(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(path.parent().unwrap())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&temp)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
     }
-    result
+    atomic_write(path, bytes)
+}
+
+// Startup must only write into its already validated directory. Never create
+// it here or reuse a temporary file left by another writer or a previous run.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let pid = std::process::id();
+    for attempt in 0..16 {
+        let temp = path.with_added_extension(format!("{pid}.{attempt}.tmp"));
+        let mut file = match fs::File::create_new(&temp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let result = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        return result;
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_saves_respect_directory_ownership_and_leave_other_writers_alone() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("rflow-atomic-{pid}"));
+        let path = dir.join("resume.json");
+        assert_eq!(
+            atomic_write(&path, b"missing").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!dir.exists());
+        write_bytes(&path, b"old").unwrap();
+        let busy = path.with_added_extension(format!("{pid}.0.tmp"));
+        fs::write(&busy, b"busy").unwrap();
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&busy).unwrap(), b"busy");
+        fs::remove_file(busy).unwrap();
+        fs::remove_file(&path).unwrap();
+        // A failed rename should discard only our own temporary file.
+        fs::create_dir(&path).unwrap();
+        assert!(atomic_write(&path, b"declined").is_err());
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

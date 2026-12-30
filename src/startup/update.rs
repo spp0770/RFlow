@@ -277,11 +277,18 @@ pub fn sync_startup(v: Version) -> Result<PathBuf> {
 pub fn install_update(exe: &Path, bytes: &[u8], v: Version) -> Result<()> {
     let dir = root().map_err(|_| STARTUP)?;
     let protected = dir.join("RFlow.exe");
+    let has_plan = dir.join("resume.json").try_exists().map_err(|_| STARTUP)?;
     if exe == protected {
+        // Turning off startup removes the task and plan but keeps this
+        // session running. Retrying here cannot update the portable copy.
+        if !has_plan {
+            return Err(
+                "This copy has no startup settings. Open the RFlow.exe you extracted to update.",
+            );
+        }
         return update_protected(bytes, v);
     }
-    let cpu = dir.join("resume.json").try_exists().map_err(|_| STARTUP)?;
-    if cpu {
+    if has_plan {
         return install_pair(exe, bytes, v, || install_startup(exe, bytes, v));
     }
     Target::open(exe)?.install(bytes, v)?;
