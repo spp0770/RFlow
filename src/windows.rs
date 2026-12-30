@@ -109,6 +109,16 @@ fn tray(hwnd: HWND, action: u32) -> bool {
     let tip = APP.with_borrow(|a| {
         if a.startup.retry_pending() {
             "RFlow   Waiting to check saved fans…".into()
+        } else if a.active() && a.link.as_ref().is_some_and(|l| l.handed_off()) {
+            let count = a
+                .link
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .filter(|t| t.sample.applied > 0)
+                .count();
+            format!("RFlow   {count} active   NVIDIA automatic after 0 RPM")
         } else if a.active() && a.applied == 0 {
             format!("RFlow   {}   Starting control…", a.header())
         } else if a.active() {

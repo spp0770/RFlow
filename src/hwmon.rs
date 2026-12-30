@@ -376,6 +376,9 @@ impl Inventory {
     }
 }
 impl Hardware for Inventory {
+    fn nvidia(&self, index: usize) -> Option<worker::Nvidia> {
+        self.nvidia.get(index.checked_sub(self.fans.len())?)?.nvml()
+    }
     fn cpu_trip(&self) -> u8 {
         self.trip.unwrap_or(rflow::FALLBACK)
     }

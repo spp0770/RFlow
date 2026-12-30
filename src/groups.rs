@@ -255,6 +255,16 @@ impl Groups {
             .as_mut()
             .unwrap_or(&mut self.layout.curves[slot])
     }
+    // A saved NVIDIA curve can be reassigned to a different device. Raise
+    // the preview points to the new floor before showing or sending them.
+    pub fn constrain(&mut self, link: &Link) {
+        for t in &link.targets {
+            let min = t.fan.minimum();
+            for point in &mut self.edit(t.group).points {
+                point[1] = point[1].max(min);
+            }
+        }
+    }
     pub fn takeover(&mut self) {
         self.controllers = std::array::from_fn(|_| Controller::takeover())
     }

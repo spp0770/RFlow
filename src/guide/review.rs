@@ -169,6 +169,7 @@ mod tests {
     use super::*;
     fn fan(name: &str, rpm: u32, gpu: bool, writable: bool) -> Fan {
         Fan {
+            nv_min: None,
             name: name.into(),
             rpm,
             gpu,

@@ -148,6 +148,7 @@ impl Drop for Api {
 }
 struct Cooler {
     api: Rc<Api>,
+    limits: super::Nvidia,
     device: Device,
     id: u32,
 }
@@ -159,6 +160,9 @@ fn checked(status: i32) -> Result<()> {
     }
 }
 impl Driver for Cooler {
+    fn nvidia(&self) -> Option<super::Nvidia> {
+        Some(self.limits)
+    }
     #[cfg(windows)]
     fn identity(&self) -> Option<String> {
         let mut buf = [0u8; 96];
@@ -246,6 +250,10 @@ pub fn discover() -> Vec<Fan> {
                     format!("{label} / fan {}", id + 1),
                     Cooler {
                         api: api.clone(),
+                        limits: super::Nvidia {
+                            card: i,
+                            minimum: (min as u8).max(rflow::NVIDIA_MIN_DUTY),
+                        },
                         device,
                         id,
                     },

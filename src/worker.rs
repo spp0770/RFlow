@@ -124,6 +124,13 @@ impl GpuTemps {
         }
     }
 }
+// An NVML adapter index is meaningful only within this worker's fixed inventory.
+#[derive(Clone, Copy)]
+pub struct Nvidia {
+    pub card: u32,
+    pub minimum: u8,
+}
+
 struct Channel {
     index: usize,
     group: usize,
@@ -138,6 +145,66 @@ struct Channel {
     rpm: u32,
     duty: u32,
     started: bool,
+    nvidia: Option<Nvidia>,
+    driver_auto: bool,
+}
+
+impl Channel {
+    fn unexpected_stop(&self) -> bool {
+        self.started && !self.driver_auto && self.nvidia.is_some() && self.rpm == 0
+    }
+}
+
+// Re-read all affected tachometers after a single short pause, never one
+// sleep per fan. A heat alarm bypasses the pause. The original batch deadline
+// still applies, and no new manual commands are sent during the recheck.
+fn recheck_nvidia(
+    hw: &mut (impl Hardware + ?Sized),
+    channels: &mut [Channel],
+    received: Stamp,
+) -> Result<()> {
+    if !channels.iter().any(|c| c.hot) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for c in channels.iter_mut().filter(|c| c.unexpected_stop()) {
+        let (temp, rpm) = hw.sample(c.index)?;
+        hw.writable(c.index)?;
+        if !(10000..=115000).contains(&temp) || rpm != 0 && !(150..=10000).contains(&rpm) {
+            return Err("Invalid NVIDIA temperature or RPM on recheck.".into());
+        }
+        // A cooler retry cannot erase a heat alarm from the first sample.
+        c.temperature = c.temperature.max(temp);
+        c.rpm = rpm;
+        c.hot = rflow::emergency(c.hot, rflow::margin(c.temperature, c.trip, 0));
+    }
+    if Stamp::now()?.expired_since(received, MAX_BATCH) {
+        return Err(STALE_BATCH.into());
+    }
+    // A card can have multiple independently controlled outputs. Return
+    // every selected sibling, including standby fans, to one authority.
+    while let Some(card) = channels
+        .iter()
+        .find(|c| c.unexpected_stop())
+        .and_then(|c| c.nvidia)
+        .map(|n| n.card)
+    {
+        for c in channels
+            .iter_mut()
+            .filter(|c| c.nvidia.is_some_and(|n| n.card == card))
+        {
+            if c.started {
+                hw.restore(c.index)?;
+                c.started = false;
+            }
+            c.driver_auto = true;
+            c.duty = 0;
+        }
+    }
+    // Check the final automatic policy again after all sibling resets.
+    for c in channels.iter().filter(|c| c.driver_auto) {
+        hw.writable(c.index)?;
+    }
+    Ok(())
 }
 
 pub trait Hardware {
@@ -155,8 +222,11 @@ pub trait Hardware {
     fn gpu_temperatures(&mut self, out: &mut GpuTemps) {
         out.record(None)
     }
-    fn minimum(&self, _index: usize) -> u32 {
-        40
+    fn nvidia(&self, _index: usize) -> Option<Nvidia> {
+        None
+    }
+    fn minimum(&self, index: usize) -> u32 {
+        self.nvidia(index).map_or(40, |n| u32::from(n.minimum))
     }
     // Implementations may supply corroboration for a speed plateau only
     // after checking a separate protected tachometer on this very sample.
@@ -251,6 +321,8 @@ pub trait Hardware {
                 rpm: 0,
                 duty: 0,
                 started: false,
+                nvidia: self.nvidia(index),
+                driver_auto: false,
             });
         }
         if channels.is_empty() {
@@ -339,15 +411,23 @@ pub trait Hardware {
                     {
                         return Err("Still checking for a pump. Monitoring only.".into());
                     }
+                    let minimum = c.nvidia.map_or(40, |n| u32::from(n.minimum));
                     let n = fields
                         .next()
                         .and_then(|f| f.parse::<u32>().ok())
-                        .filter(|v| (40..=100).contains(v))
+                        .filter(|v| (minimum..=100).contains(v))
                         .ok_or("Invalid duty")?;
                     c.hot = c.gaming && gpu_status == GpuStatus::HotMissing
                         || rflow::emergency(c.hot, rflow::margin(raw, c.trip, c.gpu));
-                    // Only a previously approved zero-RPM GPU can wait for
-                    // firmware to spin it up. A stall after takeover is a fault.
+                    // This is a latched handoff, distinct from startup standby.
+                    // Keep checking policy, temperature and RPM on every tick.
+                    if c.driver_auto {
+                        if rpm != 0 && !spinning {
+                            return Err("Invalid NVIDIA fan speed.".into());
+                        }
+                        continue;
+                    }
+                    // Only a previously approved zero-RPM GPU may wait for spin-up.
                     if !c.started
                         && self.graphics_fan(c.index)
                         && self.standby(c.index)
@@ -360,7 +440,7 @@ pub trait Hardware {
                         c.duty = 0;
                         continue;
                     }
-                    if !spinning {
+                    if !spinning && !c.unexpected_stop() {
                         return Err(format!(
                             "Fan stalled or invalid speed on output {} ({rpm} RPM).",
                             c.index
@@ -381,6 +461,9 @@ pub trait Hardware {
                     return Err("Unexpected command data".into());
                 }
                 if setting {
+                    if channels.iter().any(Channel::unexpected_stop) {
+                        recheck_nvidia(self, &mut channels, received)?;
+                    }
                     // Propagate emergency floors from the newest raw samples
                     // to the entire group, even between two dashboard ticks.
                     let mut demand = [0; MAX_FANS];
@@ -418,6 +501,9 @@ pub trait Hardware {
                     );
                     if c.trip != rflow::FALLBACK {
                         let _ = write!(reply, " {} {}", c.trip, c.gpu);
+                    }
+                    if c.driver_auto {
+                        reply.push_str(" NVIDIA_AUTO");
                     }
                     if c.gaming {
                         reply.push_str(match gpu_status {

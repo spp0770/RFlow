@@ -15,17 +15,26 @@ struct Mock {
     samples: u32,
 }
 impl Hardware for Mock {
+    fn nvidia(&self, index: usize) -> Option<worker::Nvidia> {
+        (self.mode == "--fake-nv" && matches!(index, 3 | 4)).then_some(worker::Nvidia {
+            card: 0,
+            minimum: 30,
+        })
+    }
     fn minimum(&self, index: usize) -> u32 {
         if index == 0 && self.mode.starts_with("--saved-") {
             42
         } else {
-            40
+            self.nvidia(index).map_or(40, |n| u32::from(n.minimum))
         }
     }
     fn paired_fan(&self, index: usize) -> bool {
         self.mode == "--saved-plateau" && matches!(index, 0 | 2 | 3)
     }
     fn describe(&self) -> String {
+        if self.mode == "--fake-nv" {
+            return "T\tTest CPU\tGPU\nF\t0\tCPU_FAN\t900\t-\nF\t1\tCPU_OPT\t2850\tProtected pump\nF\t2\tSYS_FAN2\t850\t-\nG\t3\tRTX 3080 / fan 1\t910\t-\tNVML:30\nG\t4\tRTX 3080 / fan 2\t980\t-\tNVML:30\nREADY".into();
+        }
         if self.mode == "--saved-plateau" {
             return "T\tTest CPU\tGPU\nF\t0\tIT8696E / CPU_FAN\t2090\t-\nF\t1\tIT8696E / CPU_OPT\t3111\tProtected pump\nF\t2\tIT8696E / SYS_FAN2\t1709\t-\nF\t3\tIT8696E / SYS_FAN3\t1709\t-\nREADY".into();
         }
@@ -52,6 +61,9 @@ impl Hardware for Mock {
         }
     }
     fn sample(&mut self, index: usize) -> Result<(u32, u32)> {
+        if self.mode == "--fake-nv" && index == 4 && self.cycles >= 3 {
+            return Ok((53000, 0));
+        }
         if self.mode == "--saved-plateau" {
             if index == 0 {
                 self.samples += 1;

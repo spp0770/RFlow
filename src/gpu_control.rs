@@ -3,10 +3,13 @@
 mod nvml;
 #[cfg(windows)]
 use crate::worker::Hardware;
-use crate::worker::Result;
+use crate::worker::{Nvidia, Result};
 
 const STOPPED: &str = "Wait for the GPU fan to spin, then rescan.";
 pub trait Driver {
+    fn nvidia(&self) -> Option<Nvidia> {
+        None
+    }
     #[cfg(windows)]
     fn identity(&self) -> Option<String> {
         None
@@ -27,15 +30,22 @@ pub struct Fan {
     reason: Option<String>,
 }
 impl Fan {
+    pub fn nvml(&self) -> Option<Nvidia> {
+        self.driver.nvidia()
+    }
     pub fn describe(&self, lines: &mut String, id: usize) {
         use std::fmt::Write;
-        let _ = writeln!(
+        let _ = write!(
             lines,
             "G\t{id}\t{}\t{}\t{}",
             self.name,
             self.initial,
             self.reason.as_deref().unwrap_or("-")
         );
+        if let Some(nv) = self.nvml() {
+            let _ = write!(lines, "\tNVML:{}", nv.minimum);
+        }
+        lines.push('\n');
     }
     pub fn probe(name: String, driver: impl Driver + 'static) -> Option<Self> {
         let (temp, rpm) = driver.sample().ok()?;
@@ -74,7 +84,8 @@ impl Fan {
         Ok(())
     }
     pub fn apply(&mut self, duty: u32) -> Result<()> {
-        if !(40..=100).contains(&duty) || (!self.touched && duty != 100) {
+        let min = self.nvml().map_or(40, |n| u32::from(n.minimum));
+        if !(min..=100).contains(&duty) || (!self.touched && duty != 100) {
             return Err("Invalid GPU fan request".into());
         }
         self.check()?;
@@ -168,11 +179,14 @@ impl<H: Hardware> Hardware for Rack<H> {
     fn gpu_temperatures(&mut self, out: &mut crate::worker::GpuTemps) {
         self.base.gpu_temperatures(out)
     }
+    fn nvidia(&self, index: usize) -> Option<Nvidia> {
+        self.extra.get(index.checked_sub(self.offset)?)?.nvml()
+    }
     fn minimum(&self, index: usize) -> u32 {
         if self.paired_cpu == Some(index) {
             42
         } else {
-            40
+            self.nvidia(index).map_or(40, |n| u32::from(n.minimum))
         }
     }
     fn describe(&self) -> String {
@@ -249,10 +263,15 @@ mod tests {
         fail_set: Cell<bool>,
         fail_reset: Cell<bool>,
         rpm: Cell<u32>,
+        nvml: Cell<Option<Nvidia>>,
+        next: Cell<Option<(u32, u32)>>,
     }
     impl Driver for Rc<State> {
+        fn nvidia(&self) -> Option<Nvidia> {
+            self.nvml.get()
+        }
         fn sample(&self) -> Result<(u32, u32)> {
-            Ok((62000, self.rpm.get()))
+            Ok(self.next.take().unwrap_or((62000, self.rpm.get())))
         }
         fn target(&self) -> Result<Option<u32>> {
             Ok(self.target.get())
@@ -296,32 +315,34 @@ mod tests {
         (s, f)
     }
     #[cfg(windows)]
+    struct Board(Vec<u32>);
+    #[cfg(windows)]
+    impl Hardware for Board {
+        fn writable(&self, i: usize) -> Result<()> {
+            assert_eq!(i, 0);
+            Ok(())
+        }
+        fn describe(&self) -> String {
+            unreachable!()
+        }
+        fn select(&self, i: usize, _: bool) -> Result<()> {
+            self.writable(i)
+        }
+        fn sample(&mut self, _: usize) -> Result<(u32, u32)> {
+            Ok((53000, 900))
+        }
+        fn apply(&mut self, i: usize, n: u32) -> Result<()> {
+            self.writable(i)?;
+            self.0.push(n);
+            Ok(())
+        }
+        fn restore(&mut self, i: usize) -> Result<()> {
+            self.apply(i, 0)
+        }
+    }
+    #[cfg(windows)]
     #[test]
     fn protected_rack_waits_for_gpu_then_restores_on_stall() {
-        struct Board(Vec<u32>);
-        impl Hardware for Board {
-            fn writable(&self, i: usize) -> Result<()> {
-                assert_eq!(i, 0);
-                Ok(())
-            }
-            fn describe(&self) -> String {
-                unreachable!()
-            }
-            fn select(&self, i: usize, _: bool) -> Result<()> {
-                self.writable(i)
-            }
-            fn sample(&mut self, _: usize) -> Result<(u32, u32)> {
-                Ok((53000, 900))
-            }
-            fn apply(&mut self, i: usize, n: u32) -> Result<()> {
-                self.writable(i)?;
-                self.0.push(n);
-                Ok(())
-            }
-            fn restore(&mut self, i: usize) -> Result<()> {
-                self.apply(i, 0)
-            }
-        }
         let (s, mut fan) = probe(0, None);
         fan.allow_idle();
         let approved = "OPEN 0:0 0 1:1 0";
@@ -371,6 +392,152 @@ mod tests {
         manual.allow_idle();
         assert!(manual.check().is_err());
     }
+    #[test]
+    fn nvml_floor_requires_supported_driver_and_initial_full_speed() {
+        let (s, mut fan) = probe(1100, None);
+        s.nvml.set(Some(Nvidia {
+            card: 0,
+            minimum: 35,
+        }));
+        assert!(fan.apply(35).is_err());
+        fan.apply(100).unwrap();
+        assert!(fan.apply(34).is_err());
+        fan.apply(35).unwrap();
+        assert_eq!(s.target.get(), Some(35));
+        let (_, mut generic) = probe(950, None);
+        generic.apply(100).unwrap();
+        assert!(generic.apply(39).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn zero_recheck_returns_only_the_affected_card_and_never_rearms_it() {
+        use crate::worker::READS;
+        let (first, a) = probe(900, None);
+        let (second, b) = probe(940, None);
+        let (other, c) = probe(950, None);
+        for (driver, card) in [(&first, 0), (&second, 0), (&other, 1)] {
+            driver.nvml.set(Some(Nvidia { card, minimum: 30 }));
+        }
+        let mut rack = Rack {
+            base: Board(vec![]),
+            offset: 1,
+            extra: vec![a, b, c],
+            private_ids: false,
+            approved: None,
+            paired_cpu: Some(0),
+        };
+        let mut n = 0;
+        let mut replies = Vec::new();
+        rack.serve(
+            "OPEN 0:0 0 1:1 0 2:2 0 3:3 0",
+            || {
+                n += 1;
+                if n <= READS {
+                    return Ok(Some("READ".into()));
+                }
+                match n - READS {
+                    2 => second.next.set(Some((62000, 0))), // one missed report
+                    3 => {
+                        assert_eq!(second.target.get(), Some(30));
+                        assert_eq!(second.resets.get(), 0);
+                        second.rpm.set(0);
+                    }
+                    4 => {
+                        assert_eq!(
+                            (first.target.get(), second.target.get(), other.target.get()),
+                            (None, None, Some(34))
+                        );
+                        second.rpm.set(1020);
+                    }
+                    5 => {
+                        assert_eq!((first.writes.get(), second.writes.get()), (2, 2));
+                        assert_eq!(other.resets.get(), 0);
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+                Ok(Some("SET 40 33 30 34".into()))
+            },
+            |line| {
+                replies.push(line);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(rack.base.0, [100, 42, 42, 42, 0]);
+        assert_eq!(first.resets.get(), 1);
+        assert_eq!(second.resets.get(), 1);
+        assert_eq!(other.resets.get(), 1);
+        assert_eq!(
+            replies[READS + 2],
+            "S 53.000 900 42|S 62.000 900 0 NVIDIA_AUTO|S 62.000 0 0 NVIDIA_AUTO|S 62.000 950 34"
+        );
+        assert!(replies[READS + 3].contains("1020 0 NVIDIA_AUTO"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn zero_never_masks_an_unverified_reset_policy_change_or_bad_sample() {
+        use crate::worker::READS;
+        for case in ["reset", "policy", "bad tach", "bad temp", "hot"] {
+            let (s, fan) = probe(1000, None);
+            s.nvml.set(Some(Nvidia {
+                card: 0,
+                minimum: 30,
+            }));
+            let mut rack = Rack {
+                base: Board(vec![]),
+                offset: 1,
+                extra: vec![fan],
+                private_ids: false,
+                approved: None,
+                paired_cpu: None,
+            };
+            let mut n = 0;
+            let result = rack.serve(
+                "OPEN 0:0 0 1:0 0",
+                || {
+                    n += 1;
+                    if n <= READS {
+                        return Ok(Some("READ".into()));
+                    }
+                    if n == READS + 2 {
+                        s.rpm.set(0);
+                        match case {
+                            "reset" => s.fail_reset.set(true),
+                            "policy" => s.target.set(Some(60)),
+                            "bad tach" => {
+                                s.rpm.set(149);
+                                s.next.set(Some((62000, 0)));
+                            }
+                            "bad temp" => s.next.set(Some((0, 0))),
+                            "hot" => s.next.set(Some((86000, 0))),
+                            _ => unreachable!(),
+                        }
+                    }
+                    Ok((n <= READS + 2).then(|| "SET 45 45".into()))
+                },
+                |_| Ok(()),
+            );
+            if case == "hot" {
+                result.unwrap();
+                assert_eq!(rack.base.0, [100, 100, 0]);
+                assert_eq!(s.target.get(), None);
+            } else {
+                let message = result.unwrap_err();
+                assert_eq!(rack.base.0, [100, 0]);
+                if case == "reset" {
+                    assert!(message.contains("Restore unverified"));
+                    assert_eq!(s.target.get(), Some(100));
+                } else {
+                    assert!(message.starts_with("RESTORED "));
+                    assert_eq!(s.target.get(), None);
+                }
+            }
+        }
+    }
+
     #[test]
     fn stopped_and_manually_owned_gpu_fans_are_read_only() {
         for (rpm, mode) in [(0, None), (2100, Some(56))] {

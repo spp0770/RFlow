@@ -89,10 +89,10 @@ impl View<'_> {
             );
             let mode = if !a.active() {
                 format!("{n} in preview")
-            } else if l.targets.iter().any(|t| t.waiting) {
+            } else if l.targets.iter().any(|t| t.waiting || t.sample.driver_auto) {
                 format!(
                     "{} of {n} active",
-                    l.targets.iter().filter(|t| !t.waiting).count()
+                    l.targets.iter().filter(|t| t.sample.applied > 0).count()
                 )
             } else if solo {
                 "1 fan active".into()
@@ -109,6 +109,15 @@ impl View<'_> {
             );
             if !a.active() {
                 self.button([850., 140., 158., 40.], "Disconnect", Disconnect, EDGE)
+            } else if l.targets[i].sample.driver_auto {
+                c.text(
+                    [808., 140., 200., 40.],
+                    &format!("NVIDIA   /   {} RPM", a.rpm),
+                    15.,
+                    GOLD,
+                    true,
+                    RIGHT,
+                );
             } else if a.applied > 0 {
                 c.text(
                     [808., 140., 200., 40.],
@@ -121,6 +130,8 @@ impl View<'_> {
             }
         }
         let curve = a.curve();
+        let minimum = a.minimum();
+        let xy = |t, d| crate::app::xy(t, d, minimum);
         let title = a.slot().map_or_else(
             || "FAN SPEED".into(),
             |slot| format!("CURVE {:02}", slot + 1),
@@ -159,7 +170,9 @@ impl View<'_> {
         let hint = format!("{shared} fans share this curve. Changes apply to all of them.");
         c.text(
             [30., 244., 627., 30.],
-            if !a.can_edit() {
+            if a.driver_only() {
+                "NVIDIA is managing these fans. Reconnect to try this curve again."
+            } else if !a.can_edit() {
                 "Editing will be available when the current checks finish."
             } else if shared > 1 {
                 &hint
@@ -197,8 +210,8 @@ impl View<'_> {
             c.rect([end, y, x + w - end, h], 0., 0x10ffbd74);
         }
         for i in 0..=4 {
-            let duty = 100 - 15 * i;
-            let py = y + h * i as f32 / 4.;
+            let duty = 100 - ((u16::from(100 - minimum) * i + 2) / 4) as u8;
+            let py = xy(30., f32::from(duty))[1];
             c.text(
                 [32., py - 12., 51., 24.],
                 &format!("{duty}%"),
@@ -384,7 +397,9 @@ impl View<'_> {
                 format!("{v:.1}°C")
             }
         };
-        let speed = if a.latest.is_none() || a.active() && a.applied == 0 {
+        let speed = if link.targets[a.groups.focus].sample.driver_auto {
+            "NVIDIA".into()
+        } else if a.latest.is_none() || a.active() && a.applied == 0 {
             "—".into()
         } else if a.active() {
             format!("{}%", a.applied)
@@ -445,7 +460,9 @@ impl View<'_> {
                     false,
                     CENTER,
                 );
-                let rpm = if t.waiting && a.active() && t.sample.rpm == 0 {
+                let rpm = if t.sample.driver_auto {
+                    "NVIDIA".into()
+                } else if t.waiting && a.active() && t.sample.rpm == 0 {
                     "Auto · idle".into()
                 } else {
                     format!("{} RPM", t.sample.rpm)
@@ -602,16 +619,27 @@ impl View<'_> {
         #[cfg(target_os = "linux")]
         let sync = false;
         let gpu = a.link.as_ref().map(|l| l.gpu_status()).unwrap_or_default();
+        let handed_off = a.link.as_ref().is_some_and(|l| l.handed_off());
         let msg = if !a.active() && gpu != crate::worker::GpuStatus::Ready {
             "Waiting for GPU temperature. Control will stay off until readings recover."
         } else if gpu == crate::worker::GpuStatus::HotMissing {
             "A hot GPU stopped reporting. Emergency cooling stays on until it reports a lower temperature."
+        } else if handed_off
+            && a.link.as_ref().is_some_and(|l| {
+                l.targets
+                    .iter()
+                    .any(|t| t.sample.driver_auto && t.sample.raw >= f32::from(rflow::FALLBACK))
+            })
+        {
+            "GPU is hot after a 0 RPM reading. NVIDIA has control. Check GPU cooling now."
         } else if a.active() && a.latest.is_some_and(|r| r.guard) {
             "Emergency cooling is active. The curve will resume when temperatures fall."
         } else if gpu == crate::worker::GpuStatus::CpuOnly {
             "GPU temperature unavailable. Using CPU temperature until the GPU reports again."
         } else if gpu == crate::worker::GpuStatus::Partial {
             "One or more GPU readings are missing. Using the hottest available CPU or GPU reading."
+        } else if handed_off {
+            "GPU fan reported 0 RPM twice. NVIDIA now controls that card’s fans for this session."
         } else if !a.message.is_empty() {
             &a.message
         } else if sync {
@@ -649,7 +677,7 @@ impl View<'_> {
         c.pointer(
             [32., 654.],
             14.,
-            if a.last_fault.is_some() || gpu != crate::worker::GpuStatus::Ready {
+            if handed_off || a.last_fault.is_some() || gpu != crate::worker::GpuStatus::Ready {
                 GOLD
             } else {
                 MINT

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const CHANNELS: [&str; 4] = ["Profile 1", "Profile 2", "Profile 3", "Profile 4"];
 pub const PRESETS: [&str; 3] = ["Quiet", "Balanced", "Cool"];
 pub const MIN_DUTY: u8 = 40;
+pub const NVIDIA_MIN_DUTY: u8 = 30;
 pub const FALLBACK: u8 = 83;
 pub const MAX_TEMP: u8 = 100;
 pub const MAX_TRIP: u8 = 98;
@@ -67,7 +68,7 @@ impl Curve {
 
     pub fn valid(&self) -> bool {
         self.points[0][0] == 30
-            && self.points[0][1] >= MIN_DUTY
+            && self.points[0][1] >= NVIDIA_MIN_DUTY
             && self.points[5][0] <= MAX_TEMP
             && self.points[5][1] <= 100
             && self
@@ -86,7 +87,7 @@ impl Curve {
             return;
         }
         let lo = if i == 0 {
-            MIN_DUTY
+            NVIDIA_MIN_DUTY
         } else {
             self.points[i - 1][1]
         };
@@ -121,7 +122,11 @@ pub struct Profiles {
 
 impl Profiles {
     pub fn valid(&self) -> bool {
-        self.selected < CHANNELS.len() && self.curves.iter().all(Curve::valid)
+        self.selected < CHANNELS.len()
+            && self
+                .curves
+                .iter()
+                .all(|c| c.valid() && c.points[0][1] >= MIN_DUTY)
     }
 }
 

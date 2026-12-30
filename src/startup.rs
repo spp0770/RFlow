@@ -454,7 +454,7 @@ impl Guard {
                             l.automatic
                                 && l.targets
                                     .iter()
-                                    .all(|t| t.waiting || t.sample.applied >= 40)
+                                    .all(|t| t.waiting || t.sample.applied >= t.fan.minimum())
                         }
                     }
             })
@@ -488,10 +488,9 @@ impl Guard {
         let cpu = plan.paired_cpu().map(|i| link.targets[i].sample);
         if let Some(time) = self.armed {
             if !link.armed
-                || link
-                    .targets
-                    .iter()
-                    .any(|t| !t.waiting && t.sample.applied < 40)
+                || link.targets.iter().any(|t| {
+                    !t.waiting && !t.sample.driver_auto && t.sample.applied < t.fan.minimum()
+                })
             {
                 return Err("Lost fan control. Restoring automatic mode.".into());
             }
@@ -867,6 +866,8 @@ impl State {
                 .is_some_and(|l| l.targets.iter().any(|t| t.sample.applied == 0));
         let title = if busy {
             "Updating Windows startup…".into()
+        } else if active && a.link.as_ref().is_some_and(|l| l.handed_off()) {
+            "Windows startup unchanged  ·  NVIDIA automatic".into()
         } else if waiting || verifying {
             "Checking fan speeds…".into()
         } else if active && !checked && self.mode == Mode::Cpu {

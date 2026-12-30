@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.8. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.9. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -145,7 +145,11 @@ The approved settings under Program Files protect which fans can run at sign-in.
 
 ### What happens at sign-in
 
-The [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) starts minimized about 15 seconds after you sign in. The signed controller checks the computer, controller and header names, graphics driver IDs, fan channels, control modes, temperatures and speeds again. A missing, ambiguous or protected output prevents the set from starting. A stopped graphics fan stays under automatic control until it spins and supplies healthy readings. Expect a brief full-speed ramp when a fan first comes under control. A stall after takeover triggers an attempt to restore all selected outputs.
+The [Windows logon task](https://learn.microsoft.com/en-us/windows/win32/taskschd/logon-trigger-example--xml-) starts minimized about 15 seconds after you sign in. The signed controller checks the computer, controller and header names, graphics driver IDs, fan channels, control modes, temperatures and speeds again. A missing, ambiguous or protected output prevents the set from starting. A stopped graphics fan stays under automatic control until it spins and supplies healthy readings. Expect a brief full-speed ramp when a fan first comes under control.
+
+**NVIDIA automatic after 0 RPM.** If a fan under RFlow control reports zero, RFlow checks its speed, temperature and control mode again after 100 ms. A heat alarm skips the delay. A second zero returns the selected fans on that card to NVIDIA. RFlow verifies automatic mode and keeps checking the card while your other fans follow their curves. A failed reset, lost ownership, invalid reading or missing required sensor still stops the session and triggers restoration. Other types of fan stalls still trigger immediate restoration.
+
+The card stays on automatic for the rest of the session, even if its fans start spinning again. Check cooling if you see this warning, especially if the GPU is hot. Use **Esc** and reconnect to try manual control again. This leaves saved Windows startup settings intact.
 
 **CPU_OPT and reserved pump headers stay read-only.** On Gigabyte X870 AORUS ELITE WIFI7 and ICE boards, motherboard startup also requires the separate fast CPU_OPT signal. CPU_FAN waits for at least 32 samples and an idle interval, then must respond to the initial speed increase. Its startup group has a 42% minimum. Speed readings cannot prove wiring. Disable startup before changing cooling hardware.
 
@@ -246,7 +250,7 @@ Linux reads the [kernel hwmon interface](https://docs.kernel.org/hwmon/sysfs-int
 
 ## Before enabling control
 
-- Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at 40% duty, and verify that the thermal limits below suit each processor, graphics card and cooler.
+- Check the fan's physical connection, firmware control mode and baseline RPM. Keep a working firmware cooling curve. Close other controllers. Confirm reliable operation at the lowest speed you choose, and verify that the thermal limits below suit each processor, graphics card and cooler.
 - After the speed and pump checks, **Review & enable** opens a separate confirmation screen. Watch temperatures and verify that the correct fan responds. The first request is 100% before a gradual reduction.
 - Minimize to keep control active (Windows uses the tray). **Restore & stop** and normal exit request restoration. **Esc** also restores cooling outside the update dialog. In that dialog it closes the prompt. A lost pipe or 2.2-second request timeout also triggers a restore attempt. Windows requests release on suspend. The Rust worker also checks for time gaps on resume.
 - The adapter rejects unsafe commands, missing mandatory readings, stalls and mismatched duty readback. A driver hang, stale sensor, forced adapter termination or system crash can leave a manual setting in place. If restoration is uncertain, check cooling and reboot. Do not rely on software alone for thermal protection.
@@ -257,7 +261,9 @@ Every 750 ms the active controller takes the median of three temperature reading
 
 ## Emergency cooling
 
-During normal operation the smoothed temperature sets the target. There are no extra steps at 78°C or 80°C. The six points can span 30–100°C. Beyond the last point the target stays at its last value. The minimum duty is 40%, or 42% on the protected X870 startup CPU fan group. Existing profiles keep their original points, including a 100% target at 83°C if saved. New presets put the last point at 87°C.
+During normal operation the smoothed temperature sets the target. There are no extra steps at 78°C or 80°C. The six points can span 30–100°C. Beyond the last point the target stays at its last value. Existing profiles keep their original points, including a 100% target at 83°C if saved. New presets put the last point at 87°C.
+
+**Lower idle speeds.** Percent is the speed command. RPM is the reported rotation rate. Assign NVIDIA fans to a separate curve and drag the leftmost point down. RFlow uses the [driver's reported minimum](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), with a lower bound of 30%. Automatic fan stop remains under [NVIDIA control](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html). Other fans keep a 40% floor. A group uses its highest required minimum, including the 42% hardware floor for the protected X870 startup CPU fan. RFlow raises low points in preview if you move a lower curve to a fan that needs a higher minimum.
 
 The editor shows the emergency limit for connected fans. The independent worker checks **raw** temperatures before every write. At the limit the whole affected group immediately requests 100%. When temperatures fall more than 4°C below their limits, the usual wait and slowdown settings apply. CPU and GPU temperatures keep separate limits even in a shared group.
 

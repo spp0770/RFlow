@@ -313,7 +313,7 @@ fn fan_editor_and_sensor_navigation() {
             assert_eq!(a.selected, action);
             a.action(action);
         }
-        let [x, y] = crate::app::xy(87., 100.);
+        let [x, y] = crate::app::xy(87., 100., a.minimum());
         assert_eq!(a.hit([x, y]), Action::Point(5));
         assert!(
             !a.zones

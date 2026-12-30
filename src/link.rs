@@ -25,6 +25,7 @@ pub fn adapter() -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct Fan {
     pub gpu: bool,
+    pub nv_min: Option<u8>,
     #[cfg(windows)]
     pub key: Option<String>,
     pub name: String,
@@ -36,6 +37,18 @@ impl Fan {
         let [kind @ ("F" | "G"), id, name, rpm, reason, tail @ ..] = row else {
             return Err("Invalid fan row".into());
         };
+        let (nv_min, tail) = if *kind == "G"
+            && let Some(n) = tail.first().and_then(|v| v.strip_prefix("NVML:"))
+        {
+            let min = n
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (rflow::NVIDIA_MIN_DUTY..=rflow::MIN_DUTY).contains(n))
+                .ok_or("Invalid NVIDIA minimum")?;
+            (Some(min), &tail[1..])
+        } else {
+            (None, tail)
+        };
         if expected >= 512
             || id.parse() != Ok(expected)
             || name.is_empty()
@@ -45,6 +58,7 @@ impl Fan {
         }
         Ok(Self {
             gpu: *kind == "G",
+            nv_min,
             name: name.to_string(),
             rpm: rpm.parse().map_err(|_| "Invalid RPM")?,
             reason: reason.to_string(),
@@ -55,6 +69,9 @@ impl Fan {
     pub fn writable(&self) -> bool {
         self.reason == "-"
     }
+    pub fn minimum(&self) -> u8 {
+        self.nv_min.unwrap_or(rflow::MIN_DUTY)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -62,6 +79,7 @@ pub struct Sample {
     pub raw: f32,
     pub rpm: u32,
     pub applied: u8,
+    pub driver_auto: bool,
     pub trip: u8,
     pub gpu: u32,
     pub gpu_status: GpuStatus,
@@ -76,11 +94,19 @@ impl Sample {
     }
 }
 
+#[cfg(test)]
 fn parse(line: &str) -> Result<Sample, String> {
+    parse_for(line, None)
+}
+
+fn parse_for(line: &str, nv_min: Option<u8>) -> Result<Sample, String> {
     if let Some(reason) = line.strip_prefix("ERROR ") {
         return Err(reason.to_owned());
     }
-    let (line, gpu_status) = if let Some(s) = line.strip_suffix(" GPU_WAIT") {
+    let driver_auto = line.ends_with(" NVIDIA_AUTO");
+    let (line, gpu_status) = if let Some(s) = line.strip_suffix(" NVIDIA_AUTO") {
+        (s, GpuStatus::Ready)
+    } else if let Some(s) = line.strip_suffix(" GPU_WAIT") {
         (s, GpuStatus::CpuOnly)
     } else if let Some(s) = line.strip_suffix(" GPU_PARTIAL") {
         (s, GpuStatus::Partial)
@@ -120,13 +146,20 @@ fn parse(line: &str) -> Result<Sample, String> {
         && rpm <= 30000
         && (gpu_status != GpuStatus::HotMissing || matches!(applied, 0 | 100))
         && (gpu_status != GpuStatus::CpuOnly || gpu == 0)
-        && (applied == 0 || ((40..=100).contains(&applied) && (150..=10000).contains(&rpm)))
+        && (!driver_auto
+            || nv_min.is_some() && applied == 0 && (rpm == 0 || (150..=10000).contains(&rpm)))
+        && (nv_min.is_none()
+            || trip == rflow::FALLBACK && gpu == 0 && gpu_status == GpuStatus::Ready)
+        && (applied == 0
+            || ((nv_min.unwrap_or(rflow::MIN_DUTY)..=100).contains(&applied)
+                && (150..=10000).contains(&rpm)))
         && fields.next().is_none()
     {
         Ok(Sample {
             raw,
             rpm,
             applied,
+            driver_auto,
             trip,
             gpu,
             gpu_status,
@@ -364,6 +397,17 @@ pub struct Link {
     restored: bool,
 }
 impl Link {
+    pub fn group_minimum(&self, slot: usize) -> u8 {
+        self.targets
+            .iter()
+            .filter(|t| t.group == slot)
+            .map(|t| t.fan.minimum())
+            .max()
+            .unwrap_or(rflow::MIN_DUTY)
+    }
+    pub fn handed_off(&self) -> bool {
+        self.targets.iter().any(|t| t.sample.driver_auto)
+    }
     // The dashboard retains a read-only projection of the selected fans.
     // Only the control thread owns the live connection after handoff.
     pub fn detach(&mut self) -> Self {
@@ -395,7 +439,7 @@ impl Link {
             && self
                 .targets
                 .iter()
-                .all(|t| t.sample.applied > 0 || t.waiting)
+                .all(|t| t.sample.applied > 0 || t.waiting || t.sample.driver_auto)
     }
     pub fn grouped(&self) -> bool {
         self.automatic
@@ -487,7 +531,7 @@ impl Link {
         let mut fields = line.split('|');
         let mut spinning = true;
         for t in &mut self.targets {
-            let s = parse(fields.next().ok_or("Missing fan reading")?)?;
+            let s = parse_for(fields.next().ok_or("Missing fan reading")?, t.fan.nv_min)?;
             if s.gpu_status != GpuStatus::Ready {
                 if t.fan.gpu || !self.sources.hotter(t.group) {
                     return Err("Unexpected GPU sensor state".into());
@@ -497,10 +541,17 @@ impl Link {
                     spinning = false;
                 }
             }
-            if s.applied > 0 {
+            if t.sample.driver_auto && !s.driver_auto
+                || s.driver_auto && (!self.expecting_write || !t.fan.gpu)
+            {
+                return Err("Unexpected NVIDIA policy transition".into());
+            }
+            if s.applied > 0 || s.driver_auto {
                 t.waiting = false
             }
-            if (s.applied > 0) != self.expecting_write && !(t.waiting && s.applied == 0) {
+            if (s.applied > 0 || s.driver_auto) != self.expecting_write
+                && !(t.waiting && s.applied == 0)
+            {
                 return Err("Unexpected control state".into());
             }
             if s.applied == 0 && !t.fan.gpu {
@@ -509,7 +560,8 @@ impl Link {
                     t.fan.reason = crate::worker::FAST_WARNING.into();
                 }
             }
-            spinning &= t.waiting && s.rpm <= 10000 || (150..=10000).contains(&s.rpm);
+            spinning &=
+                (t.waiting || s.driver_auto) && s.rpm <= 10000 || (150..=10000).contains(&s.rpm);
             t.sample = s;
         }
         if fields.next().is_some() {
@@ -531,7 +583,10 @@ impl Link {
             if self.targets.len() != duties.len()
                 || !self.ready()
                 || self.targets.iter().any(|t| !t.fan.writable())
-                || duties.iter().any(|d| !(40.0..=100.0).contains(d))
+                || duties
+                    .iter()
+                    .zip(&self.targets)
+                    .any(|(d, t)| !(f32::from(t.fan.minimum())..=100.0).contains(d))
             {
                 return Err("Unsafe control request".into());
             }
@@ -582,8 +637,12 @@ impl Link {
             if let Some(error) = line.strip_prefix("ERROR ") {
                 return Err(error.to_string());
             }
-            for sample in line.split('|') {
-                parse(sample)?;
+            let mut fields = line.split('|');
+            for t in &self.targets {
+                parse_for(fields.next().ok_or("Missing fan reading")?, t.fan.nv_min)?;
+            }
+            if fields.next().is_some() {
+                return Err("Unexpected fan reading".into());
             }
         }
         Err("Restore unverified. Check fan speed and reboot if necessary.".into())
@@ -671,6 +730,47 @@ mod tests {
                 }
             }
             assert!((controller.reading.duty - curve.duty_at(target)).abs() <= 1.01);
+        }
+    }
+
+    #[test]
+    fn nvml_readings_are_bound_to_the_discovered_driver_and_floor() {
+        let f = Fan::from_row(
+            &[
+                "G",
+                "0",
+                "GPU",
+                "950",
+                "-",
+                "NVML:34",
+                "nv:GPU-0123456789abcdef:1",
+            ],
+            0,
+        )
+        .unwrap();
+        assert_eq!(f.minimum(), 34);
+        #[cfg(windows)]
+        assert_eq!(f.key.as_deref(), Some("nv:GPU-0123456789abcdef:1"));
+        assert!(parse_for("S 53 990 34", f.nv_min).is_ok());
+        assert!(parse_for("S 53 990 33", f.nv_min).is_err());
+        assert!(
+            parse_for("S 53 0 0 NVIDIA_AUTO", f.nv_min)
+                .unwrap()
+                .driver_auto
+        );
+        for line in [
+            "S 53 990 34 NVIDIA_AUTO",
+            "S 53 149 0 NVIDIA_AUTO",
+            "S 53 0 0 GPU_WAIT NVIDIA_AUTO",
+            "S 53 0 0 90 0 NVIDIA_AUTO",
+        ] {
+            assert!(parse_for(line, f.nv_min).is_err());
+        }
+        assert!(parse("S 53 0 0 NVIDIA_AUTO").is_err());
+        for kind in ["F", "G"] {
+            for bad in ["NVML:29", "NVML:41", "NVML:", "NVML:x"] {
+                assert!(Fan::from_row(&[kind, "0", "GPU", "950", "-", bad], 0).is_err());
+            }
         }
     }
 

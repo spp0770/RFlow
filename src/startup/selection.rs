@@ -243,7 +243,7 @@ impl Selection {
         for t in &link.targets {
             let idle = existing && t.fan.gpu && t.waiting && t.sample.applied == 0;
             if !idle
-                && (!(40..=100).contains(&t.sample.applied)
+                && (!(t.fan.minimum()..=100).contains(&t.sample.applied)
                     || !(150..=10000).contains(&t.sample.rpm))
             {
                 return Err(NOT_READY.into());
@@ -291,6 +291,8 @@ impl Selection {
             if !t.hardware.valid()
                 || t.group >= MAX_FANS
                 || !t.curve.valid()
+                || t.curve.points[0][1] < rflow::MIN_DUTY
+                    && !matches!(&t.hardware, Device::Graphics(k) if k.starts_with("nv:GPU-"))
                 || self.members[..i].iter().any(|other| {
                     other.hardware == t.hardware || other.group == t.group && other.curve != t.curve
                 })
@@ -369,7 +371,10 @@ impl Selection {
                     .enumerate()
                     .filter(|(_, f)| m.hardware.matches(f));
                 let (i, f) = matches.next().ok_or(MISMATCH)?;
-                if matches.next().is_some() || Device::identify(f)? != m.hardware {
+                if matches.next().is_some()
+                    || Device::identify(f)? != m.hardware
+                    || m.curve.points[0][1] < f.minimum()
+                {
                     return Err(MISMATCH.into());
                 }
                 Ok((i, m.group))
@@ -639,6 +644,28 @@ mod tests {
         assert!(gpu.check(&m).is_err());
     }
     #[test]
+    fn low_curve_requires_a_matching_nvidia_channel_and_live_limit() {
+        let mut p = plan();
+        p.members[2].group = 1;
+        p.members[2].curve.points[0][1] = 30;
+        p.check(&machine()).unwrap();
+        let description = format!(
+            "T\tCPU\tGPU\nG\t0\tRTX\t0\t-\tNVML:30\t{GPU}\nF\t1\t{OPT}\t2880\tProtected\nF\t2\t{SYS}\t860\t-\nF\t3\t{FAN}\t990\t-\nREADY"
+        );
+        p.authorize(&description).unwrap();
+        assert!(
+            p.authorize(&description.replace("NVML:30", "NVML:35"))
+                .is_err()
+        );
+        assert!(p.authorize(&description.replace("NVML:30\t", "")).is_err());
+        p.members[1].curve.points[0][1] = 39;
+        assert!(p.check(&machine()).is_err());
+        p.members[1].curve.points[0][1] = 40;
+        p.members[2].hardware = Device::Graphics("amd:0123456789abcdef:0".into());
+        assert!(p.check(&machine()).is_err());
+    }
+
+    #[test]
     fn binds_exact_channels_after_reordering_and_checks_protected_pump() {
         let p = plan();
         let description = format!(
@@ -776,7 +803,21 @@ mod tests {
         let targets = &a.link.as_ref().unwrap().targets;
         assert_eq!(targets[1].sample.applied, targets[2].sample.applied);
         if !paired {
+            let link = a.link.as_mut().unwrap();
+            let gpu = &mut link.targets[2];
+            gpu.fan.nv_min = Some(30);
+            gpu.sample.driver_auto = true;
+            gpu.sample.applied = 0;
+            gpu.sample.rpm = 0;
+            a.startup
+                .guard
+                .as_mut()
+                .unwrap()
+                .update_set(link, &mut a.groups)
+                .unwrap();
+            assert!(!a.resumable() && Selection::capture(&a).is_err());
             let gpu = &mut a.link.as_mut().unwrap().targets[2];
+            gpu.sample.driver_auto = false;
             gpu.waiting = true;
             gpu.sample.applied = 0;
             gpu.sample.rpm = 0;

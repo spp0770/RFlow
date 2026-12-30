@@ -1,6 +1,7 @@
 use super::*;
 fn fan(name: &str, rpm: u32, writable: bool) -> link::Fan {
     link::Fan {
+        nv_min: None,
         gpu: false,
         key: None,
         name: name.into(),

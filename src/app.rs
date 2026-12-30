@@ -16,9 +16,12 @@ pub const PLOT: Box2 = [99., 294., 533., 249.];
 pub const SLIDER_X: f32 = 710.;
 pub const SLIDER_W: f32 = 266.;
 
-pub fn xy(t: f32, duty: f32) -> Pos {
+pub fn xy(t: f32, duty: f32, minimum: u8) -> Pos {
     let [x, y, w, h] = PLOT;
-    [x + (t - 30.) / 70. * w, y + (100. - duty) / 60. * h]
+    [
+        x + (t - 30.) / 70. * w,
+        y + (100. - duty) / f32::from(100 - minimum) * h,
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -314,6 +317,9 @@ impl App {
         self.hub.tab == crate::hub::Tab::Curves && self.modal == Modal::None
     }
     pub fn can_edit(&self) -> bool {
+        if self.driver_only() {
+            return false;
+        }
         #[cfg(windows)]
         if self.startup.job.is_some()
             || self.startup.retry_pending()
@@ -341,6 +347,20 @@ impl App {
             .map_or(CHANNELS[self.profiles.selected], |l| {
                 l.targets[self.groups.focus].fan.name.as_str()
             })
+    }
+    pub fn minimum(&self) -> u8 {
+        self.link.as_ref().map_or(rflow::MIN_DUTY, |l| {
+            l.group_minimum(l.targets[self.groups.focus].group)
+        })
+    }
+    pub fn driver_only(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| {
+            let focused = &l.targets[self.groups.focus];
+            focused.sample.driver_auto
+                && l.targets
+                    .iter()
+                    .all(|t| t.group != focused.group || t.sample.driver_auto)
+        })
     }
     pub fn curve(&self) -> Curve {
         if let Some(slot) = self.slot() {
@@ -862,6 +882,7 @@ impl App {
             }
             Revert if self.can_edit() && self.slot().is_some() => {
                 self.groups.revert();
+                self.groups.constrain(self.link.as_ref().unwrap());
                 self.publish_curve();
                 self.message.clear();
                 self.drag = Nothing;
@@ -999,6 +1020,7 @@ impl App {
                 {
                     Ok(mut l) => {
                         l.imported = self.groups.has_import();
+                        self.groups.constrain(&l);
                         self.link = Some(l);
                         self.modal = Modal::None;
                         self.message.clear();
@@ -1096,13 +1118,14 @@ impl App {
             return;
         }
         let drag = self.drag;
+        let min = self.minimum();
         let curve = self.edit_curve();
         match drag {
             Action::Point(i) => {
                 let [left, top, w, h] = PLOT;
                 let t = (30. + 70. * (x - left) / w).round() as u8;
-                let d = (100. - 60. * (y - top) / h).round() as u8;
-                curve.edit(i, t, d);
+                let d = (100. - f32::from(100 - min) * (y - top) / h).round() as u8;
+                curve.edit(i, t, d.max(min));
             }
             Action::Slider(i) => {
                 let (lo, hi) = LIMITS[i];
@@ -1119,11 +1142,16 @@ impl App {
             return;
         }
         let selected = self.selected;
+        let min = self.minimum();
         let c = self.edit_curve();
         match selected {
             Action::Point(i) => {
                 let [x, y] = c.points[i];
-                c.edit(i, x.saturating_add_signed(dx), y.saturating_add_signed(dy));
+                c.edit(
+                    i,
+                    x.saturating_add_signed(dx),
+                    y.saturating_add_signed(dy).max(min),
+                );
             }
             Action::Slider(i) => {
                 let (lo, hi) = LIMITS[i];
@@ -1408,7 +1436,9 @@ mod continuity_tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(10));
         }
-        let picks = if group {
+        let picks = if mode == "--fake-nv" {
+            vec![(0, 0), (2, 0), (3, 1), (4, 1)]
+        } else if group {
             vec![(0, 0), (2, 0), (3, 1)]
         } else {
             vec![(0, 0)]
@@ -1431,6 +1461,48 @@ mod continuity_tests {
         assert!(a.can_park());
         (a, events)
     }
+    #[test]
+    #[ignore = "Uses a separate Rust hardware fixture"]
+    fn nvidia_fallback_keeps_the_parked_cpu_and_case_session_editable() {
+        let (mut a, events) = engage("--fake-nv", true);
+        assert_eq!(a.minimum(), 40);
+        a.action(Action::Point(0));
+        a.adjust(0, -50);
+        assert_eq!(a.curve().points[0][1], 40);
+        a.action(Action::Focus(2));
+        assert_eq!(a.minimum(), 30);
+        a.action(Action::Point(0));
+        a.drag_to(xy(30., 30., a.minimum()));
+        assert_eq!(a.curve().points[0][1], 30);
+        a.adjust(0, -1);
+        assert_eq!(a.curve().points[0][1], 30);
+        assert_eq!(
+            events.recv_timeout(Duration::from_millis(3300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        a.sync_control();
+        let l = a.link.as_ref().unwrap();
+        assert!(a.active() && a.can_park() && l.handed_off() && a.driver_only());
+        assert!(
+            l.targets[..2]
+                .iter()
+                .all(|t| (40..100).contains(&t.sample.applied))
+        );
+        assert!(
+            l.targets[2..]
+                .iter()
+                .all(|t| t.sample.driver_auto && t.sample.applied == 0 && !t.waiting)
+        );
+        assert_eq!(l.targets[3].sample.rpm, 0);
+        assert!(!a.can_edit());
+        a.action(Action::Focus(1));
+        assert!(a.can_edit());
+        a.action(Action::Preset(2));
+        assert_eq!(a.curve(), Curve::preset(2));
+        a.stop();
+        assert!(a.control.is_none() && a.modal == Modal::None);
+    }
+
     #[test]
     #[ignore = "Uses a separate Rust hardware fixture"]
     fn unresponsive_dashboard_does_not_interrupt_group_or_heat_response() {
@@ -1466,7 +1538,7 @@ mod continuity_tests {
             assert!(a.active() && !a.updates.busy());
             a.action(Action::Preset(2));
             a.action(Action::Point(5));
-            a.drag_to(xy(90., 91.));
+            a.drag_to(xy(90., 91., a.minimum()));
             assert_eq!(a.curve().points[5], [90, 91]);
             a.action(Action::Smoothing(true));
             a.action(Action::Slider(3));

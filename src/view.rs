@@ -168,6 +168,12 @@ impl View<'_> {
         c.flow([319., 10., if active || retry { 334. } else { 478. }, 53.]);
         let (mode, ink) = if retry {
             ("PAUSED", GOLD)
+        } else if active
+            && a.link
+                .as_ref()
+                .is_some_and(|l| l.handed_off() && l.targets.iter().all(|t| t.sample.applied == 0))
+        {
+            ("DRIVER AUTO", GOLD)
         } else if active {
             ("CONTROL ACTIVE", MINT)
         } else if a.link.is_some() {
@@ -617,7 +623,7 @@ impl View<'_> {
             c.rect([179., y + 37., 673., 1.], 0., LINE);
         }
         for (j,line) in [
-            "I verified these fans can run at 40% and no other app is controlling them.",
+            "I verified these fans can run at the lowest curve speed and no other app controls them.",
             "Fans start at full speed and return to full speed at the emergency limit.",
             "Esc restores automatic control for all selected fans. A driver crash may require a reboot.",
         ].iter().enumerate(){
