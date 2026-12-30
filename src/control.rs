@@ -1,7 +1,7 @@
 //! An active session has one owner. UI refresh, drawing, and the tray never
 //! clock an established control loop. The child still enforces its watchdog.
 use crate::{
-    groups::Groups,
+    groups::{Groups, tick_curve},
     link::{Link, Sample},
     worker::{MAX_FANS, Result},
 };
@@ -238,18 +238,22 @@ impl Drive {
                 }
             } else {
                 let curve = live[0].unwrap_or(self.curve);
-                let reading = self
-                    .ctl
-                    .tick_with_margin(&curve, sample.raw, dt, sample.margin())?;
+                let minimum = self.link.targets[0].minimum();
+                let reading = tick_curve(
+                    &mut self.ctl,
+                    curve,
+                    minimum,
+                    sample.raw,
+                    dt,
+                    sample.margin(),
+                )?;
                 #[cfg(windows)]
                 let minimum = if self.guard.is_some() {
-                    42.
+                    minimum.max(42)
                 } else {
-                    f32::from(self.link.targets[0].minimum())
+                    minimum
                 };
-                #[cfg(not(windows))]
-                let minimum = f32::from(self.link.targets[0].minimum());
-                self.link.request(reading.duty.max(minimum))?;
+                self.link.request(reading.duty.max(f32::from(minimum)))?;
                 frame.readings[0] = reading;
             }
             // Only keep the newest snapshot. A blocked window cannot fill

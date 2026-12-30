@@ -9,6 +9,25 @@ use rflow::{Controller, Curve};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+// Apply the same point-by-point floor as the editor before interpolating.
+// The floor can change mid-session when a calibration loses stability.
+pub(crate) fn tick_curve(
+    controller: &mut Controller,
+    curve: Curve,
+    minimum: u8,
+    raw: f32,
+    dt: f32,
+    margin: i32,
+) -> Result<rflow::Reading, &'static str> {
+    // Raising points must never make an invalid source curve acceptable.
+    let curve = if curve.points[0][1] < minimum && curve.valid() {
+        curve.bounded(minimum)
+    } else {
+        curve
+    };
+    controller.tick_with_margin(&curve, raw, dt, margin)
+}
+
 // A board curve can include the hottest reporting GPU. Graphics fan
 // channels always contribute their own temperature independently.
 // Older layouts and protected selections had a single "gaming" boolean.
@@ -103,6 +122,10 @@ pub struct Groups {
 impl Groups {
     pub fn new(cpu: Curve) -> Self {
         let layout = Layout::load().unwrap_or_else(|| Layout::initial(cpu));
+        Self::from_layout(layout)
+    }
+
+    fn from_layout(layout: Layout) -> Self {
         Self {
             picks: vec![],
             menu: None,
@@ -225,15 +248,23 @@ impl Groups {
         }
         Ok(layout)
     }
-    pub(crate) fn accept(&mut self, layout: Layout) {
+    pub(crate) fn accept(&mut self, layout: Layout, slots: impl IntoIterator<Item = usize>) {
+        // A startup or guide override takes precedence over layout.curves.
+        // Keep it in sync with the actual saved points after a floor change.
+        // Imported groups omitted from this session are not part of this save.
+        for slot in slots {
+            if self.working[slot].is_some() {
+                self.working[slot] = Some(layout.curves[slot]);
+                self.approved[slot] = self.working[slot];
+            }
+        }
         self.layout = layout;
-        self.approved = self.working;
         self.saved = self.layout.clone();
     }
     pub fn save(&mut self, link: &Link) -> io::Result<()> {
         let layout = self.snapshot(link)?;
         profile::write_json(&profile::path()?.with_file_name("groups.json"), &layout)?;
-        self.accept(layout);
+        self.accept(layout, link.targets.iter().map(|t| t.group));
         Ok(())
     }
     pub fn dirty(&self) -> bool {
@@ -289,7 +320,14 @@ impl Groups {
         for (i, raw) in max.into_iter().enumerate() {
             if raw > 0. {
                 let curve = edits[i].unwrap_or_else(|| self.curve(i));
-                self.controllers[i].tick_with_margin(&curve, raw, dt, margin[i])?;
+                tick_curve(
+                    &mut self.controllers[i],
+                    curve,
+                    minimum[i],
+                    raw,
+                    dt,
+                    margin[i],
+                )?;
             }
         }
         let mut duties = [0.; MAX_FANS];
@@ -306,6 +344,46 @@ impl Groups {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepting_a_raised_floor_updates_only_saved_overrides() {
+        let mut low = Curve::preset(0);
+        low.points[0][1] = 30;
+        let mut old = Layout::initial(Curve::preset(1));
+        old.assignments.push(("Previous fan".into(), 3));
+        let mut groups = Groups::from_layout(old.clone());
+        groups.use_approved(2, low);
+        groups.use_approved(3, Curve::preset(0));
+        *groups.edit(3) = Curve::preset(2);
+        let raised = low.bounded(40);
+        let mut next = old;
+        next.curves[2] = raised;
+        groups.accept(next, [0, 2, 2]);
+        assert_eq!(groups.curve(2), raised);
+        assert_eq!(groups.working[0], None);
+        assert_eq!(groups.curve(3), Curve::preset(2));
+        assert!(groups.dirty());
+        groups.revert();
+        assert_eq!(groups.curve(2), raised);
+        assert_eq!(groups.curve(3), Curve::preset(0));
+        assert!(!groups.dirty());
+    }
+
+    #[test]
+    fn raised_floor_matches_editor_before_interpolation() {
+        let mut curve = Curve::preset(1);
+        curve.points = [[30, 30], [50, 60], [62, 65], [71, 72], [78, 85], [87, 100]];
+        let mut ctl = Controller::default();
+        let read = |ctl: &mut Controller, min| tick_curve(ctl, curve, min, 40., 0.75, 43_000);
+        assert_eq!(read(&mut ctl, 30).unwrap().duty, 45.);
+        assert_eq!(read(&mut ctl, 40).unwrap().duty, 50.);
+        assert_eq!(
+            read(&mut ctl, 40).unwrap().duty,
+            curve.bounded(40).duty_at(40.)
+        );
+        curve.points[0][1] = 0;
+        assert!(tick_curve(&mut ctl, curve, 40, 40., 0.75, 43_000).is_err());
+    }
+
     #[test]
     fn old_global_selection_migrates_to_independent_curve_sources() {
         let layout = Layout::initial(Curve::preset(0));

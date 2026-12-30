@@ -515,33 +515,17 @@ pub trait Hardware {
                     if channels.iter().any(Channel::unexpected_stop) {
                         recheck_nvidia(self, &mut channels, received)?;
                     }
-                    let probe =
-                        calibration.update(&mut channels, mask, gpu_status, Instant::now())?;
+                    let now = Instant::now();
+                    let probe = calibration.update(&mut channels, mask, gpu_status, now)?;
                     // Propagate emergency floors from the newest raw samples
                     // to the entire group, even between two dashboard ticks.
                     let mut demand = [0; MAX_FANS];
                     for c in &mut channels {
                         if let Some(role) = c.role {
-                            // Latch a loss of stability. Oscillating between a low
-                            // target and the fallback would create repeated bursts.
-                            if matches!(
-                                c.cal.stage,
-                                calibration::Stage::Idle | calibration::Stage::Done
-                            ) && c.cal.limit.is_some_and(|l| {
-                                c.recheck
-                                    .as_ref()
-                                    .is_some_and(|r| r.expired(Instant::now()))
-                                    || c.recheck.is_none() && !l.usable(role, c.rpm)
-                            }) {
-                                c.cal.limit = None;
-                                c.recheck = None;
-                                c.cal.stage = calibration::Stage::Revoked;
-                            }
                             let floor = c
                                 .cal
-                                .limit
-                                .filter(|l| c.recheck.is_none() && l.usable(role, c.rpm))
-                                .map_or_else(|| self.minimum(c.index), |l| u32::from(l.minimum()));
+                                .checked_minimum(role, c.rpm, &mut c.recheck, now)
+                                .map_or_else(|| self.minimum(c.index), u32::from);
                             c.duty = c.duty.max(floor);
                         }
                         // A hot idle GPU can still need help from its

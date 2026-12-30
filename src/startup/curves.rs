@@ -30,7 +30,13 @@ impl Local {
 
     pub(super) fn accept(self, a: &mut App) {
         match self {
-            Self::Groups(layout) => a.groups.accept(layout),
+            Self::Groups(layout) => {
+                let slots = a
+                    .link
+                    .iter()
+                    .flat_map(|l| l.targets.iter().map(|t| t.group));
+                a.groups.accept(layout, slots);
+            }
             Self::Profiles(profiles) => a.saved = profiles,
         }
     }

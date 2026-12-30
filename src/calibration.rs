@@ -64,6 +64,32 @@ pub struct Feedback {
     pub limit: Option<Limit>,
 }
 impl Feedback {
+    // Only the active probe deliberately runs below the old limit. Fans
+    // waiting their turn or interrupted by load are still on normal control.
+    // Latch a failure so a faster reading at the fallback duty cannot revive it.
+    pub(super) fn checked_minimum(
+        &mut self,
+        role: Role,
+        rpm: u32,
+        recheck: &mut Option<Recheck>,
+        now: Instant,
+    ) -> Option<u8> {
+        let limit = self.limit?;
+        if let Some(check) = recheck {
+            if !check.expired(now) {
+                return None;
+            }
+        } else if limit.usable(role, rpm) {
+            return Some(limit.minimum());
+        }
+        if self.stage != Stage::Testing {
+            self.limit = None;
+            self.stage = Stage::Revoked;
+            *recheck = None;
+        }
+        None
+    }
+
     pub fn suffix(self, out: &mut String) {
         use std::fmt::Write;
         if self == Self::default() {
@@ -285,7 +311,7 @@ pub(super) struct Recheck {
     samples: u8,
 }
 impl Recheck {
-    pub(super) fn expired(&self, now: Instant) -> bool {
+    fn expired(&self, now: Instant) -> bool {
         self.since.is_some_and(|t| now.duration_since(t) > MAX_STEP)
     }
     pub(super) fn ready(&mut self, now: Instant, duty: u32, rpm: u32, reference: u32) -> bool {
@@ -378,6 +404,56 @@ mod tests {
             now += Duration::from_secs(1);
             assert_eq!(check.ready(now, 42, 850, 800), i == 4);
         }
+    }
+    #[test]
+    fn retest_latches_lost_stability_except_during_the_probe() {
+        let now = Instant::now();
+        let limit = Limit {
+            tested: 25,
+            rpm: 700,
+            reference: 950,
+        };
+        for stage in [Stage::Idle, Stage::Done, Stage::Waiting, Stage::Interrupted] {
+            let mut cal = Feedback {
+                stage,
+                limit: Some(limit),
+            };
+            let mut check = None;
+            assert_eq!(
+                cal.checked_minimum(Role::Cpu, 700, &mut check, now),
+                Some(30)
+            );
+            assert_eq!(cal.checked_minimum(Role::Cpu, 550, &mut check, now), None);
+            assert_eq!(cal.stage, Stage::Revoked);
+            assert_eq!(cal.checked_minimum(Role::Cpu, 950, &mut check, now), None);
+        }
+        let mut cal = Feedback {
+            stage: Stage::Testing,
+            limit: Some(limit),
+        };
+        assert_eq!(cal.checked_minimum(Role::Cpu, 550, &mut None, now), None);
+        assert_eq!(cal.stage, Stage::Testing);
+        assert_eq!(cal.limit, Some(limit));
+    }
+    #[test]
+    fn waiting_fan_cannot_keep_an_expired_reference_check() {
+        let now = Instant::now();
+        let mut cal = Feedback {
+            stage: Stage::Waiting,
+            limit: Some(Limit {
+                tested: 25,
+                rpm: 510,
+                reference: 820,
+            }),
+        };
+        let mut check = Some(Recheck::default());
+        assert!(!check.as_mut().unwrap().ready(now, 40, 650, 820));
+        assert_eq!(cal.checked_minimum(Role::Cpu, 650, &mut check, now), None);
+        assert_eq!(cal.stage, Stage::Waiting);
+        let late = now + MAX_STEP + Duration::from_secs(1);
+        assert_eq!(cal.checked_minimum(Role::Cpu, 650, &mut check, late), None);
+        assert_eq!(cal.stage, Stage::Revoked);
+        assert!(cal.limit.is_none() && check.is_none());
     }
     #[test]
     fn only_a_named_fan_accepts_a_valid_report() {
