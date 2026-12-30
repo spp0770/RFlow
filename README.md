@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.6. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.7. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -161,7 +161,9 @@ The visible dashboard and the full sensor list refresh once a second. When minim
 
 A missing reading alone never triggers full speed. If a GPU already reached its emergency limit before its reading disappeared, RFlow keeps emergency cooling active on the affected group until that GPU reports a safe temperature. CPU heat protection stays active throughout.
 
-RFlow requires valid temperatures before taking control. A directly controlled graphics fan still requires its own live temperature and RPM. A stalled fan, missing required sensor, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason and last readings in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
+RFlow requires valid temperatures before taking control. A directly controlled graphics fan still requires its own live temperature and RPM. A stalled fan, missing required sensor, lost communication or a pump warning can stop the session. High temperature normally raises fan demand to 100%. The last control error stays visible on **Fan curve** after you dismiss it. RFlow also saves one local fault report with the time, reason, last readings, session type and whether an automatic retry was scheduled in `last-stop.json` beside `profiles.json` (on Windows, `%LOCALAPPDATA%\RFlow`). Each new control fault replaces the previous report. Normal stops and choosing to exit do not erase it.
+
+**If the system clock changes**, control keeps running. RFlow measures the time between requests and the age of sensor readings with a timer that includes sleep and ignores changes to the time of day. A real request gap over 2.2 seconds or a batch older than one second before a write still triggers a restore attempt.
 
 **Automatic recovery on Windows** works for saved curves that the protected sign-in copy was already running and had verified. After sleep or a temporary timing or hardware bus interruption, RFlow waits for confirmation that the original fan settings were restored. It then waits ten seconds after wake or interruption and scans the saved hardware again, even in the tray. Choose **Cancel retry** or press **Esc** to keep control off.
 

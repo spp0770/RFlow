@@ -612,6 +612,15 @@ impl App {
         self.modal = Modal::None;
         self.message.clear();
         let was_active = link.armed;
+        let session_kind = if !was_active {
+            "preview"
+        } else {
+            #[cfg(windows)]
+            let startup = self.startup.guard.is_some();
+            #[cfg(target_os = "linux")]
+            let startup = false;
+            if startup { "windows_startup" } else { "manual" }
+        };
         let count = link.targets.len();
         let mut summary = Vec::new();
         if was_active || fault.is_some() {
@@ -649,19 +658,26 @@ impl App {
             let text = match &result {
                 Err(e) => format!("{reason} {e}"),
                 Ok(()) if was_active => {
-                    format!("{reason} Original fan settings restored.")
+                    let end = if reason.ends_with(['.', '?', '!']) {
+                        ""
+                    } else {
+                        "."
+                    };
+                    format!("{reason}{end} Original fan settings restored.")
                 }
                 Ok(()) => reason.to_owned(),
             };
-            let _ = profile::record_fault(&text, &summary);
             self.last_fault = Some(format!("Last stop · {text}"));
             #[cfg(windows)]
-            {
-                if eligible && result.is_ok() && crate::startup::retry(self, reason) {
-                    return;
-                }
-                self.startup.cancel_retry();
+            let retry = eligible && result.is_ok() && crate::startup::retry(self, reason);
+            #[cfg(target_os = "linux")]
+            let retry = false;
+            let _ = profile::record_fault(&text, &summary, session_kind, retry);
+            if retry {
+                return;
             }
+            #[cfg(windows)]
+            self.startup.cancel_retry();
             self.error(text);
         } else if was_active && count > 1 {
             self.message = format!("Original settings restored for {count} fans.");

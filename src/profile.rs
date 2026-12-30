@@ -38,13 +38,19 @@ pub fn load() -> io::Result<Profiles> {
 
 // Keep one local fault report, never a stream of fan readings. The file
 // is diagnostic only and never grants control or changes startup settings.
-pub fn record_fault(reason: &str, samples: &[serde_json::Value]) -> io::Result<()> {
+pub fn record_fault(
+    reason: &str,
+    samples: &[serde_json::Value],
+    session: &str,
+    retry_scheduled: bool,
+) -> io::Result<()> {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let data = serde_json::json!({
         "version":env!("CARGO_PKG_VERSION"),"unix_time":time.as_secs(),
-        "reason":reason,"last_readings":samples
+        "reason":reason,"last_readings":samples,
+        "session":session,"retry_scheduled":retry_scheduled
     });
     #[cfg(not(test))]
     let file = path()?.with_file_name("last-stop.json");
@@ -55,6 +61,8 @@ pub fn record_fault(reason: &str, samples: &[serde_json::Value]) -> io::Result<(
     {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
         assert_eq!(saved["reason"], reason);
+        assert_eq!(saved["session"], session);
+        assert_eq!(saved["retry_scheduled"], retry_scheduled);
         assert_eq!(
             saved["last_readings"].as_array().unwrap().len(),
             samples.len()

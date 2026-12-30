@@ -3,19 +3,19 @@
 use std::{
     io::{self, BufRead, Write},
     sync::mpsc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
+
+#[path = "watchdog.rs"]
+mod watchdog;
+use watchdog::Stamp;
 
 pub type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_millis(2200);
+const MAX_BATCH: Duration = Duration::from_secs(1);
 pub const HEARTBEAT: &str = "Controller heartbeat expired";
 pub const STALE_BATCH: &str = "Stale control batch";
-// Elapsed monotonic time is authoritative. Wall time also detects suspend
-// on systems where the monotonic clock pauses. A small backward time
-// correction is not a missed heartbeat.
-fn expired(elapsed: Duration, wall: SystemTime, limit: Duration) -> bool {
-    elapsed > limit || wall.elapsed().unwrap_or_else(|e| e.duration()) > limit
-}
+
 #[path = "pattern.rs"]
 mod pattern;
 pub use pattern::{FAST_TACH, FAST_WARNING, Pattern, READS};
@@ -260,18 +260,17 @@ pub trait Hardware {
         let use_gpu = channels.iter().any(|c| c.gaming);
         let mut gpu = GpuTemps::default();
         let mut active = false;
-        let mut last = Instant::now();
-        let mut wall = SystemTime::now();
+        let mut last = Stamp::now()?;
         let result: Result<()> = (|| {
             while let Some(cmd) = read()? {
                 if cmd == "STOP" {
                     break;
                 }
-                if expired(last.elapsed(), wall, TIMEOUT) {
+                let received = Stamp::now()?;
+                if received.expired_since(last, TIMEOUT) {
                     return Err(HEARTBEAT.into());
                 }
-                last = Instant::now();
-                wall = SystemTime::now();
+                last = received;
                 let mut fields = cmd.split_whitespace();
                 let setting = match fields.next() {
                     Some("SET") => true,
@@ -395,7 +394,7 @@ pub trait Hardware {
                             continue;
                         }
                         c.duty = demand[c.group];
-                        if expired(last.elapsed(), wall, Duration::from_secs(1)) {
+                        if Stamp::now()?.expired_since(received, MAX_BATCH) {
                             return Err(STALE_BATCH.into());
                         }
                         active = true;
@@ -497,6 +496,7 @@ mod tests {
         board: u32,
         paired: bool,
         after: Option<u32>,
+        slow_sample: bool,
         actions: Vec<(usize, u32)>,
     }
     #[test]
@@ -527,21 +527,6 @@ mod tests {
         assert_eq!(sample(&[Some(62000), Some(67000)]), (Ready, 67000));
     }
 
-    #[test]
-    fn small_clock_corrections_do_not_mask_real_heartbeat_gaps() {
-        let now = SystemTime::now();
-        assert!(!expired(
-            Duration::from_millis(500),
-            now + Duration::from_millis(200),
-            TIMEOUT
-        ));
-        assert!(expired(Duration::from_secs(3), now, TIMEOUT));
-        assert!(expired(
-            Duration::from_millis(100),
-            now - Duration::from_secs(10),
-            TIMEOUT
-        ));
-    }
     const LOCK: &str = "USB pump detected";
     impl Hardware for Bench {
         fn paired_fan(&self, i: usize) -> bool {
@@ -561,6 +546,10 @@ mod tests {
             "T\tProcessor\tGPU\nF\t0\tCPU_FAN\t900\t-\nG\t1\tGPU\t3050\t-\nREADY".into()
         }
         fn sample(&mut self, i: usize) -> Result<(u32, u32)> {
+            if self.slow_sample && !self.actions.is_empty() {
+                self.slow_sample = false;
+                std::thread::sleep(MAX_BATCH + Duration::from_millis(50));
+            }
             Ok((49000, if i == 0 { self.board } else { 3050 }))
         }
         fn apply(&mut self, i: usize, v: u32) -> Result<()> {
@@ -581,6 +570,31 @@ mod tests {
         Bench {
             board,
             ..Default::default()
+        }
+    }
+    #[test]
+    fn late_requests_and_slow_sensor_batches_restore_before_the_next_write() {
+        for reason in [HEARTBEAT, STALE_BATCH] {
+            let mut hw = bench(900);
+            hw.slow_sample = reason == STALE_BATCH;
+            let mut n = 0;
+            let result = hw.serve(
+                "OPEN 1 0 0 0",
+                || {
+                    n += 1;
+                    if n == READS + 2 && reason == HEARTBEAT {
+                        std::thread::sleep(TIMEOUT + Duration::from_millis(50));
+                    }
+                    Ok(match n {
+                        ..=READS => Some("READ".into()),
+                        _ if n <= READS + 2 => Some("SET 50 50".into()),
+                        _ => None,
+                    })
+                },
+                |_| Ok(()),
+            );
+            assert_eq!(result.unwrap_err(), format!("RESTORED {reason}"));
+            assert_eq!(hw.actions, [(1, 100), (0, 100), (0, 0), (1, 0)]);
         }
     }
     fn batch(hw: &mut Bench, screen: Screen) -> Result<()> {
