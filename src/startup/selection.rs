@@ -98,6 +98,86 @@ impl Device {
     }
 }
 impl Plan {
+    // Curve edits must not clear the checkbox. Only link an active session
+    // to the same hardware, groups and temperature sources. A user can pick
+    // the same fans in another order without changing their identities.
+    pub(super) fn linked(&self, a: &App) -> bool {
+        let Some(link) = a.link.as_ref().filter(|l| l.armed) else {
+            return false;
+        };
+        match self {
+            Self::Cpu(old) => {
+                old.board == a.machine.board
+                    && old.cpu == a.machine.cpu
+                    && old.slot == a.profiles.selected
+                    && !link.grouped()
+                    && link.targets.len() == 1
+                    && link.targets[0].fan.name == FAN
+                    && !link.targets[0].fan.gpu
+                    && link.targets[0].fan.writable()
+                    && !link.sources.hotter(link.targets[0].group)
+            }
+            Self::Fans(plan) => {
+                plan.board == a.machine.board
+                    && plan.cpu == a.machine.cpu
+                    && plan.members.len() == link.targets.len()
+                    && plan.members.iter().all(|m| {
+                        link.targets.iter().any(|t| {
+                            t.group == m.group
+                                && t.fan.writable()
+                                && m.hardware.matches(&t.fan)
+                                && (t.fan.gpu
+                                    || plan.sources.hotter(m.group) == link.sources.hotter(m.group))
+                        })
+                    })
+            }
+        }
+    }
+
+    pub(super) fn curves_match(&self, a: &App) -> bool {
+        match self {
+            Self::Cpu(old) => old.curve == a.curve(),
+            Self::Fans(plan) => plan.members.iter().all(|m| {
+                m.curve
+                    == if a.slot().is_some() {
+                        a.groups.curve(m.group)
+                    } else {
+                        a.curve()
+                    }
+            }),
+        }
+    }
+
+    // Revalidate the live set, then copy only curve data into the existing
+    // approval. Never infer additional startup permissions from a local file.
+    pub(super) fn edited(&self, a: &App) -> Result<Self> {
+        if !self.linked(a) {
+            return Err(MISMATCH.into());
+        }
+        Selection::capture(a)?;
+        let mut next = self.clone();
+        match &mut next {
+            Self::Cpu(old) => {
+                if !super::supported(&a.machine) || a.curve().points[0][1] < 42 {
+                    return Err(
+                        "The original CPU_FAN startup profile requires at least 42%.".into(),
+                    );
+                }
+                old.curve = a.curve();
+            }
+            Self::Fans(plan) => {
+                for m in &mut plan.members {
+                    m.curve = if a.slot().is_some() {
+                        a.groups.curve(m.group)
+                    } else {
+                        a.curve()
+                    };
+                }
+                plan.check(&a.machine)?;
+            }
+        }
+        Ok(next)
+    }
     pub(super) fn read(dir: &Path) -> Result<Self> {
         let path = dir.join("resume.json");
         if !sync::plain(&path) || fs::metadata(&path).map_err(super::err)?.len() > 32768 {
@@ -134,14 +214,7 @@ impl Plan {
                 plan.cpu == a.machine.cpu
                     && plan.board == a.machine.board
                     && plan.matches(link)
-                    && plan.members.iter().all(|m| {
-                        m.curve
-                            == if link.grouped() {
-                                a.groups.curve(m.group)
-                            } else {
-                                a.curve()
-                            }
-                    })
+                    && self.curves_match(a)
             }
         }
     }

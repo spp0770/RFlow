@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.11.7. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.11.8. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -91,9 +91,9 @@ The first normal launch of a major or minor release opens setup, even if an olde
 
 **Live editing** becomes available after the fan response checks pass. Drag any of the six points, change a preset, or adjust smoothing. The active curve updates on the next 750 ms control cycle and keeps its temperature history. The fan still follows its ramp limits. A shared curve changes all fans using that curve together. Hover over or select an **i** beside a slider for an explanation.
 
-**Revert** undoes unsaved edits across the current curves. Save local edits with **Save profile** or **Save curves**. When editing a group that Windows started automatically, choose **Save for startup** to replace the approved curves for those same fans. Unsaved group changes end with the session and prevent automatic recovery while pending.
+**Revert** undoes unsaved edits across the current curves. Choose **Save profile** or **Save curves**, or press **Ctrl+S**. With **Apply these curve settings at Windows sign-in** checked for the active fans, one save updates the local settings and Windows startup together, including smoothing. Edits take effect live. They reach disk only when you save. Until then, automatic recovery is paused.
 
-In the manual editor, a single motherboard fan uses the four original profiles unless you load a saved startup group. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Your Windows startup selection stays separate. Saving group settings never enables control at sign-in.
+In the manual editor, a single motherboard fan uses the four original profiles unless you load a saved startup group. Multiple fans and GPU fans use eight separate curve slots. Curve 1 initially copies the profile you had open. GPU fans start on Curve 2 and recognized system fans on Curve 3. Saving offline profiles, previews or an unchecked selection never enables control at sign-in.
 
 Graphics fans always contribute their own GPU temperature. If a curve includes both motherboard and graphics fans, **CPU + linked** uses the CPU and the linked GPUs. **CPU + all** also includes other reporting GPUs. A shared curve follows its hottest input. If a member hits a thermal override, the worker applies the higher minimum to the entire group.
 
@@ -131,7 +131,7 @@ You can have RFlow apply up to eight fans at **Windows sign-in**. Setup is optio
 1. Open a signed release as administrator once. If you already enabled the desired preset in setup, go to step 4. Choose **Restore & stop** before changing an active selection.
 2. On **Fan curve**, choose **Enable Control**. Select every fan you want at sign-in, choose their curve numbers and preview the readings. Leave pumps and any uncertain connections out.
 3. Save your curves, then choose **Review & enable** and **Confirm & enable**. Watch the speeds and check that all the intended fans respond.
-4. Check **Apply these curve settings at Windows sign-in** below the graph. If a different set is already saved, choose **Replace Windows startup curve settings**. Wait for the saved message. No further confirmation is needed at sign-in.
+4. Check **Apply these curve settings at Windows sign-in** below the graph to save the active curves locally and for startup. If a different set is already saved, choose **Replace Windows startup curve settings**. Wait for the saved message. No further confirmation is needed at sign-in.
 
 ![Windows sign-in checkbox below a four-fan selection with two graphics fans sharing Curve 2, using simulated readings](docs/startup.png)
 
@@ -139,7 +139,9 @@ With no fans connected, **Start minimized with Windows · Monitor only** opens t
 
 To change just the temperature source on an existing Windows fan group, choose **Restore & stop** if active, then **Enable Control → Load startup fans**. This loads the approved assignments, curves and smoothing for review. Change the source, preview the readings, then choose **Review & enable → Confirm & enable** if the list looks right. Check **Replace Windows startup curve settings** to use the change at sign-in.
 
-RFlow saves a separate copy of the active fans, each curve’s temperature source, assignments, curves and smoothing under Program Files. Changes to `profiles.json` or `groups.json` cannot silently change the approved selection. Older versions used one temperature source for all motherboard fans. Each curve keeps that choice until you change it. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
+The checkbox stays checked while you edit curves for the same fans, groups and temperature sources, even when you selected the fans manually in a different order. If an older version saved different curves locally and for startup, open the set you want, enable control and choose **Save curves** with the box checked. You can do this without moving a point. RFlow keeps the displayed curves in both places. If saving fails, review the message and retry or revert the edits.
+
+The approved settings under Program Files protect which fans can run at sign-in. Editing `profiles.json` or `groups.json` outside RFlow cannot grant control. Changing fans, groups or sources requires an explicit startup selection. An existing CPU_FAN-only task keeps its original profile checks. If that profile changed, **Load startup curve** lets you review the old curve and use **Save profile** to restore it, or **Revert** to keep your current profile.
 
 ### What happens at sign-in
 

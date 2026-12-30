@@ -401,10 +401,121 @@ mod tests {
     }
     #[test]
     #[ignore = "Requires the isolated Rust mock worker"]
+    fn single_manual_fan_saves_its_profile_and_approved_curve_together() {
+        let dir = std::env::temp_dir().join(format!("rflow-profile-save-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = App::new();
+        a.startup.test_dir = Some(dir.clone());
+        plan(&mut a, &dir, false);
+        let mut scan = link::Scan::fixture("--saved-normal");
+        while !scan.ready {
+            scan.poll().unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        a.link = Some(scan.open(0).unwrap());
+        until(&mut a, |a| a.link.as_ref().is_some_and(|l| l.can_arm()));
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        until(&mut a, |a| a.active() && a.can_edit());
+        let plan = Plan::Fans(crate::startup::Selection::capture(&a).unwrap());
+        fs::write(dir.join("resume.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        a.startup.approved = Some(plan);
+        let old = a.profiles;
+        a.action(Action::Preset(usize::from(
+            a.curve() == rflow::Curve::preset(0),
+        )));
+        assert!(a.dirty() && a.startup.checkbox(&a).0);
+        a.action(Action::Save);
+        until(&mut a, |a| a.startup.job.is_none());
+        let profiles: rflow::Profiles =
+            serde_json::from_slice(&fs::read(dir.join("profiles.json")).unwrap()).unwrap();
+        assert_ne!(old, profiles);
+        assert_eq!(profiles, a.profiles);
+        assert!(Plan::read(&dir).unwrap().matches(&a));
+        assert!(!a.dirty() && a.active());
+        a.stop();
+        for name in ["resume.json", "profiles.json"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
+    fn manual_save_links_only_the_same_fans_and_reconciles_older_curves() {
+        let dir = std::env::temp_dir().join(format!("rflow-manual-save-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = App::new();
+        a.startup.test_dir = Some(dir.clone());
+        let original = plan(&mut a, &dir, true);
+        a.scan = Some(link::Scan::fixture("--saved-normal"));
+        a.modal = Modal::Devices;
+        until(&mut a, |a| a.scan.as_ref().is_some_and(|s| s.ready));
+        a.groups.picks = vec![(3, 2), (0, 0), (2, 2)];
+        a.groups.sources.set(2, true);
+        a.action(Action::Monitor);
+        until(&mut a, |a| a.link.as_ref().is_some_and(|l| l.can_arm()));
+        assert!(!a.startup.linked(&a)); // preview grants no permission
+        a.action(Action::Confirm);
+        a.action(Action::Arm);
+        until(&mut a, |a| a.active() && a.can_edit());
+        assert!(!a.dirty() && a.startup.checkbox(&a).0 && a.startup.needs_sync(&a));
+        a.action(Action::Save);
+        until(&mut a, |a| a.startup.job.is_none());
+        let saved = Plan::read(&dir).unwrap();
+        assert_ne!(original, saved);
+        assert!(saved.linked(&a) && saved.curves_match(&a) && !a.startup.needs_sync(&a));
+        assert!(!can_recover(&a)); // Saving a manual session never arms automatic recovery.
+        a.action(Action::Preset(2));
+        a.action(Action::Smoothing(true));
+        a.action(Action::Slider(0));
+        a.adjust(1, 0);
+        assert!(a.startup.checkbox(&a).0 && a.dirty());
+        a.link.as_mut().unwrap().protected_pump = false;
+        a.action(Action::Save);
+        assert!(a.startup.job.is_none() && a.dirty() && a.message.contains("CPU_OPT"));
+        assert_eq!(Plan::read(&dir).unwrap(), saved);
+        a.link.as_mut().unwrap().protected_pump = true;
+        a.action(Action::Save);
+        until(&mut a, |a| a.startup.job.is_none());
+        let data: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("groups.json")).unwrap()).unwrap();
+        let protected = serde_json::to_value(Plan::read(&dir).unwrap()).unwrap();
+        assert_eq!(data["curves"][2], serde_json::to_value(a.curve()).unwrap());
+        assert_eq!(data["sources"][2], true);
+        for i in [1, 2] {
+            assert_eq!(protected["members"][i]["curve"], data["curves"][2]);
+        }
+        assert_eq!(protected["members"][0]["curve"], data["curves"][0]);
+        assert_eq!(protected["sources"], data["sources"]);
+        assert!(!a.dirty() && a.startup.checkbox(&a).0);
+        for mode in [Mode::Monitor, Mode::Off] {
+            a.startup.mode = mode;
+            assert!(!a.startup.linked(&a));
+        }
+        a.startup.mode = Mode::Cpu;
+        a.link.as_mut().unwrap().sources.set(2, false);
+        assert!(!a.startup.linked(&a));
+        a.link.as_mut().unwrap().sources.set(2, true);
+        a.link.as_mut().unwrap().targets[0].group = 1;
+        assert!(!a.startup.linked(&a));
+        a.link.as_mut().unwrap().targets[0].group = 2;
+        a.link.as_mut().unwrap().targets[0].fan.name = crate::startup::OPT.into();
+        assert!(!a.startup.linked(&a));
+        a.stop();
+        for name in ["resume.json", "groups.json"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Requires the isolated Rust mock worker"]
     fn editing_saved_fans_keeps_the_guard_and_only_explicit_saves_change_resume() {
         let dir = std::env::temp_dir().join(format!("rflow-edits-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let mut a = connect("--saved-normal", &dir);
+        a.startup.test_dir = Some(dir.clone());
         let before = Plan::read(&dir).unwrap();
         let cpu = a.curve();
         a.action(Action::Focus(1));
@@ -420,20 +531,29 @@ mod tests {
         a.action(Action::Preset(2));
         let next_plan = Plan::Fans(crate::startup::Selection::capture(&a).unwrap());
         assert_ne!(before, next_plan);
-        // Only simulate the disk write in this isolated directory. Run the
-        // normal completion path for both failure and success.
-        a.startup.pending = Some(next_plan.clone());
-        a.startup.job = Some(thread::spawn(|| Err("disk full".into())));
+        assert!(a.startup.checkbox(&a).0 && a.startup.needs_sync(&a));
+        // Deny the second write. The local file must return to its original
+        // contents and the session must retain its live, unsaved edits.
+        let local = dir.join("groups.json");
+        fs::write(&local, b"old layout").unwrap();
+        let blocked = dir.join(format!("resume.json.{}.tmp", std::process::id()));
+        fs::write(&blocked, b"busy").unwrap();
+        a.action(Action::Save);
+        assert!(a.startup.job.is_some() && !a.can_edit());
+        a.action(Action::Save);
         until(&mut a, |a| a.startup.job.is_none());
-        assert!(a.saving_automatic() && !a.resumable() && a.active());
+        assert!(a.saving_automatic() && a.dirty() && !a.resumable() && a.active());
+        assert_eq!(fs::read(&local).unwrap(), b"old layout");
         assert_eq!(Plan::read(&dir).unwrap(), before);
-        a.startup.pending = Some(next_plan.clone());
-        let path = dir.join("resume.json");
-        a.startup.job = Some(thread::spawn(move || {
-            fs::write(path, serde_json::to_vec(&next_plan).unwrap()).unwrap();
-            Ok(Mode::Cpu)
-        }));
+        fs::remove_file(blocked).unwrap();
+        a.action(Action::Save);
         until(&mut a, can_recover);
+        assert!(!a.startup.needs_sync(&a));
+        assert_eq!(Plan::read(&dir).unwrap(), next_plan);
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(local).unwrap()).unwrap();
+        assert_eq!(data["curves"][2], serde_json::to_value(next).unwrap());
+        assert_eq!(data["curves"][0], serde_json::to_value(cpu).unwrap());
+        assert_eq!(data["assignments"].as_array().unwrap().len(), 3);
         assert!(a.startup.checkbox(&a).0 && !a.dirty() && a.update_blocker().is_none());
         assert_eq!(
             a.startup.approved.as_ref(),
@@ -453,7 +573,7 @@ mod tests {
         assert_eq!(a.curve(), next);
         assert!(can_recover(&a));
         a.stop();
-        for name in ["resume.json", "session.txt"] {
+        for name in ["resume.json", "session.txt", "groups.json"] {
             fs::remove_file(dir.join(name)).unwrap();
         }
         fs::remove_dir(dir).unwrap();

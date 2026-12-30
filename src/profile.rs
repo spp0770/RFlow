@@ -80,11 +80,15 @@ pub fn save(p: &Profiles) -> io::Result<()> {
 }
 
 pub(crate) fn write_json(path: &std::path::Path, p: &impl serde::Serialize) -> io::Result<()> {
+    write_bytes(path, &serde_json::to_vec_pretty(p)?)
+}
+
+pub(crate) fn write_bytes(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&temp)?;
     let result = (|| {
-        file.write_all(&serde_json::to_vec_pretty(p)?)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, path)

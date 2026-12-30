@@ -597,6 +597,10 @@ impl View<'_> {
 
     fn controls(&mut self) {
         let (a, c) = (self.a, self.c);
+        #[cfg(windows)]
+        let sync = a.startup.needs_sync(a);
+        #[cfg(target_os = "linux")]
+        let sync = false;
         let gpu = a.link.as_ref().map(|l| l.gpu_status()).unwrap_or_default();
         let msg = if !a.active() && gpu != crate::worker::GpuStatus::Ready {
             "Waiting for GPU temperature. Control will stay off until readings recover."
@@ -610,6 +614,8 @@ impl View<'_> {
             "One or more GPU readings are missing. Using the hottest available CPU or GPU reading."
         } else if !a.message.is_empty() {
             &a.message
+        } else if sync {
+            "Save to use the curves shown here both now and at Windows sign-in."
         } else if a.active() && a.dirty() {
             "Changes are live. Save to keep them or choose Revert to undo all edits."
         } else if a.active() {
@@ -653,34 +659,6 @@ impl View<'_> {
         c.rect([32., 677., 976., 2.], 0., DIM);
         #[cfg(windows)]
         {
-            if a.saving_automatic() {
-                let ready = a.can_edit() && a.startup.checkbox(a).1;
-                c.text(
-                    [33., 690., 539., 43.],
-                    "Windows startup keeps your last saved settings.",
-                    14.,
-                    DIM,
-                    false,
-                    LEFT,
-                );
-                self.button(
-                    [663., 690., 132., 43.],
-                    "Revert",
-                    if a.can_edit() { Revert } else { Nothing },
-                    EDGE,
-                );
-                self.button(
-                    [808., 690., 200., 43.],
-                    if a.startup.job.is_some() {
-                        "Saving…"
-                    } else {
-                        "Save for startup"
-                    },
-                    if ready { Save } else { Nothing },
-                    MINT,
-                );
-                return;
-            }
             let (checked, enabled, title) = a.startup.checkbox(a);
             let waiting = a.startup.guard.is_some() && !a.active();
             if a.startup.previous_curve(a).is_some() && !a.updates.installing() {
@@ -724,8 +702,10 @@ impl View<'_> {
             }
         }
         if let Some(l) = &a.link {
-            if l.armed && a.can_edit() && a.dirty() {
-                self.button([685., 690., 122., 43.], "Revert", Revert, EDGE);
+            if l.armed && a.can_edit() && (a.dirty() || sync) {
+                if a.dirty() {
+                    self.button([685., 690., 122., 43.], "Revert", Revert, EDGE);
+                }
                 self.button(
                     [821., 690., 187., 43.],
                     if l.grouped() {

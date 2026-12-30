@@ -114,7 +114,7 @@ pub struct App {
     #[cfg(windows)]
     pub startup: crate::startup::State,
     pub profiles: Profiles,
-    saved: Profiles,
+    pub(crate) saved: Profiles,
     pub message: String,
     pub machine: Machine,
     pub hub: crate::hub::Hub,
@@ -331,10 +331,9 @@ impl App {
     }
     #[cfg(windows)]
     pub fn saving_automatic(&self) -> bool {
-        self.startup.mode == crate::startup::Mode::Cpu
+        self.startup.linked(self)
             && self.startup.guard.is_some()
-            && self.link.as_ref().is_some_and(|l| l.automatic && l.armed)
-            && self.groups.dirty()
+            && self.link.as_ref().is_some_and(|l| l.automatic)
     }
     pub fn header(&self) -> &str {
         self.link
@@ -840,11 +839,9 @@ impl App {
                 self.restart();
             }
             #[cfg(windows)]
-            Save if self.can_edit() && self.saving_automatic() => {
-                if !self.startup.checkbox(self).0
-                    && let Err(e) = crate::startup::toggle(self)
-                {
-                    self.error(e)
+            Save if self.can_edit() && self.startup.linked(self) => {
+                if let Err(e) = crate::startup::save_curves(self) {
+                    self.message = e;
                 }
             }
             Save if self.active() && !self.dirty() => {}

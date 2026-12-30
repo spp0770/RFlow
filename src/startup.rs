@@ -1,6 +1,8 @@
 //! Windows logon is opt-in. The elevated task runs a protected copy, never
 //! an executable or a script in Downloads, AppData or another writable path.
+mod curves;
 mod desktop;
+pub use curves::save_curves;
 mod recovery;
 pub use recovery::{can_recover, retry, suspend, wake};
 mod relaunch;
@@ -389,7 +391,9 @@ pub struct State {
     pub guard: Option<Guard>,
     protected_copy: bool,
     approved: Option<Plan>,
-    pending: Option<Plan>,
+    pending: Option<Box<(Plan, curves::Local)>>,
+    #[cfg(test)]
+    test_dir: Option<PathBuf>,
     recovery: recovery::Recovery,
     pub job: Option<std::thread::JoinHandle<Result<Mode>>>,
 }
@@ -837,29 +841,30 @@ impl State {
             && (old.slot != a.profiles.selected || old.curve != a.curve()))
         .then_some((old.slot, old.curve))
     }
-    fn same(&self, a: &App) -> bool {
-        self.mode == Mode::Cpu
-            && self
-                .approved
-                .as_ref()
-                .is_some_and(|p| p.matches(a) && !(matches!(p, Plan::Cpu(_)) && a.dirty()))
+    pub fn linked(&self, a: &App) -> bool {
+        self.mode == Mode::Cpu && self.approved.as_ref().is_some_and(|p| p.linked(a))
+    }
+    pub fn needs_sync(&self, a: &App) -> bool {
+        self.linked(a)
+            && (self.approved.as_ref().is_some_and(|p| !p.curves_match(a))
+                || a.link
+                    .as_ref()
+                    .is_some_and(|l| l.grouped() && !a.groups.saved_matches(l)))
     }
     pub fn checkbox(&self, a: &App) -> (bool, bool, String) {
         let busy = self.job.is_some() || a.updates.installing();
         let waiting = self.retry_pending() || self.guard.is_some() && !a.active();
         let active = a.active();
         let checked = if active {
-            self.same(a)
+            self.linked(a)
         } else {
-            self.mode != Mode::Off
+            a.link.is_none() && self.mode != Mode::Off
         };
         let verifying = active
             && !checked
-            && a.link.as_ref().is_some_and(|l| {
-                l.targets.iter().any(|t| {
-                    t.sample.applied == 0 && !(a.saving_automatic() && t.waiting && t.fan.gpu)
-                })
-            });
+            && a.link
+                .as_ref()
+                .is_some_and(|l| l.targets.iter().any(|t| t.sample.applied == 0));
         let title = if busy {
             "Updating Windows startup…".into()
         } else if waiting || verifying {
@@ -913,7 +918,7 @@ fn save_startup(mode: Mode, previous: Option<&Plan>, plan: &Plan) -> Result<()> 
         if sync::read_package(&exe).as_ref() != Some(&bytes) {
             return Err("Update your startup copy first.".into());
         }
-        atomic_file(&dir, "resume.json", &serde_json::to_vec(plan).map_err(err)?)?;
+        curves::replace_plan(&dir, previous, plan)?;
     } else {
         install(plan)?;
         if mode == Mode::Monitor
@@ -933,34 +938,25 @@ pub fn toggle(a: &mut App) -> Result<()> {
     if (mode == Mode::Cpu || a.active()) && !a.machine.admin {
         return Err("Open RFlow as administrator once to change automatic fan control.".into());
     }
-    let next = if a.active() && !a.startup.same(a) {
-        Some(Plan::Fans(Selection::capture(a)?))
-    } else {
-        None
-    };
-    let previous = a.startup.approved.clone();
-    a.startup.pending = next.clone();
+    if a.active() && !a.startup.linked(a) {
+        let next = Plan::Fans(Selection::capture(a)?);
+        return curves::start(a, next);
+    }
     a.startup.job = Some(
         std::thread::Builder::new()
             .name("RFlow sign-in".into())
-            .spawn(move || {
-                if let Some(plan) = next {
-                    save_startup(mode, previous.as_ref(), &plan)?;
-                    return Ok(Mode::Cpu);
+            .spawn(move || match mode {
+                Mode::Cpu => {
+                    uninstall()?;
+                    Ok(Mode::Off)
                 }
-                match mode {
-                    Mode::Cpu => {
-                        uninstall()?;
-                        Ok(Mode::Off)
-                    }
-                    Mode::Monitor => {
-                        set_tray(false)?;
-                        Ok(Mode::Off)
-                    }
-                    Mode::Off => {
-                        set_tray(true)?;
-                        Ok(Mode::Monitor)
-                    }
+                Mode::Monitor => {
+                    set_tray(false)?;
+                    Ok(Mode::Off)
+                }
+                Mode::Off => {
+                    set_tray(true)?;
+                    Ok(Mode::Monitor)
                 }
             })
             .map_err(err)?,
@@ -980,28 +976,34 @@ pub fn poll(a: &mut App) {
         match result {
             Ok(mode) => {
                 a.startup.mode = mode;
-                a.startup.approved = a.startup.pending.take();
+                a.startup.approved = if let Some(pending) = a.startup.pending.take() {
+                    let (plan, local) = *pending;
+                    local.accept(a);
+                    Some(plan)
+                } else {
+                    None
+                };
                 refresh_headers(a);
                 // Only a completed protected write can change the resume
                 // baseline. The running thread retains its initial hardware
                 // authorization until the next complete handoff.
-                if let Some(plan @ Plan::Fans(_)) = &a.startup.approved
-                    && a.link.as_ref().is_some_and(|l| l.automatic)
+                if let Some(plan) = &a.startup.approved
                     && plan.matches(a)
+                    && a.startup
+                        .guard
+                        .as_ref()
+                        .is_some_and(|g| g.binding.linked(a))
                     && let Some(guard) = &mut a.startup.guard
                     && guard.verified()
                 {
                     guard.binding = plan.clone();
-                    a.groups.accept_edits();
                 }
                 if matches!(
                     a.modal,
                     crate::app::Modal::None | crate::app::Modal::Updates
                 ) {
                     a.message = match mode {
-                        Mode::Cpu => {
-                            "Curve settings saved. RFlow will check each fan at Windows sign-in."
-                        }
+                        Mode::Cpu => "Curves saved on this PC and for Windows startup.",
                         Mode::Monitor => "RFlow will open in the tray at sign-in. Monitoring only.",
                         Mode::Off => "Windows startup disabled. This session is unchanged.",
                     }

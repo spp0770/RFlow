@@ -42,7 +42,7 @@ impl Sources {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Layout {
+pub(crate) struct Layout {
     curves: [Curve; MAX_FANS],
     assignments: Vec<(String, usize)>,
     #[serde(alias = "gaming")]
@@ -201,9 +201,20 @@ impl Groups {
             p.1 = slot;
         }
     }
-    pub fn save(&mut self, link: &Link) -> io::Result<()> {
-        // Setup and sign-in start with a separate in-memory snapshot.
-        // Only an explicit local save imports those curves into groups.json.
+    #[cfg(windows)]
+    pub(crate) fn saved_matches(&self, link: &Link) -> bool {
+        link.targets.iter().all(|t| {
+            self.saved.curves[t.group] == self.curve(t.group)
+                && (t.fan.gpu || self.saved.sources.hotter(t.group) == link.sources.hotter(t.group))
+                && self
+                    .saved
+                    .assignments
+                    .iter()
+                    .any(|(name, group)| name == &t.fan.name && *group == t.group)
+        })
+    }
+
+    pub(crate) fn snapshot(&self, link: &Link) -> io::Result<Layout> {
         let mut layout = self.layout.clone();
         for t in &link.targets {
             layout.curves[t.group] = self.curve(t.group);
@@ -212,15 +223,18 @@ impl Groups {
         if !layout.valid() {
             return Err(io::Error::other("Invalid curve assignments"));
         }
-        profile::write_json(&profile::path()?.with_file_name("groups.json"), &layout)?;
+        Ok(layout)
+    }
+    pub(crate) fn accept(&mut self, layout: Layout) {
         self.layout = layout;
         self.approved = self.working;
         self.saved = self.layout.clone();
-        Ok(())
     }
-    #[cfg(windows)]
-    pub fn accept_edits(&mut self) {
-        self.approved = self.working;
+    pub fn save(&mut self, link: &Link) -> io::Result<()> {
+        let layout = self.snapshot(link)?;
+        profile::write_json(&profile::path()?.with_file_name("groups.json"), &layout)?;
+        self.accept(layout);
+        Ok(())
     }
     pub fn dirty(&self) -> bool {
         self.layout.curves != self.saved.curves || self.working != self.approved
