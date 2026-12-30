@@ -17,7 +17,7 @@ install_rflow() (
         *) fail "Use this installer on Linux x86_64 or ARM64." ;;
     esac
     [ "$(id -u)" != 0 ] || fail "Run as your desktop user, without sudo."
-    for tool in curl sha256sum tar mktemp readlink; do
+    for tool in curl sha256sum tar mktemp readlink cmp; do
         command -v "$tool" >/dev/null || fail "Install $tool and try again."
     done
     case "$HOME" in /*) ;; *) fail "HOME must be an absolute path." ;; esac
@@ -80,7 +80,9 @@ RFLOW_ICON
         fi
     fi
     mkdir -p "$icons"
-    mv -Tn "$temp/rflow.svg" "$icons/rflow.svg"
+    if [ ! -e "$icons/rflow.svg" ]; then
+        mv -Tn "$temp/rflow.svg" "$icons/rflow.svg"
+    fi
     ln -sfnT "$folder/rflow" "$bin/rflow"
     # Desktop Entry quoting is separate from shell quoting.
     case "$bin" in *'
