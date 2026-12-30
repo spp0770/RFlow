@@ -6,7 +6,7 @@ RFlow is a lightweight fan curve manager for Windows and Linux, built in Rust. U
 
 ## Get RFlow
 
-This guide covers v0.12.0. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
+This guide covers v0.12.1. The Windows ZIP, APT packages and one-command installers below still point to v0.8.0. See [GitHub Releases](https://github.com/spp0770/RFlow/releases) for newer builds.
 
 ### Windows x64
 
@@ -62,7 +62,7 @@ Run the same command again to install the version offered on the [install page](
 Open **RFlow.exe** on Windows or **./rflow** on Linux. On Windows, setup starts by checking [PawnIO and sensor access](#windows).
 
 1. Choose **Water cooling**, **Air cooling** or **I’m not sure**. A water cooler usually has two tubes leading to a radiator.
-2. Choose **CPU**, **GPU**, **Both** or **I’m not sure**. With **Both**, the CPU fan follows the processor temperature and the graphics fans share a curve using the hottest selected GPU. Setup leaves case fans and pump headers alone.
+2. Choose **CPU**, **GPU**, **Both** or **I’m not sure**. With **CPU** or **Both**, [**Include case fans**](docs/setup-fans.png) is checked by default. Clear it to leave case fans alone. Setup suggests clearly labeled, spinning case fans on a separate curve following CPU temperature. Graphics fans follow the hottest selected GPU. Suspected pumps stay off the list.
 3. Choose **Quiet**, **Balanced** (recommended) or **Cool**. [**Review fans**](docs/setup-review.png) shows the actual fan names, temperatures and speeds before anything changes.
 4. [Check the cooling limits](#before-enabling-control). If the listed fans are correct, check the box and choose **Enable Control**. RFlow starts the preset immediately. **Restore & stop** releases the fans. The preset applies for this session and leaves your saved profiles, groups and Windows sign-in choices intact. You can [enable Windows startup](#start-minimized-with-windows) separately.
 
@@ -70,9 +70,9 @@ Open **RFlow.exe** on Windows or **./rflow** on Linux. On Windows, setup starts 
 
 If you choose **I’m not sure** for fan control, you can finish without changing fan speeds. Setup requires a clearly identified CPU_FAN. For water or unknown cooling, it also checks for a separate, fast, read-only pump signal. A speed pattern cannot prove wiring. Setup lists supported spinning graphics fans only. When a requested fan type is unavailable, choose **Check again**, go back, or finish without control.
 
-Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow to go back. On the final review, **Space** toggles the safety check and **Enter** enables control only after that check. **Skip guide** exits without enabling control. To revisit setup, stop or disconnect the current selection and choose **Setup guide** in the top menu.
+Use the mouse or arrow keys to choose, **Enter** to continue and the left arrow to go back. On the Fans step, **Space** toggles case fans when available. On the final review, **Space** toggles the safety check and **Enter** enables control only after that check. **Skip guide** exits without enabling control. To revisit setup, stop or disconnect the current selection and choose **Setup guide** in the top menu.
 
-The first normal launch of a major or minor release opens setup, even if an older release saved answers. Cooling answers are stored in `guide.json`. The `guide-seen-<major>.<minor>.json` file beside `profiles.json` remembers the fan selection and preset for that release line. Reopening setup always requires a fresh review to enable control. Skipping keeps existing answers. Exiting midway leaves setup pending. Patch updates stay quiet after that. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
+Setup opens on first launch. Once you finish or skip it, updates keep that choice. Closing RFlow midway through the first setup leaves it pending. RFlow stores completion and cooling answers in `guide.json` and preferences in `guide-choices.json` beside `profiles.json`. It can read earlier setup preferences. Reopening setup always requires a fresh review to enable control. Tray startup and command-line tasks never open a window for setup. Opening a monitor-only tray session can show a pending guide.
 
 ## Fan curve
 

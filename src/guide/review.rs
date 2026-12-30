@@ -2,8 +2,9 @@
 //! Until the final confirmation only OPEN and READ are sent.
 use super::{Answer, Control};
 use crate::{
+    identify,
     link::{self, Fan, Link, Scan},
-    worker::{FAST_TACH, MAX_FANS, Result},
+    worker::{FAST_TACH, MAX_FANS, Result, calibration::Role},
 };
 use std::path::PathBuf;
 
@@ -46,7 +47,12 @@ fn separate_pump(fans: &[Fan]) -> bool {
         == 1
 }
 
-fn suggest(fans: &[Fan], control: Control, cooling: Answer) -> Result<Vec<(usize, usize)>> {
+fn suggest(
+    fans: &[Fan],
+    control: Control,
+    cooling: Answer,
+    include_case: bool,
+) -> Result<Vec<(usize, usize)>> {
     let mut picks = vec![];
     if control.cpu() {
         let mut cpu = fans
@@ -69,6 +75,22 @@ fn suggest(fans: &[Fan], control: Control, cooling: Answer) -> Result<Vec<(usize
             return Err("RFlow can’t distinguish the CPU fan from a possible pump. Choose GPU only or review the wiring.".into());
         }
         picks.push((i, 0));
+        if include_case {
+            for (index, case) in fans.iter().enumerate() {
+                if case.gpu
+                    || !case.writable()
+                    || !(150..FAST_TACH).contains(&case.rpm)
+                    || identify::role(&case.name) != Some(Role::Case)
+                    || fans.iter().enumerate().any(|(j, other)| {
+                        index != j && !other.gpu && identify::same(&case.name, &other.name)
+                    })
+                {
+                    continue;
+                }
+                // Give the case its own editable curve, separate from CPU and GPU.
+                picks.push((index, 2));
+            }
+        }
     }
     if control.gpu() {
         let before = picks.len();
@@ -120,6 +142,7 @@ impl Review {
         &mut self,
         control: Control,
         cooling: Answer,
+        include_case: bool,
         risks: &mut crate::identify::Risks,
     ) -> Result<()> {
         match self {
@@ -134,7 +157,7 @@ impl Review {
                 if control.cpu() && risks.usb.is_some() {
                     return Err("Motherboard control is locked by the USB pump check. Choose GPU only or finish without control.".into());
                 }
-                let picks = suggest(&scan.fans, control, cooling)?;
+                let picks = suggest(&scan.fans, control, cooling, include_case)?;
                 let Self::Scanning(scan) = std::mem::take(self) else {
                     unreachable!()
                 };
@@ -185,16 +208,22 @@ mod tests {
         for saved in [false, true] {
             let mut review = Review::Scanning(Scan::fixture("--saved-plateau"));
             let mut risks = crate::identify::Risks::default();
-            risks.saved.selected[0] = saved;
+            risks.saved.selected = [saved, false, saved, saved];
             let start = std::time::Instant::now();
             loop {
-                review.poll(Control::Cpu, Answer::Yes, &mut risks).unwrap();
+                review
+                    .poll(Control::Cpu, Answer::Yes, true, &mut risks)
+                    .unwrap();
                 if let Review::Preview(l) = &review
                     && l.reads >= 12
                 {
-                    assert_eq!(l.targets.len(), 1);
+                    assert_eq!(l.targets.len(), 3);
                     assert_eq!(l.targets[0].fan.name, "IT8696E / CPU_FAN");
-                    assert_eq!(l.targets[0].sample.applied, 0);
+                    assert!(
+                        l.targets
+                            .iter()
+                            .all(|t| t.sample.applied == 0 && !t.fan.name.contains("CPU_OPT"))
+                    );
                     assert_eq!(l.speed_hold(), !saved);
                     assert_eq!(review.ready(), saved);
                     assert!(risks.contains("CPU_OPT"));
@@ -217,20 +246,55 @@ mod tests {
         ];
         for answer in [Answer::Yes, Answer::No, Answer::Unsure] {
             assert_eq!(
-                suggest(&fans, Control::Both, answer).unwrap(),
+                suggest(&fans, Control::Both, answer, true).unwrap(),
+                [(2, 0), (1, 2), (3, 1), (4, 1)]
+            );
+            assert_eq!(
+                suggest(&fans, Control::Cpu, answer, true).unwrap(),
+                [(2, 0), (1, 2)]
+            );
+            assert_eq!(
+                suggest(&fans, Control::Cpu, answer, false).unwrap(),
+                [(2, 0)]
+            );
+            assert_eq!(
+                suggest(&fans, Control::Both, answer, false).unwrap(),
                 [(2, 0), (3, 1), (4, 1)]
             );
-            assert_eq!(suggest(&fans, Control::Cpu, answer).unwrap(), [(2, 0)]);
             assert_eq!(
-                suggest(&fans, Control::Gpu, answer).unwrap(),
+                suggest(&fans, Control::Gpu, answer, true).unwrap(),
                 [(3, 1), (4, 1)]
             );
-            assert!(suggest(&fans, Control::Unsure, answer).is_err());
+            assert!(suggest(&fans, Control::Unsure, answer, true).is_err());
         }
-        assert!(suggest(&fans[1..], Control::Both, Answer::Yes).is_err());
-        assert!(suggest(&fans[..3], Control::Both, Answer::No).is_err());
-        assert!(suggest(&fans[3..], Control::Both, Answer::No).is_err());
+        assert!(suggest(&fans[1..], Control::Both, Answer::Yes, true).is_err());
+        assert!(suggest(&fans[..3], Control::Both, Answer::No, true).is_err());
+        assert!(suggest(&fans[3..], Control::Both, Answer::No, true).is_err());
     }
+    #[test]
+    fn case_suggestions_require_distinct_known_spinning_headers() {
+        let fans = [
+            fan("IT8696E / CPU_FAN", 640, false, true),
+            fan("IT8696E / CPU_OPT", 2830, false, false),
+            fan("IT8696E / SYS_FAN1", 0, false, true),
+            fan("IT8696E / SYS_FAN2", 435, false, true),
+            fan("IT8696E / SYS_FAN3", 435, false, true),
+            fan("SYS_FAN4_PUMP", 950, false, true),
+            fan("SYS_FAN5", FAST_TACH, false, true),
+            fan("SYS_FAN6", 900, false, false),
+            fan("AIO_PUMP", 1234, false, true),
+            fan("fan2", 990, false, true),
+            fan("it87 / hwmon0 / fan2 Chassis Fan 2", 890, false, true),
+            fan("CASE_FAN2", 730, false, true),
+            fan("other / fan4 case fan 2", 725, false, true),
+            fan("SYS_FAN9", 830, true, true),
+        ];
+        assert_eq!(
+            suggest(&fans, Control::Cpu, Answer::Yes, true).unwrap(),
+            [(0, 0), (3, 2), (4, 2), (10, 2)]
+        );
+    }
+
     #[test]
     fn unverified_or_ambiguous_outputs_never_become_cpu_fans() {
         for name in [
@@ -242,25 +306,42 @@ mod tests {
             "fan1 Water Pump",
             "fan2 CPU Fan Pump",
         ] {
-            assert!(suggest(&[fan(name, 810, false, true)], Control::Cpu, Answer::No).is_err());
+            assert!(
+                suggest(
+                    &[fan(name, 810, false, true)],
+                    Control::Cpu,
+                    Answer::No,
+                    true
+                )
+                .is_err()
+            );
         }
         let cpu = fan("it8696 / hwmon0 / fan1 CPU Fan", 810, false, true);
-        assert!(suggest(std::slice::from_ref(&cpu), Control::Cpu, Answer::No).is_ok());
-        assert!(suggest(std::slice::from_ref(&cpu), Control::Cpu, Answer::Unsure).is_err());
-        assert!(suggest(&[cpu.clone(), cpu], Control::Cpu, Answer::No).is_err());
+        assert!(suggest(std::slice::from_ref(&cpu), Control::Cpu, Answer::No, true).is_ok());
+        assert!(
+            suggest(
+                std::slice::from_ref(&cpu),
+                Control::Cpu,
+                Answer::Unsure,
+                true
+            )
+            .is_err()
+        );
+        assert!(suggest(&[cpu.clone(), cpu], Control::Cpu, Answer::No, true).is_err());
         for (rpm, writable) in [(0, true), (2400, true), (1200, false)] {
             assert!(
                 suggest(
                     &[fan("CPU_FAN", rpm, false, writable)],
                     Control::Cpu,
-                    Answer::No
+                    Answer::No,
+                    true
                 )
                 .is_err()
             );
         }
         let mislabeled = fan("GPU / AIO pump", 800, true, true);
-        assert!(suggest(&[mislabeled], Control::Gpu, Answer::No).is_err());
+        assert!(suggest(&[mislabeled], Control::Gpu, Answer::No, true).is_err());
         let gpu = fan("GPU", 800, true, true);
-        assert!(suggest(&[gpu.clone(), gpu], Control::Gpu, Answer::No).is_err());
+        assert!(suggest(&[gpu.clone(), gpu], Control::Gpu, Answer::No, true).is_err());
     }
 }

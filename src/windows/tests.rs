@@ -348,6 +348,14 @@ fn fan_editor_and_sensor_navigation() {
                 Command::Next,
             ] {
                 a.setup_action(cmd, || mock.clone());
+                if cmd == Command::Pick(2) {
+                    render(&mut a, "setup-fans");
+                    assert_eq!(a.hit([106., 586.]), Action::Guide(Command::ToggleCase));
+                    a.action(a.hit([106., 586.]));
+                    assert!(!a.guide.include_case);
+                    a.action(Action::Guide(Command::ToggleCase));
+                    assert!(a.guide.include_case);
+                }
             }
             render(&mut a, "setup-presets");
             a.setup_action(Command::Next, || mock.clone());
@@ -369,6 +377,10 @@ fn fan_editor_and_sensor_navigation() {
             render(&mut a, "setup-blocked");
             assert_eq!(a.hit([758., 496.]), Action::Guide(Command::Rescan));
             assert_eq!(a.hit([788., 694.]), Action::Guide(Command::Next));
+            assert!(a.hub.live.risks.contains("CPU_FAN"));
+            // The following tests simulate a different PC with a known CPU fan.
+            // A real session keeps the pump veto even after closing the guide.
+            a.hub.live.risks = Default::default();
             a.hub.live.likely_pump = Some("CPU_OPT".into());
             a.action(Action::Cancel);
             assert!(!a.active() && a.link.is_none());

@@ -35,6 +35,7 @@ fn key(a: &mut App, key: Keycode, mods: Mod) {
         a.action(Action::Guide(match key {
             Keycode::Escape => Command::Skip,
             Keycode::Left | Keycode::Backspace => Command::Back,
+            Keycode::Space if a.guide.step == 1 => Command::ToggleCase,
             Keycode::Space => Command::Verify,
             Keycode::Return => a.guide.enter(),
             Keycode::Right => Command::Next,

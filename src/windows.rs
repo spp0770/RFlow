@@ -352,6 +352,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         a.action(Action::Guide(match k {
                             VK_ESCAPE => Command::Skip,
                             VK_LEFT | VK_BACK => Command::Back,
+                            VK_SPACE if a.guide.step == 1 => Command::ToggleCase,
                             VK_SPACE => Command::Verify,
                             VK_RETURN => a.guide.enter(),
                             VK_RIGHT => Command::Next,

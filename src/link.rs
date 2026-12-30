@@ -490,6 +490,11 @@ impl Link {
                 .iter()
                 .all(|t| t.sample.applied > 0 || t.waiting || t.sample.driver_auto)
     }
+    // Setup can spend minutes reading this link without ever ticking a
+    // controller. The first handoff still has to pass poll's reply timeout.
+    pub fn first_controller_tick(&self) -> bool {
+        self.reads == 1 || self.guided && self.armed && !self.expecting_write
+    }
     pub fn grouped(&self) -> bool {
         self.automatic
             || self.guided

@@ -634,7 +634,7 @@ impl App {
             }
             return Ok(());
         }
-        let dt = if link.reads == 1 {
+        let dt = if link.first_controller_tick() {
             REFRESH_MS as f32 / 1000.
         } else {
             self.last.elapsed().as_secs_f32()

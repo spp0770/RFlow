@@ -13,6 +13,7 @@ pub enum Command {
     Next,
     Back,
     Skip,
+    ToggleCase,
     Verify,
     Enable,
     Rescan,
@@ -40,15 +41,15 @@ pub enum Answer {
 const ANSWERS: [Answer; 3] = [Answer::Yes, Answer::No, Answer::Unsure];
 pub const FINAL_STEP: usize = 3;
 
-// Keep answers compatible with older builds. Each release line has its own
-// marker so patch updates and switching back to a known line stay quiet.
-const SEEN_FILE: &str = concat!(
-    "guide-seen-",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    ".json"
-);
+// guide.json records completion or a deliberate skip across all releases.
+// Versions 0.10–0.12.0 kept optional preferences in release-specific files.
+const CHOICES_FILE: &str = "guide-choices.json";
+const CHOICE_PATHS: [&str; 4] = [
+    CHOICES_FILE,
+    "guide-seen-0.12.json",
+    "guide-seen-0.11.json",
+    "guide-seen-0.10.json",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -83,16 +84,18 @@ const CONTROLS: [Control; 4] = [Control::Cpu, Control::Gpu, Control::Both, Contr
 struct Choices {
     control: Control,
     preset: usize,
+    #[serde(default)]
+    cpu_only: bool,
 }
 
 pub struct Guide {
     path: Option<PathBuf>,
     saved: Option<Saved>,
     choices: Option<Choices>,
-    seen: bool,
     pub step: usize,
     pub liquid: Option<Answer>,
     pub control: Option<Control>,
+    pub include_case: bool,
     pub preset: usize,
     pub review: Review,
     pub verified: bool,
@@ -105,10 +108,10 @@ impl Default for Guide {
             path: None,
             saved: None,
             choices: None,
-            seen: false,
             step: 0,
             liquid: None,
             control: None,
+            include_case: true,
             preset: 1,
             review: Review::Idle,
             verified: false,
@@ -128,22 +131,24 @@ impl Guide {
             serde_json::from_slice(&fs::read(p).ok()?).ok()
         }
         let saved = path.as_deref().and_then(read);
-        let marker = path.as_ref().map(|p| p.with_file_name(SEEN_FILE));
-        let seen = saved.is_some() && marker.as_ref().is_some_and(|p| p.is_file());
-        let choices = marker
-            .as_deref()
-            .and_then(read::<Choices>)
-            .filter(|c| seen && c.preset < rflow::PRESETS.len());
+        let choices = path
+            .as_ref()
+            .filter(|_| matches!(saved, Some(Saved::Complete { .. })))
+            .and_then(|p| {
+                CHOICE_PATHS
+                    .iter()
+                    .find_map(|name| read::<Choices>(&p.with_file_name(name)))
+            })
+            .filter(|c| c.preset < rflow::PRESETS.len());
         Self {
             path,
             saved,
-            seen,
             choices,
             ..Self::default()
         }
     }
     pub fn first_run(&self) -> bool {
-        !self.seen
+        self.saved.is_none()
     }
     pub fn open(&mut self) {
         self.step = 0;
@@ -153,6 +158,7 @@ impl Guide {
             _ => None,
         };
         self.control = self.choices.map(|c| c.control);
+        self.include_case = self.choices.is_none_or(|c| !c.cpu_only);
         self.preset = self.choices.map_or(1, |c| c.preset);
     }
     pub fn selection(&self) -> Option<usize> {
@@ -183,21 +189,18 @@ impl Guide {
         }
     }
     fn save(&mut self, value: Saved) {
-        let keep_answers = value == Saved::Skipped && self.saved.is_some();
         if value != Saved::Skipped {
             self.choices = self.control.map(|control| Choices {
                 control,
                 preset: self.preset,
+                cpu_only: !self.include_case,
             });
         }
         self.save_failed = !self.path.as_ref().is_some_and(|p| {
-            (keep_answers || profile::write_json(p, &value).is_ok())
-                && profile::write_json(&p.with_file_name(SEEN_FILE), &self.choices).is_ok()
+            profile::write_json(p, &value).is_ok()
+                && profile::write_json(&p.with_file_name(CHOICES_FILE), &self.choices).is_ok()
         });
-        if !keep_answers {
-            self.saved = Some(value);
-        }
-        self.seen = true;
+        self.saved = Some(value);
     }
     fn cancel_review(&mut self) {
         self.review = Review::Idle;
@@ -210,23 +213,15 @@ impl Guide {
         }
     }
     pub fn poll(&mut self, live: &mut crate::live::Live) {
-        let likely_pump = live.likely_pump.as_deref();
-        if self.control.is_some_and(Control::cpu)
-            && likely_pump.is_some_and(|s| {
-                s.to_ascii_uppercase()
-                    .replace([' ', '-'], "_")
-                    .ends_with("CPU_FAN")
-            })
-            && matches!(self.review, Review::Scanning(_) | Review::Preview(_))
-        {
-            self.verified = false;
-            self.review = Review::Unavailable(
-                "CPU_FAN may be a pump. Check the connection or choose GPU only.".into(),
-            );
-            return;
+        if let Some(pump) = live.likely_pump.as_deref() {
+            // Apply the same veto to every suggested header, including a
+            // case fan that becomes suspect after the review was opened.
+            live.risks.remember(pump);
         }
         if let (Some(control), Some(cooling)) = (self.control, self.liquid)
-            && let Err(e) = self.review.poll(control, cooling, &mut live.risks)
+            && let Err(e) = self
+                .review
+                .poll(control, cooling, self.include_case, &mut live.risks)
         {
             self.verified = false;
             self.review = Review::Unavailable(e);
@@ -264,6 +259,9 @@ impl Guide {
                 2 if i < rflow::PRESETS.len() => self.preset = i,
                 _ => {}
             },
+            Command::ToggleCase if self.step == 1 && self.control.is_some_and(Control::cpu) => {
+                self.include_case = !self.include_case;
+            }
             Command::Verify if self.review.ready() => self.verified = !self.verified,
             Command::Next if self.step < FINAL_STEP && self.can_advance() => self.step += 1,
             Command::Enable | Command::Next
@@ -372,29 +370,39 @@ mod tests {
     }
 
     #[test]
-    fn upgrades_offer_setup_without_discarding_legacy_answers() {
+    fn upgrades_keep_setup_complete_and_read_legacy_answers_without_permission() {
         let dir = test_dir("upgrade");
         let file = dir.join("guide.json");
-        let old = dir.join("guide-seen-0.7.json");
-        let current = dir.join(SEEN_FILE);
+        let old = dir.join("guide-seen-0.11.json");
+        let recent = dir.join("guide-seen-0.12.json");
+        let current = dir.join(CHOICES_FILE);
         let load = || Guide::from_path(Some(file.clone()));
-        fs::write(&old, b"true").unwrap();
+        fs::write(&old, br#"{"control":"cpu","preset":0}"#).unwrap();
+        assert!(load().first_run());
         let legacy = br#"{"complete":{"goal":"gaming","liquid":"yes","other_app":"unsure"}}"#;
         fs::write(&file, legacy).unwrap();
 
-        // A tray start, opening setup or relaunching as admin only reads state.
-        assert!(load().first_run());
+        assert!(!load().first_run());
         let mut g = load();
         g.open();
         assert_eq!(g.liquid, Some(Answer::Yes));
-        assert_eq!(g.control, None);
-        assert!(!current.exists() && load().first_run());
+        assert_eq!(g.control, Some(Control::Cpu));
+        assert!(g.include_case && !g.can_enable());
+        assert_eq!(g.preset, 0);
+        fs::write(&recent, br#"{"control":"both","preset":2}"#).unwrap();
+        let mut g = load();
+        g.open();
+        assert_eq!(g.control, Some(Control::Both));
+        assert_eq!(g.preset, 2);
         g.handle(Pick(2));
         g.handle(Skip);
         assert_eq!(fs::read(&file).unwrap(), legacy);
-        assert!(old.exists() && current.exists());
+        assert!(old.exists() && !current.exists());
         assert!(!load().first_run());
         assert_eq!(complete(&mut g, [1, 0]), Tab::Curves);
+        let mut reopened = load();
+        reopened.open();
+        assert_eq!(reopened.control, Some(Control::Cpu));
         assert!(matches!(
             load().saved,
             Some(Saved::Complete {
@@ -403,16 +411,18 @@ mod tests {
             })
         ));
 
-        // A previous skip also needs an explicit decision on this line.
+        // A deliberate skip remains valid even when preferences are missing.
         fs::remove_file(&current).unwrap();
         fs::write(&file, br#""skipped""#).unwrap();
         let mut g = load();
-        assert!(g.first_run() && g.saved == Some(Saved::Skipped));
+        assert!(!g.first_run() && g.saved == Some(Saved::Skipped));
+        assert!(g.choices.is_none());
         complete(&mut g, [0, 2]);
         assert!(!load().first_run());
         assert_eq!(load().saved, g.saved);
 
         fs::remove_file(current).unwrap();
+        fs::remove_file(recent).unwrap();
         fs::remove_file(old).unwrap();
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
@@ -456,7 +466,7 @@ mod tests {
         assert!(blocked.save_failed && !blocked.first_run());
         fs::remove_file(profiles).unwrap();
         fs::remove_file(file).unwrap();
-        fs::remove_file(dir.join(SEEN_FILE)).unwrap();
+        fs::remove_file(dir.join(CHOICES_FILE)).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 
@@ -465,7 +475,16 @@ mod tests {
         let dir = test_dir("choices");
         let p = dir.join("guide.json");
         let mut g = Guide::from_path(Some(p.clone()));
-        for cmd in [Pick(0), Next, Pick(3), Next, Pick(2), Next] {
+        for cmd in [
+            Pick(0),
+            Next,
+            Pick(0),
+            ToggleCase,
+            Pick(3),
+            Next,
+            Pick(2),
+            Next,
+        ] {
             assert_eq!(g.handle(cmd), None);
         }
         assert_eq!(g.handle(Next), Some(Tab::Curves));
@@ -473,10 +492,11 @@ mod tests {
         reopened.open();
         assert_eq!(reopened.control, Some(Control::Unsure));
         assert_eq!(reopened.preset, 2);
+        assert!(!reopened.include_case);
         assert!(!reopened.can_enable());
         assert_eq!(reopened.handle(Enable), None);
         fs::remove_file(p).unwrap();
-        fs::remove_file(dir.join(SEEN_FILE)).unwrap();
+        fs::remove_file(dir.join(CHOICES_FILE)).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }
@@ -519,9 +539,68 @@ mod session_tests {
         }
     }
     #[test]
+    #[ignore = "Uses the offline motherboard fixture"]
+    fn long_setup_with_fresh_readings_can_start_the_reviewed_fans() {
+        let mut a = App::new();
+        a.modal = Modal::Guide;
+        a.guide.open();
+        for cmd in [Pick(0), Next, Pick(0), Next, Pick(0), Next] {
+            a.guide.handle(cmd);
+        }
+        a.guide.review = Review::Scanning(crate::link::Scan::fixture("--saved-calibration"));
+        let started = Instant::now();
+        wait(&mut a, |a| {
+            a.guide.review.ready() && started.elapsed() > Duration::from_secs(3)
+        });
+        a.action(Action::Guide(Verify));
+        a.action(Action::Guide(Enable));
+        assert!(a.active());
+        wait(&mut a, |a| {
+            !a.active() || a.link.as_ref().is_some_and(|link| link.acknowledged())
+        });
+        assert!(a.active(), "{}", a.message);
+        let link = a.link.as_ref().unwrap();
+        assert!(link.targets.iter().all(|t| t.sample.applied > 0));
+        assert_eq!(
+            link.targets
+                .iter()
+                .map(|t| (t.fan.name.as_str(), t.group))
+                .collect::<Vec<_>>(),
+            [
+                ("IT8696E / CPU_FAN", 0),
+                ("IT8696E / SYS_FAN2", 2),
+                ("IT8696E / SYS_FAN3", 2)
+            ]
+        );
+        assert_eq!(a.groups.curve(2), Curve::preset(0));
+        assert_eq!(link.source(2), "CPU temperature");
+        a.stop();
+    }
+    #[test]
+    #[ignore = "Uses the offline Rust mock worker"]
+    fn expired_reply_still_blocks_control_after_confirmation() {
+        let mut a = begin(0, 0);
+        wait(&mut a, |a| a.guide.review.ready());
+        a.action(Action::Guide(Verify));
+        a.action(Action::Guide(Enable));
+        assert!(a.active());
+        thread::sleep(Duration::from_millis(2100));
+        a.tick();
+        assert!(!a.active());
+        assert!(
+            a.message.contains(crate::link::SAMPLE_TIMEOUT),
+            "{}",
+            a.message
+        );
+    }
+    #[test]
     #[ignore = "Build the Rust mock with cargo build --example mock first"]
     fn only_a_verified_finish_arms_the_previewed_fans_and_preset() {
-        for (scope, preset, ids) in [(0, 2, vec![0]), (1, 0, vec![1, 1]), (2, 1, vec![0, 1, 1])] {
+        for (scope, preset, ids) in [
+            (0, 2, vec![0, 2]),
+            (1, 0, vec![1, 1]),
+            (2, 1, vec![0, 2, 1, 1]),
+        ] {
             let mut a = begin(scope, preset);
             let profiles = a.profiles;
             let previous = [a.groups.curve(0), a.groups.curve(1)];
@@ -547,7 +626,7 @@ mod session_tests {
             assert!(l.guided && l.grouped() && !l.automatic);
             assert_eq!(l.targets.iter().map(|t| t.group).collect::<Vec<_>>(), ids);
             for t in &l.targets {
-                assert!(t.fan.gpu || t.fan.name == "CPU_FAN");
+                assert!(t.fan.gpu || matches!(t.fan.name.as_str(), "CPU_FAN" | "SYS_FAN2"));
                 assert_eq!(a.groups.curve(t.group), Curve::preset(preset));
             }
             assert_eq!(a.curve(), Curve::preset(preset));
@@ -585,15 +664,18 @@ mod session_tests {
     #[test]
     #[ignore = "Build the Rust mock with cargo build --example mock first"]
     fn pump_signal_revokes_a_pending_confirmation() {
-        let mut a = begin(2, 1);
-        wait(&mut a, |a| a.guide.review.ready());
-        a.action(Action::Guide(Verify));
-        assert!(a.guide.can_enable());
-        a.hub.live.likely_pump = Some("IT8696E / CPU_FAN".into());
-        assert!(a.refresh());
-        assert!(matches!(a.guide.review, Review::Unavailable(_)));
-        a.action(Action::Guide(Enable));
-        assert!(!a.guide.verified && a.link.is_none());
+        for header in ["IT8696E / CPU_FAN", "SYS_FAN2_RPM"] {
+            let mut a = begin(2, 1);
+            wait(&mut a, |a| a.guide.review.ready());
+            a.action(Action::Guide(Verify));
+            assert!(a.guide.can_enable());
+            a.hub.live.likely_pump = Some(header.into());
+            assert!(a.refresh());
+            assert!(matches!(a.guide.review, Review::Unavailable(_)));
+            assert!(a.hub.live.risks.contains(header));
+            a.action(Action::Guide(Enable));
+            assert!(!a.guide.verified && a.link.is_none());
+        }
     }
     #[test]
     #[ignore = "Build the Rust mock with cargo build --example mock first"]

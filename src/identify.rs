@@ -58,7 +58,7 @@ fn header(name: &str) -> &str {
     }
     name
 }
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     fn clean(c: &u8) -> bool {
         !matches!(*c, b' ' | b'_' | b'-')
     }
@@ -127,7 +127,7 @@ impl Risks {
             self.waiting(name)
         }
     }
-    fn remember(&mut self, name: &str) {
+    pub(crate) fn remember(&mut self, name: &str) {
         if !self.contains(name) {
             self.names.push(header(name).to_owned());
         }

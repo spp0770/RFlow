@@ -127,22 +127,29 @@ impl View<'_> {
                     "You’ll see the exact fans before their speeds change.",
                 );
                 self.choices(&[
-                    ("CPU", "Fans that cool the processor."),
+                    ("CPU", "The processor fan and optional case fans."),
                     ("GPU", "Fans on your graphics card."),
-                    (
-                        "Both",
-                        "CPU and GPU fans each follow their own temperature.",
-                    ),
+                    ("Both", "CPU and GPU fans, with optional case fans."),
                     (
                         "I’m not sure",
                         "Leave fan speeds alone and explore the editor first.",
                     ),
                 ]);
-                self.guide_note(
-                    "Case fans and pump headers stay out of setup.",
-                    "You can choose individual fans later in Fan curve.",
-                    MINT,
-                );
+                if g.control.is_some_and(Control::cpu) {
+                    self.guide_check(
+                        550.,
+                        Command::ToggleCase,
+                        g.include_case,
+                        "Include case fans",
+                        "Case fans get their own curve based on CPU temperature. Suspected pumps stay off the list.",
+                    );
+                } else {
+                    self.guide_note(
+                        "Choose CPU or Both to include case fans.",
+                        "RFlow leaves suspected pumps alone. You can pick individual fans later in Fan curve.",
+                        MINT,
+                    );
+                }
             }
             2 => {
                 self.guide_intro(
@@ -170,6 +177,9 @@ impl View<'_> {
             self.button([32., 671., 136., 46.], "Back", Guide(Command::Back), EDGE);
         }
         let hint = match g.step {
+            1 if g.control.is_some_and(Control::cpu) => {
+                "Space toggles case fans. Enter to continue."
+            }
             1 => "Choose with 1–4 or ↑ ↓, then press Enter.",
             FINAL_STEP if g.review.ready() => "Space to check the box, Enter to enable.",
             FINAL_STEP => "You can return to setup from Sensors.",
@@ -470,6 +480,49 @@ impl View<'_> {
         c.text([94., 580., 914., 29.], body, 15., DIM, false, LEFT);
     }
 
+    fn guide_check(&mut self, y: f32, cmd: Command, checked: bool, title: &str, body: &str) {
+        let c = self.c;
+        let b = [32., y, 976., 60.];
+        let act = Guide(cmd);
+        c.tab(
+            b,
+            if checked {
+                MINT
+            } else if self.a.hover == act {
+                LIT
+            } else {
+                EDGE
+            },
+        );
+        c.rect(
+            [52., y + 20., 20., 20.],
+            0.,
+            if checked { BG } else { FAINT },
+        );
+        if checked {
+            c.line(&[[56., y + 30.], [60., y + 34.], [68., y + 25.]], 2., MINT);
+        } else {
+            c.rect([54., y + 22., 16., 16.], 0., EDGE);
+        }
+        self.zones.push((b, act));
+        c.text(
+            [88., y + 4., 880., 25.],
+            title,
+            15.,
+            if checked { BG } else { FG },
+            true,
+            LEFT,
+        );
+        c.text(
+            [88., y + 28., 880., 25.],
+            body,
+            14.,
+            if checked { BG } else { DIM },
+            false,
+            LEFT,
+        );
+    }
+
     fn review_fans(&mut self) {
         let c = self.c;
         let g = &self.a.guide;
@@ -585,7 +638,8 @@ impl View<'_> {
                 let temperature = |y, h| [566., y, 216., h];
                 let speed = |y, h| [790., y, 218., h];
                 c.tab([32., 199., 526., 36.], LINE);
-                c.head([46., 199., 498., 36.], "FAN", 14., FG, LEFT);
+                c.head([46., 199., 87., 36.], "GROUP", 14., FG, LEFT);
+                c.head([148., 199., 400., 36.], "FAN", 14., FG, LEFT);
                 for (b, label) in [
                     (temperature(199., 36.), "TEMPERATURE"),
                     (speed(199., 36.), "SPEED"),
@@ -600,8 +654,16 @@ impl View<'_> {
                     c.cut([32., y, 526., h], 8., PANEL);
                     c.cut(temperature(y, h), 8., PANEL);
                     c.cut(speed(y, h), 8., PANEL);
-                    c.rotor([59., y + h / 2.], 10., ink);
-                    c.text([80., y, 454., h], &t.fan.name, 16., FG, true, LEFT);
+                    let group = if t.fan.gpu {
+                        "GPU"
+                    } else if t.role == Some(crate::worker::calibration::Role::Case) {
+                        "CASE"
+                    } else {
+                        "CPU"
+                    };
+                    c.rotor([55., y + h / 2.], 9., ink);
+                    c.head([73., y, 66., h], group, 14., ink, LEFT);
+                    c.text([148., y, 396., h], &t.fan.name, 16., FG, true, LEFT);
                     let temp = if link.reads == 0 {
                         "—".into()
                     } else {
@@ -617,52 +679,17 @@ impl View<'_> {
                 }
                 let y = (262. + row * n as f32).max(446.);
                 c.text([32.,y,976.,29.],"Fans start at full speed, then follow the preset. Press Esc to restore automatic cooling.",15.,DIM,false,LEFT);
-                let b = [32., y + 38., 976., 60.];
-                let ready = g.review.ready();
-                let act = Guide(Command::Verify);
-                c.tab(
-                    b,
-                    if g.verified {
-                        MINT
-                    } else if ready && self.a.hover == act {
-                        LIT
-                    } else {
-                        EDGE
-                    },
-                );
-                if ready {
-                    c.rect(
-                        [52., b[1] + 20., 20., 20.],
-                        0.,
-                        if g.verified { BG } else { FAINT },
-                    );
-                    if g.verified {
-                        c.line(
-                            &[[56., b[1] + 30.], [60., b[1] + 34.], [68., b[1] + 25.]],
-                            2.,
-                            MINT,
-                        );
-                    } else {
-                        c.rect([54., b[1] + 22., 16., 16.], 0., EDGE);
-                    }
-                    self.zones.push((b, act));
-                    c.text(
-                        [88., b[1] + 4., 880., 25.],
+                if g.review.ready() {
+                    self.guide_check(
+                        y + 38.,
+                        Command::Verify,
+                        g.verified,
                         "I’ve checked the fans above.",
-                        15.,
-                        if g.verified { BG } else { FG },
-                        true,
-                        LEFT,
-                    );
-                    c.text(
-                        [88., b[1] + 28., 880., 25.],
                         "They can run at 40%. None is a pump or controlled by another app.",
-                        14.,
-                        if g.verified { BG } else { DIM },
-                        false,
-                        LEFT,
                     );
                 } else {
+                    let b = [32., y + 38., 976., 60.];
+                    c.tab(b, EDGE);
                     c.text(
                         [52., b[1], 916., 60.],
                         if link.speed_hold() {
