@@ -66,24 +66,64 @@ fn contains(points: &[[f32; 2]], x: f32, y: f32) -> bool {
 
 // Supersample once at build time. Keep straight alpha for both SDL and ICO.
 fn pixels(layers: &[Layer], n: u32) -> Vec<[u8; 4]> {
+    // At small sizes a swept tip can round into a different pixel on one
+    // side. Translate the whole foreground by fractions of a pixel, leaving
+    // the original SVG, scale, angles and background tile untouched.
+    // Offsets are measured in 1/32 of an output pixel.
+    let (dx, dy) = match n {
+        16 => (2, 9),
+        20 => (0, 8),
+        24 => (0, 6),
+        32 => (1, 13),
+        40 => (0, -3),
+        48 => (0, 10),
+        64 => (0, 7),
+        128 => (-4, 4),
+        _ => (0, 0),
+    };
+    let [dx, dy] = [dx, dy].map(|d| d as f32 * 2. / n as f32);
+    let (tile, fan) = layers.split_first().unwrap();
+    let mut margins = [[n; 4]; 2];
     let mut data = Vec::with_capacity((n * n) as usize);
     for y in 0..n {
         for x in 0..n {
             let mut rgb = [0u32; 3];
             let mut count = 0u32;
+            let mut ink = 0;
             let at = |i: u32| (i as f32 + 0.5) * 16. / n as f32;
             for i in 0..16 {
                 let (u, v) = (at(x * 4 + i % 4), at(y * 4 + i / 4));
-                if let Some((color, _)) = layers.iter().rev().find(|(_, pts)| contains(pts, u, v)) {
+                let foreground = fan
+                    .iter()
+                    .rev()
+                    .find(|(_, pts)| contains(pts, u - dx, v - dy));
+                ink += u32::from(foreground.is_some());
+                if let Some((color, _)) =
+                    foreground.or_else(|| contains(&tile.1, u, v).then_some(tile))
+                {
                     for (dst, byte) in rgb.iter_mut().zip(&color.to_be_bytes()[1..]) {
                         *dst += u32::from(*byte);
                     }
                     count += 1;
                 }
             }
+            // Check both the faintest edge and the visible silhouette.
+            for (bounds, threshold) in margins.iter_mut().zip([1, 7]) {
+                if ink >= threshold {
+                    for (inset, distance) in bounds.iter_mut().zip([x, n - 1 - x, y, n - 1 - y]) {
+                        *inset = (*inset).min(distance);
+                    }
+                }
+            }
             let [r, g, b] = rgb.map(|v| ((v + count / 2) / count.max(1)) as u8);
             data.push([r, g, b, ((count * 255 + 8) / 16) as u8]);
         }
+    }
+    for edges in margins {
+        assert!(
+            edges[0] > 0 && edges[0] < n && edges == [edges[0]; 4],
+            "{n}px icon margins: {edges:?}"
+        );
     }
     data
 }

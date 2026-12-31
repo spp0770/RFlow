@@ -6,25 +6,15 @@ type Layer = (u32, &'static [Pos]);
 include!(concat!(env!("OUT_DIR"), "/brand.rs"));
 
 #[test]
-fn icon_blades_and_hub_are_centered_in_the_tile() {
-    // The launcher, tray and dashboard all use this 64 × 64 artwork.
-    // The original swept blades have asymmetric tips. Center the rotation
-    // axis, not the bounding box, and leave room for every tip at 16 px.
-    let [_, a, b, c, hub] = RFLOW else {
-        panic!("Expected a three-blade emblem")
-    };
-    assert_eq!(a.1.len(), b.1.len());
-    assert_eq!(b.1.len(), c.1.len());
+fn emblem_is_centered_by_its_outer_edges() {
+    let fan = &RFLOW[1..]; // Skip the dark tile.
     for axis in 0..2 {
-        for ((u, v), w) in a.1.iter().zip(b.1).zip(c.1) {
-            let center = (u[axis] + v[axis] + w[axis]) / 3.;
-            assert!((center - 32.).abs() < 0.1);
-            for p in [u, v, w] {
-                assert!((3.0..=61.0).contains(&p[axis]));
-            }
-        }
-        let center = hub.1.iter().map(|p| p[axis]).sum::<f32>() / hub.1.len() as f32;
-        assert!((center - 32.).abs() < 0.1);
+        let coords = fan
+            .iter()
+            .flat_map(|(_, vertices)| vertices.iter().map(|p| p[axis]));
+        let min = coords.clone().fold(64., f32::min);
+        let max = coords.fold(0., f32::max);
+        assert!((min - (64. - max)).abs() < 0.001);
     }
 }
 
