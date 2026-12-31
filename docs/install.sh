@@ -46,16 +46,12 @@ install_rflow() (
     cat > "$temp/rflow.svg" <<'RFLOW_ICON'
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <polygon fill="#101119" points="0,14 14,0 60,0 64,4 64,50 50,64 4,64 0,60"/>
-  <polygon fill="#f1f3fc" points="59.5,5.1 32.9,4.4 27.5,9.8 27.1,27.6 37,17.9 48.9,18.8"/>
-  <polygon fill="#97efbc" points="43.8,59.6 57.7,36.8 55.8,29.4 40.6,20.2 44,33.7 37.2,43.5"/>
-  <polygon fill="#54cfa7" points="4.5,18.7 17.2,42.1 24.6,44.1 40.2,35.6 26.8,31.8 21.7,21.1"/>
-  <polygon fill="#97efbc" points="39.7,27.5 38.1,30.8 34.4,31.2 32.2,28.1 33.8,24.7 37.5,24.4"/>
+  <polygon fill="#f1f3fc" points="52.2,11.8 24.6,4.4 20.2,10.8 23.1,31.8 33,22 43.3,22.4"/>
+  <polygon fill="#97efbc" points="39.4,59.6 59.6,39.4 56.3,32.4 36.6,24.4 40.2,37.9 34.7,46.6"/>
+  <polygon fill="#54cfa7" points="4.4,24.6 11.8,52.2 19.5,52.8 36.3,39.8 22.8,36.1 18,27"/>
+  <polygon fill="#97efbc" points="35.8,31.7 34.2,35 30.5,35.4 28.2,32.3 29.8,29 33.5,28.6"/>
 </svg>
 RFLOW_ICON
-    if [ -L "$icons/rflow.svg" ] || { [ -e "$icons/rflow.svg" ] && ! cmp -s "$temp/rflow.svg" "$icons/rflow.svg"; }; then
-        fail "Existing icon at $icons/rflow.svg was left alone."
-    fi
-
     verify() {
         actual=$(sha256sum < "$1")
         [ "${actual%% *}" = "$2" ] || fail "SHA-256 verification failed for $1."
@@ -80,8 +76,18 @@ RFLOW_ICON
         fi
     fi
     mkdir -p "$icons"
-    if [ ! -e "$icons/rflow.svg" ]; then
-        mv -Tn "$temp/rflow.svg" "$icons/rflow.svg"
+    icon="$icons/rflow.svg"
+    if [ -L "$icon" ] || { [ -e "$icon" ] && [ ! -f "$icon" ]; }; then
+        fail "Existing icon at $icon was left alone."
+    elif [ ! -e "$icon" ]; then
+        mv -Tn "$temp/rflow.svg" "$icon"
+    elif ! cmp -s "$temp/rflow.svg" "$icon"; then
+        # Only replace our original v0.12.2–v0.13.0 artwork. Keep custom icons.
+        old=$(sha256sum < "$icon")
+        if [ "${old%% *}" != 23d2c5bfcf8f9b00baa6a5005667bf7be2ddd8b4f545429199b928f238e18fe0 ]; then
+            fail "Existing icon at $icon was left alone."
+        fi
+        mv -Tf "$temp/rflow.svg" "$icon"
     fi
     ln -sfnT "$folder/rflow" "$bin/rflow"
     # Desktop Entry quoting is separate from shell quoting.

@@ -5,6 +5,30 @@ use super::*;
 type Layer = (u32, &'static [Pos]);
 include!(concat!(env!("OUT_DIR"), "/brand.rs"));
 
+#[test]
+fn icon_blades_and_hub_are_centered_in_the_tile() {
+    // The launcher, tray and dashboard all use this 64 × 64 artwork.
+    // Equal outer margins alone can hide a displaced hub.
+    let [_, a, b, c, hub] = RFLOW else {
+        panic!("Expected a three-blade emblem")
+    };
+    for axis in 0..2 {
+        let mut min = 64_f32;
+        let mut max = 0_f32;
+        for ((u, v), w) in a.1.iter().zip(b.1).zip(c.1) {
+            let center = (u[axis] + v[axis] + w[axis]) / 3.;
+            assert!((center - 32.).abs() < 0.1);
+            for p in [u, v, w] {
+                min = min.min(p[axis]);
+                max = max.max(p[axis]);
+            }
+        }
+        assert!((min + max - 64.).abs() < 0.1);
+        let center = hub.1.iter().map(|p| p[axis]).sum::<f32>() / hub.1.len() as f32;
+        assert!((center - 32.).abs() < 0.1);
+    }
+}
+
 impl Canvas {
     fn artwork(&self, layers: &[Layer], x: f32, y: f32, scale: f32) {
         let mut points = [[0.; 2]; 16];
