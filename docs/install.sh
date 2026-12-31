@@ -46,10 +46,10 @@ install_rflow() (
     cat > "$temp/rflow.svg" <<'RFLOW_ICON'
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <polygon fill="#101119" points="0,14 14,0 60,0 64,4 64,50 50,64 4,64 0,60"/>
-  <polygon fill="#f1f3fc" points="52.2,11.8 24.6,4.4 20.2,10.8 23.1,31.8 33,22 43.3,22.4"/>
-  <polygon fill="#97efbc" points="39.4,59.6 59.6,39.4 56.3,32.4 36.6,24.4 40.2,37.9 34.7,46.6"/>
-  <polygon fill="#54cfa7" points="4.4,24.6 11.8,52.2 19.5,52.8 36.3,39.8 22.8,36.1 18,27"/>
-  <polygon fill="#97efbc" points="35.8,31.7 34.2,35 30.5,35.4 28.2,32.3 29.8,29 33.5,28.6"/>
+  <polygon fill="#f1f3fc" points="53.195,11.57 29.255,10.94 24.395,15.8 24.035,31.82 32.945,23.09 43.655,23.9"/>
+  <polygon fill="#97efbc" points="39.065,60.62 51.575,40.1 49.865,33.44 36.185,25.16 39.245,37.31 33.125,46.13"/>
+  <polygon fill="#54cfa7" points="3.695,23.81 15.125,44.87 21.785,46.67 35.825,39.02 23.765,35.6 19.175,25.97"/>
+  <polygon fill="#97efbc" points="35.375,31.73 33.935,34.7 30.605,35.06 28.625,32.27 30.065,29.21 33.395,28.94"/>
 </svg>
 RFLOW_ICON
     verify() {
@@ -82,11 +82,13 @@ RFLOW_ICON
     elif [ ! -e "$icon" ]; then
         mv -Tn "$temp/rflow.svg" "$icon"
     elif ! cmp -s "$temp/rflow.svg" "$icon"; then
-        # Only replace our original v0.12.2–v0.13.0 artwork. Keep custom icons.
+        # Only replace the original or the short-lived preview icon.
         old=$(sha256sum < "$icon")
-        if [ "${old%% *}" != 23d2c5bfcf8f9b00baa6a5005667bf7be2ddd8b4f545429199b928f238e18fe0 ]; then
-            fail "Existing icon at $icon was left alone."
-        fi
+        case "${old%% *}" in
+            23d2c5bfcf8f9b00baa6a5005667bf7be2ddd8b4f545429199b928f238e18fe0) ;;
+            642c6b1e1db7f57e0dd7c4529b9eefd7056b5e418e5932adc63d52fa898fec85) ;;
+            *) fail "Existing icon at $icon was left alone." ;;
+        esac
         mv -Tf "$temp/rflow.svg" "$icon"
     fi
     ln -sfnT "$folder/rflow" "$bin/rflow"
